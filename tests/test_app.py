@@ -1484,3 +1484,13 @@ def test_account_viewer_saved_filter_restoration_and_escape_html(tmp_path, monke
     assert "renderVirtualRows" in idx_html and "acct-spacer-row" in idx_html
     assert "sort.asc1 ? gridWrap.scrollHeight : 0" in idx_html
     assert '<fieldset class="trx-fieldset"><legend>Transaction Details</legend>' in idx_html
+    assert idx_html.index('id="acct-sort-badge"') < idx_html.index('id="acct-search-input"') < idx_html.index('id="acct-view-trx-btn"')
+
+    # 5. Balance column populated on Date sort (TRANSACTION_TREAT_DATE_AS_SN defaults True), hidden on Payee sort
+    bal_date = client.get("/api/accounts/1/transactions?sort_col=2&sort_asc=true&sort_col2=6&sort_asc2=true&page_size=0").json()
+    assert bal_date["sort"]["balance_valid"] is True
+    assert bal_date["rows"][0]["balance"] != ""
+
+    bal_payee = client.get("/api/accounts/1/transactions?sort_col=6&sort_asc=true&page_size=0").json()
+    assert bal_payee["sort"]["balance_valid"] is False
+    assert bal_payee["rows"][0]["balance"] == ""

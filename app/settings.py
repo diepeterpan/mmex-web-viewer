@@ -174,7 +174,7 @@ def load_db_settings(conn) -> Dict[str, Any]:
     view_accounts = str(raw_view_accts or "All").strip() or "All"
     do_not_color_future = _read_bool_setting("DO_NOT_COLOR_FUTURE_TRANSACTIONS", True)
     do_special_color_reconciled = _read_bool_setting("DO_SPECIAL_COLOR_RECONCILED", False)
-    treat_date_as_sn = _read_bool_setting("TREAT_DATE_AS_SN", False)
+    treat_date_as_sn = _read_bool_setting("TRANSACTION_TREAT_DATE_AS_SN", True)
     use_per_account_filter = _read_bool_setting("USE_PER_ACCOUNT_FILTER", True)
 
     default_user_colors = {

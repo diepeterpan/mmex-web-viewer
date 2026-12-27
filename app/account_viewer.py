@@ -405,7 +405,7 @@ def get_account_transactions(
     s_sort_col = sort_col2 if sort_col2 is not None else (list_prefs["sort_col_ids"][1] if len(list_prefs["sort_col_ids"]) > 1 else 1)
     s_sort_asc = sort_asc2 if sort_asc2 is not None else (list_prefs["sort_asc"][1] if len(list_prefs["sort_asc"]) > 1 else p_sort_asc)
 
-    balance_valid = (p_sort_col == 22) or (p_sort_col == 2 and treat_date_as_sn) or (p_sort_col == 2 and s_sort_col == 1)
+    balance_valid = (p_sort_col == 22) or (p_sort_col == 2 and treat_date_as_sn)
 
     if not target_ids:
         return {
@@ -781,7 +781,7 @@ def get_account_transactions(
                 "withdrawal": row["withdrawal"],
                 "deposit": row["deposit"],
                 "balance": row["balance"] if balance_valid else "",
-                "credit": row["credit"] if balance_valid else "",
+                "credit": row["credit"],
                 "notes": row["notes"],
                 "updated_time": row["updated_time"],
                 "udfc01": row["udfc01"],
