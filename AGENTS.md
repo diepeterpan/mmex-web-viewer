@@ -3,7 +3,7 @@
 ## Overview & Versioning
 Read-only, self-hosted web viewer for encrypted Money Manager Ex (`.mmb`) SQLCipher databases. Serves synced official MMEX Standard Reports (`moneymanagerex/general-reports`) and in-database custom reports (`REPORT_V1`).
 
-- **Version (`VERSION`):** SemVer (`0.1.5` at project root, exposed by `app/main.py`).
+- **Version (`VERSION`):** SemVer (`0.1.7` at project root, exposed by `app/main.py`).
 - **Version Bump Rule:** Increment the patch version in `VERSION` (e.g. `0.1.0` -> `0.1.1`) on every code change after all tests pass.
 
 ## Tech Stack
@@ -13,11 +13,11 @@ Read-only, self-hosted web viewer for encrypted Money Manager Ex (`.mmb`) SQLCip
 
 ## Folder Layout
 - `app/`
-  - `main.py` — FastAPI routes (`/api/login`, `/api/logout`, `/api/settings`, `/api/accounts`, `/api/date-ranges`, `/api/reports`, `/api/reports/native/{id}`, `/api/reports/custom/{id}`), in-memory `SESSIONS`.
+  - `main.py` — FastAPI routes (`/api/status`, `/api/databases`, `/api/databases/select`, `DELETE /api/databases/{filename}`, `/api/upload`, `/api/login`, `/api/logout`, `/api/settings`, `/api/accounts`, `/api/date-ranges`, `/api/reports`, `/api/reports/native/{id}`, `/api/reports/custom/{id}`), in-memory `SESSIONS`.
   - `html_builder.py` — shared MMEX `mmHTMLBuilder`-compatible renderer (`.shadowTitle`, `.shadowGraph` ApexCharts, `.shadow` `.report-table`, DB `GROUP_SEPARATOR`/`DECIMAL_POINT` formatting).
   - `native_reports.py` & `native_reports_manifest.json` — MMEX v1.9.5 native **Reports** tree renderer (including `BILLSDEPOSITS_V1` forward Cash Flow) + source-extracted tree & `PARAM_MASK` manifest.
   - `settings.py` — reads `INFOTABLE_V1`, `CURRENCYFORMATS_V1`, and `SETTING_V1` (`DATEFORMAT`, `USERNAME`, `BASECURRENCYID`, `FINANCIAL_YEAR_START_*`, `REPORTING_FIRSTDAY`, `REPORTING_FIRST_WEEKDAY`, `HIDDEN_REPORTS`, `HTMLSCALE`).
-  - `db.py` — `open_mmb_readonly()` copies `.mmb` to `/dev/shm` (or tempdir), auto-detects SQLCipher v4/v3, enforces `PRAGMA query_only = ON;`, and deletes the temp copy on exit.
+  - `db.py` — `open_mmb_readonly()` copies `.mmb`/`.emb` to `/dev/shm` (or tempdir), auto-detects SQLCipher v4/v3, enforces `PRAGMA query_only = ON;`, and deletes the temp copy on exit; also manages `MMB_PATH` folder listing/selection/sanitization.
   - `date_ranges.py` — MMEX `mmDateRange2` evaluator + `REPORTING_RANGE_DEFAULT` (28 presets); loads `REPORTING_RANGE` from `SETTING_V1`/`INFOTABLE_V1` read-only if present.
   - `report_engine.py` — sandboxed Lua (`record:get`/`set`, `result:set`, safe `os.date`) + `htmltmpl` parser (`TMPL_VAR`, `TMPL_LOOP`, `TMPL_IF`, `TMPL_UNLESS`, `<!-- TMPL_* -->`) + `&begin_date`/`&end_date`/`&single_date`/`&only_years` substitution.
   - `templates/index.html` — mobile/iPad-responsive UI with login form, global date selector toolbar, and searchable grouped sidebar.

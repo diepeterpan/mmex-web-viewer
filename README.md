@@ -6,6 +6,7 @@ A read-only, self-hosted web viewer for encrypted **Money Manager Ex (`.mmb`)** 
 
 ## Key Features
 - **100% Read-Only & Sync-Safe:** Copies your `.mmb` file into RAM (`/dev/shm`) per request, unlocks it with SQLCipher (`v4`/`v3` auto-detect), runs queries with `PRAGMA query_only = ON;`, and immediately deletes the temporary copy.
+- **Database File Browser & Upload (`MMB_UPLOAD_ENABLE`):** Browse `.mmb`/`.emb` files in your `MMB_PATH` folder from the login/logout screen, switch between databases with **Open**, upload new/replacement files (with overwrite confirmation), or delete files—controlled via `MMB_UPLOAD_ENABLE=true` (default) and `MMB_MAX_UPLOAD_MB=100`. Set `MMB_UPLOAD_ENABLE=false` for strict read-only sync deployments (selecting existing files still works).
 - **Exact MMEX v1.9.5 Reports Tree, Styling & Charts:** Mirrors MMEX's desktop **Reports** (`PIE_CHART.svg`) and **General Report Manager** (`NAV_GRM.svg`) trees using official `master.css` (`.shadowTitle`, `.shadowGraph`, `.report-table`), `apexcharts.min.js`, `BILLSDEPOSITS_V1` forward Cash Flow projections, and dynamic per-report toolbar controls (`Accounts`, `Future Months`, `Chart: Show/Hide`, `Period/Dates`). Supports both `.mmb` and `.emb` encrypted database files.
 - **Custom Reports (`REPORT_V1`):** Runs your active (`ACTIVE = 1`) database SQL + sandboxed Lua (`record:get`/`set`, `result:set`) + `htmltmpl` templates.
 - **MMEX Database Settings & Date Selector:** Automatically reads `INFOTABLE_V1`, `CURRENCYFORMATS_V1`, and `SETTING_V1` settings from your `.mmb`—including `DATEFORMAT`, `USERNAME`, `BASECURRENCYID`, `FINANCIAL_YEAR_START_DAY`/`MONTH`, `REPORTING_FIRSTDAY`, `REPORTING_FIRST_WEEKDAY`, `HIDDEN_REPORTS`, `HTMLSCALE`, and custom `REPORTING_RANGE` presets (with fallback to MMEX's 28 default ranges).
@@ -38,10 +39,13 @@ services:
       - "8085:8000"
     environment:
       - MMB_PATH=/data/my_finances.mmb
+      - MMB_UPLOAD_ENABLE=true
+      # - MMB_MAX_UPLOAD_MB=100
       # Set to true if serving behind an HTTPS reverse proxy (Caddy, Nginx, Traefik)
       - SECURE_COOKIES=false
     volumes:
-      - /srv/mmex-data:/data:ro
+      # Writable for UI upload/delete; append :ro and set MMB_UPLOAD_ENABLE=false for strict read-only sync
+      - /srv/mmex-data:/data
     tmpfs:
       - /dev/shm:size=64m
 ```

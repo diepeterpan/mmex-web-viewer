@@ -14,16 +14,38 @@
     header { background: #0f172a; color: #fff; padding: 10px 16px; display: flex; justify-content: space-between; align-items: center; border-bottom: 3px solid var(--mmex-green); }
     .brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
     .brand img { width: 26px; height: 26px; border-radius: 6px; flex-shrink: 0; }
+    .version-pill { font-size: 11px; color: #cbd5e1; background: rgba(255,255,255,0.12); padding: 2px 7px; border-radius: 10px; font-weight: 500; flex-shrink: 0; }
     .brand-user { font-size: 13px; color: #cbd5e1; font-weight: 400; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     button { cursor: pointer; border: none; border-radius: 6px; padding: 8px 14px; font-size: 14px; font-family: inherit; }
     .btn-primary { background: var(--mmex-green); color: #fff; font-weight: 600; width: 100%; padding: 12px; transition: background 0.15s; }
     .btn-primary:hover { background: var(--mmex-green-dark); }
     .btn-ghost { background: rgba(255,255,255,0.12); color: #fff; }
     .btn-ghost:hover { background: rgba(255,255,255,0.2); }
-    #login-view { max-width: 390px; margin: auto; background: #fff; padding: 28px; border-radius: 12px; box-shadow: 0 4px 20px rgba(0,0,0,0.08); width: 90%; border-top: 4px solid var(--mmex-green); }
-    .login-logo { display: block; max-width: 210px; height: auto; margin: 0 auto 18px; }
+    .btn-secondary { background: #f1f5f9; color: #1e293b; border: 1px solid #cbd5e1; width: 100%; padding: 9px 12px; font-weight: 500; margin-top: 10px; }
+    .btn-secondary:hover { background: #e2e8f0; }
+    .btn-sm { padding: 4px 9px; font-size: 12px; border-radius: 5px; }
+    .btn-open { background: var(--mmex-green); color: #fff; }
+    .btn-open:hover { background: var(--mmex-green-dark); }
+    .btn-del { background: #fee2e2; color: #991b1b; }
+    .btn-del:hover { background: #fecaca; }
+    #login-view { max-width: 440px; margin: auto; background: #fff; padding: 28px; border-radius: 12px; box-shadow: 0 4px 20px rgba(0,0,0,0.08); width: 92%; border-top: 4px solid var(--mmex-green); }
+    .login-logo { display: block; max-width: 210px; height: auto; margin: 0 auto 16px; }
     #login-view h2 { margin-bottom: 6px; text-align: center; }
-    #login-view p { font-size: 14px; color: #64748b; margin-bottom: 18px; text-align: center; }
+    .login-sub { font-size: 14px; color: #64748b; margin-bottom: 12px; text-align: center; }
+    .db-status-pill { font-size: 12px; text-align: center; padding: 6px 10px; border-radius: 6px; margin-bottom: 14px; background: #f1f5f9; color: #334155; }
+    .db-status-pill.missing { background: #fef3c7; color: #92400e; }
+    .db-browser { margin-top: 12px; border: 1px solid #e2e8f0; border-radius: 8px; padding: 10px; background: #f8fafc; }
+    .db-list { max-height: 190px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
+    .db-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; background: #fff; border: 1px solid #e2e8f0; border-radius: 6px; padding: 7px 9px; font-size: 12px; }
+    .db-row-info { min-width: 0; flex: 1; }
+    .db-row-name { font-weight: 600; color: #0f172a; word-break: break-all; }
+    .db-row-meta { color: #64748b; font-size: 11px; margin-top: 2px; }
+    .db-active-badge { display: inline-block; background: #dcfce7; color: #166534; font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 10px; margin-left: 5px; }
+    .db-row-actions { display: flex; gap: 5px; flex-shrink: 0; }
+    .upload-box { margin-top: 10px; padding-top: 10px; border-top: 1px dashed #cbd5e1; }
+    .upload-box label { display: block; font-size: 12px; font-weight: 600; color: #334155; margin-bottom: 6px; }
+    .upload-box input[type="file"] { width: 100%; font-size: 13px; margin-bottom: 8px; }
+    .login-version { margin-top: 14px; text-align: center; font-size: 11px; color: #94a3b8; }
     input[type="password"] { width: 100%; padding: 12px; border: 1px solid #cbd5e1; border-radius: 6px; margin-bottom: 14px; font-size: 16px; font-family: inherit; }
     input[type="password"]:focus { outline: none; border-color: var(--mmex-green); box-shadow: 0 0 0 2px rgba(46,125,50,0.18); }
     #app-view { display: none; flex: 1; overflow: hidden; }
@@ -88,6 +110,7 @@
       <button id="menu-btn" class="btn-ghost" style="display:none;" onclick="document.getElementById('sidebar').classList.toggle('open')">☰ Reports</button>
       <img src="/static/mmex.svg" alt="MMEX Logo">
       <strong>MMEX Web Reports</strong>
+      <span class="version-pill">v{{ version }}</span>
       <span id="db-username" class="brand-user"></span>
     </div>
     <button id="logout-btn" class="btn-ghost" style="display:none;" onclick="logout()">Lock</button>
@@ -96,12 +119,28 @@
   <div id="login-view">
     <img src="/static/mmexlogo.png" alt="Money Manager Ex" class="login-logo">
     <h2>Unlock Database</h2>
-    <p>Enter your encrypted .mmb password to view reports.</p>
-    <form onsubmit="login(event)">
+    <p class="login-sub">Enter your encrypted .mmb / .emb password to view reports.</p>
+    <div id="db-status-pill" class="db-status-pill">Checking database...</div>
+
+    <form id="unlock-form" onsubmit="login(event)">
       <input type="password" id="db-password" placeholder="Database password" required autofocus>
       <button type="submit" class="btn-primary">Unlock</button>
     </form>
-    <div id="login-error" style="color:#dc2626;font-size:13px;margin-top:10px;"></div>
+
+    <button id="browse-db-btn" type="button" class="btn-secondary" style="display:none;" onclick="toggleDbBrowser()">Browse Databases</button>
+
+    <div id="db-browser" class="db-browser" style="display:none;">
+      <div id="db-list" class="db-list"></div>
+      <form id="upload-form" class="upload-box" style="display:none;" onsubmit="uploadDatabase(event)">
+        <label for="db-file-input">Upload .mmb / .emb database:</label>
+        <input type="file" id="db-file-input" accept=".mmb,.emb" required>
+        <button type="submit" class="btn-primary" style="padding:9px;">Upload &amp; Use Database</button>
+      </form>
+    </div>
+
+    <div id="login-error" style="color:#dc2626;font-size:13px;margin-top:10px;text-align:center;"></div>
+    <div id="login-msg" style="color:#166534;font-size:13px;margin-top:10px;text-align:center;"></div>
+    <div class="login-version">v{{ version }}</div>
   </div>
 
   <div id="app-view">
@@ -314,6 +353,185 @@
       updatePeriodBadge();
     }
 
+    let dbBrowserOpen = false;
+
+    function formatBytes(bytes) {
+      if (bytes < 1024) return `${bytes} B`;
+      if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+      return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+    }
+
+    function toggleDbBrowser(forceState) {
+      dbBrowserOpen = typeof forceState === 'boolean' ? forceState : !dbBrowserOpen;
+      document.getElementById('db-browser').style.display = dbBrowserOpen ? 'block' : 'none';
+      if (dbBrowserOpen) refreshDatabaseList();
+    }
+
+    async function refreshDatabaseList() {
+      const res = await fetch('/api/databases');
+      if (!res.ok) return;
+      const data = await res.json();
+      renderStatus(data);
+
+      const listEl = document.getElementById('db-list');
+      listEl.innerHTML = '';
+      const dbs = data.databases || [];
+      if (dbs.length === 0) {
+        const empty = document.createElement('div');
+        empty.style.cssText = 'font-size:12px;color:#64748b;text-align:center;padding:6px;';
+        empty.textContent = 'No .mmb or .emb files found in folder.';
+        listEl.appendChild(empty);
+      } else {
+        dbs.forEach(db => {
+          const row = document.createElement('div');
+          row.className = 'db-row';
+
+          const info = document.createElement('div');
+          info.className = 'db-row-info';
+          const nameDiv = document.createElement('div');
+          nameDiv.className = 'db-row-name';
+          nameDiv.textContent = db.name;
+          if (db.active) {
+            const badge = document.createElement('span');
+            badge.className = 'db-active-badge';
+            badge.textContent = 'Active';
+            nameDiv.appendChild(badge);
+          }
+          const meta = document.createElement('div');
+          meta.className = 'db-row-meta';
+          meta.textContent = `${formatBytes(db.size_bytes)} • ${db.modified}`;
+          info.appendChild(nameDiv);
+          info.appendChild(meta);
+
+          const actions = document.createElement('div');
+          actions.className = 'db-row-actions';
+
+          const openBtn = document.createElement('button');
+          openBtn.type = 'button';
+          openBtn.className = 'btn-sm btn-open';
+          openBtn.textContent = 'Open';
+          openBtn.onclick = () => selectDatabase(db.name);
+          actions.appendChild(openBtn);
+
+          if (data.upload_enabled) {
+            const delBtn = document.createElement('button');
+            delBtn.type = 'button';
+            delBtn.className = 'btn-sm btn-del';
+            delBtn.textContent = 'Delete';
+            delBtn.onclick = () => deleteDatabase(db.name);
+            actions.appendChild(delBtn);
+          }
+
+          row.appendChild(info);
+          row.appendChild(actions);
+          listEl.appendChild(row);
+        });
+      }
+    }
+
+    function renderStatus(status) {
+      const pill = document.getElementById('db-status-pill');
+      const unlockForm = document.getElementById('unlock-form');
+      const browseBtn = document.getElementById('browse-db-btn');
+      const uploadForm = document.getElementById('upload-form');
+
+      if (status.db_exists) {
+        pill.textContent = `Active database: ${status.db_filename}`;
+        pill.classList.remove('missing');
+        unlockForm.style.display = 'block';
+      } else {
+        pill.textContent = status.upload_enabled
+          ? 'No database found. Upload a .mmb or .emb file to begin.'
+          : `No database found at ${status.db_filename}.`;
+        pill.classList.add('missing');
+        unlockForm.style.display = 'none';
+      }
+
+      uploadForm.style.display = status.upload_enabled ? 'block' : 'none';
+      const showBrowse = status.db_count > 0 || status.upload_enabled;
+      browseBtn.style.display = showBrowse ? 'block' : 'none';
+      browseBtn.textContent = `Browse Databases (${status.db_count || 0})`;
+
+      if (!status.db_exists && status.upload_enabled) {
+        dbBrowserOpen = true;
+        document.getElementById('db-browser').style.display = 'block';
+      }
+    }
+
+    async function refreshLoginStatus() {
+      const res = await fetch('/api/status');
+      if (!res.ok) return;
+      const status = await res.json();
+      renderStatus(status);
+      if (dbBrowserOpen) await refreshDatabaseList();
+    }
+
+    async function selectDatabase(filename) {
+      document.getElementById('login-error').textContent = '';
+      document.getElementById('login-msg').textContent = '';
+      const res = await fetch('/api/databases/select', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ filename })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        document.getElementById('login-error').textContent = data.detail || 'Could not select database';
+        return;
+      }
+      renderStatus(data);
+      await refreshDatabaseList();
+      document.getElementById('login-msg').textContent = `Selected '${filename}'. Enter its password to unlock.`;
+      const pwInput = document.getElementById('db-password');
+      pwInput.value = '';
+      pwInput.focus();
+    }
+
+    async function deleteDatabase(filename) {
+      if (!confirm(`Delete '${filename}' permanently?`)) return;
+      document.getElementById('login-error').textContent = '';
+      document.getElementById('login-msg').textContent = '';
+      const res = await fetch(`/api/databases/${encodeURIComponent(filename)}`, { method: 'DELETE' });
+      const data = await res.json();
+      if (!res.ok) {
+        document.getElementById('login-error').textContent = data.detail || 'Delete failed';
+        return;
+      }
+      document.getElementById('login-msg').textContent = `Deleted '${filename}'.`;
+      await refreshDatabaseList();
+    }
+
+    async function uploadDatabase(e, overwrite = false) {
+      if (e) e.preventDefault();
+      document.getElementById('login-error').textContent = '';
+      document.getElementById('login-msg').textContent = '';
+      const fileInput = document.getElementById('db-file-input');
+      if (!fileInput.files || fileInput.files.length === 0) return;
+
+      const formData = new FormData();
+      formData.append('file', fileInput.files[0]);
+      formData.append('overwrite', overwrite ? 'true' : 'false');
+
+      const res = await fetch('/api/upload', { method: 'POST', body: formData });
+      const data = await res.json();
+      if (res.status === 409 && data.code === 'file_exists') {
+        if (confirm(data.detail || `Replace existing '${data.filename}'?`)) {
+          await uploadDatabase(null, true);
+        }
+        return;
+      }
+      if (!res.ok) {
+        document.getElementById('login-error').textContent = data.detail || 'Upload failed';
+        return;
+      }
+
+      fileInput.value = '';
+      renderStatus(data);
+      await refreshDatabaseList();
+      document.getElementById('login-msg').textContent = `Uploaded '${data.filename}'. Enter its password to unlock.`;
+      document.getElementById('db-password').focus();
+    }
+
     async function login(e) {
       e.preventDefault();
       const pw = document.getElementById('db-password').value;
@@ -427,7 +645,10 @@
 
     async function loadApp() {
       const res = await fetch('/api/reports');
-      if (!res.ok) return;
+      if (!res.ok) {
+        await refreshLoginStatus();
+        return;
+      }
       const data = await res.json();
 
       await loadSettings();

@@ -2,17 +2,26 @@ import html
 import json
 import os
 import secrets
+import tempfile
 import time
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
-from fastapi import FastAPI, HTTPException, Request, Response
-from fastapi.responses import HTMLResponse
+from fastapi import FastAPI, File, Form, HTTPException, Request, Response, UploadFile
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 
 from app.date_ranges import load_date_ranges
-from app.db import open_mmb_readonly
+from app.db import (
+    get_active_mmb_path,
+    get_mmb_storage_dir,
+    list_mmb_files,
+    open_mmb_readonly,
+    reset_active_mmb_path,
+    resolve_db_file,
+    set_active_mmb_path,
+)
 from app.native_reports import build_visible_native_tree, render_native_report
 from app.report_engine import render_grm_report
 from app.settings import load_db_settings
@@ -34,6 +43,36 @@ SECURE_COOKIES = os.getenv("SECURE_COOKIES", "false").lower() in ("1", "true", "
 
 class LoginRequest(BaseModel):
     password: str
+
+
+class SelectDatabaseRequest(BaseModel):
+    filename: str
+
+
+def _is_upload_enabled() -> bool:
+    return os.getenv("MMB_UPLOAD_ENABLE", "true").strip().lower() in ("1", "true", "yes")
+
+
+def _max_upload_mb() -> int:
+    raw = os.getenv("MMB_MAX_UPLOAD_MB", "100").strip()
+    try:
+        val = int(raw)
+        return val if val > 0 else 100
+    except ValueError:
+        return 100
+
+
+def _current_status() -> Dict[str, Any]:
+    active_path = Path(get_active_mmb_path())
+    files = list_mmb_files()
+    return {
+        "version": APP_VERSION,
+        "db_exists": active_path.is_file(),
+        "db_filename": active_path.name,
+        "db_count": len(files),
+        "upload_enabled": _is_upload_enabled(),
+        "max_upload_mb": _max_upload_mb(),
+    }
 
 
 def _load_native_manifest() -> Dict[str, Any]:
@@ -78,7 +117,127 @@ def _get_password(request: Request) -> str:
 
 @app.get("/", response_class=HTMLResponse)
 def index(request: Request):
-    return templates.TemplateResponse(request=request, name="index.html")
+    return templates.TemplateResponse(request=request, name="index.html", context={"version": APP_VERSION})
+
+
+@app.get("/api/status")
+def get_status():
+    return _current_status()
+
+
+@app.get("/api/databases")
+def get_databases():
+    return {
+        **_current_status(),
+        "databases": list_mmb_files(),
+    }
+
+
+@app.post("/api/databases/select")
+def select_database(payload: SelectDatabaseRequest):
+    try:
+        target = resolve_db_file(payload.filename)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail=f"Database '{target.name}' not found.")
+
+    set_active_mmb_path(str(target))
+    SESSIONS.clear()
+    return _current_status()
+
+
+@app.delete("/api/databases/{filename}")
+def delete_database(filename: str):
+    if not _is_upload_enabled():
+        raise HTTPException(status_code=403, detail="Database upload/delete is disabled (MMB_UPLOAD_ENABLE=false).")
+
+    try:
+        target = resolve_db_file(filename)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail=f"Database '{target.name}' not found.")
+
+    was_active = str(target.resolve()) == str(Path(get_active_mmb_path()).resolve())
+    target.unlink()
+
+    if was_active:
+        SESSIONS.clear()
+        remaining = list_mmb_files()
+        if remaining:
+            next_file = get_mmb_storage_dir() / remaining[0]["name"]
+            set_active_mmb_path(str(next_file))
+        else:
+            reset_active_mmb_path()
+
+    return {
+        "status": "deleted",
+        "deleted": target.name,
+        **_current_status(),
+        "databases": list_mmb_files(),
+    }
+
+
+@app.post("/api/upload")
+async def upload_database(file: UploadFile = File(...), overwrite: bool = Form(False)):
+    if not _is_upload_enabled():
+        raise HTTPException(status_code=403, detail="Database upload is disabled (MMB_UPLOAD_ENABLE=false).")
+
+    try:
+        target = resolve_db_file(file.filename or "")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    if target.exists() and not overwrite:
+        return JSONResponse(
+            status_code=409,
+            content={
+                "code": "file_exists",
+                "filename": target.name,
+                "detail": f"A database named '{target.name}' already exists. Replace it?",
+            },
+        )
+
+    max_bytes = _max_upload_mb() * 1024 * 1024
+    storage_dir = get_mmb_storage_dir()
+    storage_dir.mkdir(parents=True, exist_ok=True)
+
+    fd, tmp_path = tempfile.mkstemp(prefix=".upload_", suffix=".tmp", dir=str(storage_dir))
+    total_bytes = 0
+    try:
+        with os.fdopen(fd, "wb") as out:
+            while True:
+                chunk = await file.read(1024 * 1024)
+                if not chunk:
+                    break
+                total_bytes += len(chunk)
+                if total_bytes > max_bytes:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"File exceeds max upload size of {_max_upload_mb()} MB.",
+                    )
+                out.write(chunk)
+
+        if total_bytes == 0:
+            raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+
+        os.replace(tmp_path, str(target))
+    except Exception:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+        raise
+
+    set_active_mmb_path(str(target))
+    SESSIONS.clear()
+    return {
+        "status": "uploaded",
+        "filename": target.name,
+        **_current_status(),
+        "databases": list_mmb_files(),
+    }
 
 
 @app.post("/api/login")

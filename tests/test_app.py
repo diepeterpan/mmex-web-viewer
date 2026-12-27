@@ -6,7 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.date_ranges import evaluate_range_label, load_date_ranges
-from app.db import open_mmb_readonly
+from app.db import open_mmb_readonly, reset_active_mmb_path
 from app.html_builder import format_currency, render_report_document
 from app.main import SESSIONS, app
 from app.native_reports import NATIVE_REPORT_HANDLERS
@@ -36,7 +36,14 @@ def auth_client(sample_mmb):
 def test_version_file_loaded():
     version_path = Path(__file__).resolve().parent.parent / "VERSION"
     assert version_path.is_file()
-    assert app.version == version_path.read_text(encoding="utf-8").strip()
+    expected = version_path.read_text(encoding="utf-8").strip()
+    assert app.version == expected
+    client = TestClient(app)
+    assert client.get("/api/status").json()["version"] == expected
+    home = client.get("/")
+    assert home.status_code == 200
+    assert f'<span class="version-pill">v{expected}</span>' in home.text
+    assert f'<div class="login-version">v{expected}</div>' in home.text
 
 
 def test_auth_lifecycle_and_emb_extension(sample_mmb, tmp_path, monkeypatch):
@@ -339,6 +346,8 @@ def test_static_mmex_default_green_icons(auth_client):
     assert home.status_code == 200
     assert 'href="/static/mmex.svg"' in home.text
     assert 'src="/static/mmexlogo.png"' in home.text
+    assert 'id="browse-db-btn"' in home.text
+    assert 'id="upload-form"' in home.text
     assert "General Report Manager" in home.text
     assert "/static/icons/PIE_CHART.svg" in home.text
     assert "/static/icons/NAV_GRM.svg" in home.text
@@ -372,3 +381,84 @@ def test_lua_sandbox_blocks_dangerous_globals(sample_mmb):
         ):
             with pytest.raises(Exception):
                 render_grm_report(conn, "SELECT 1 AS X", snippet, "")
+
+
+def test_database_browser_upload_select_and_delete(tmp_path, monkeypatch):
+    reset_active_mmb_path()
+    missing_path = tmp_path / "initial.mmb"
+    monkeypatch.setenv("MMB_PATH", str(missing_path))
+    monkeypatch.setenv("MMB_UPLOAD_ENABLE", "true")
+    monkeypatch.setenv("MMB_MAX_UPLOAD_MB", "1")
+    SESSIONS.clear()
+
+    client = TestClient(app)
+
+    # 1. Missing DB status
+    st = client.get("/api/status").json()
+    assert st["db_exists"] is False
+    assert st["db_count"] == 0
+    assert st["upload_enabled"] is True
+
+    # 2. Invalid uploads (bad extension, empty file, oversized, traversal)
+    assert client.post("/api/upload", files={"file": ("notes.txt", b"abc")}).status_code == 400
+    assert client.post("/api/upload", files={"file": ("empty.mmb", b"")}).status_code == 400
+    assert client.post("/api/upload", files={"file": ("../evil.mmb", b"123")}).status_code == 400
+    assert client.post("/api/upload", files={"file": ("big.mmb", b"x" * (1024 * 1024 + 10))}).status_code == 413
+
+    # 3. Upload valid encrypted .emb database and unlock it
+    src_emb = tmp_path / "_src.emb"
+    create_sample_db(str(src_emb), "uploadpw", compat=4, force=True)
+    emb_bytes = src_emb.read_bytes()
+    src_emb.unlink()
+
+    up1 = client.post("/api/upload", files={"file": ("household.emb", emb_bytes)}, data={"overwrite": "false"})
+    assert up1.status_code == 200
+    assert up1.json()["db_exists"] is True
+    assert up1.json()["db_filename"] == "household.emb"
+    assert client.post("/api/login", json={"password": "uploadpw"}).status_code == 200
+
+    # 4. Duplicate upload returns 409 unless overwrite=true
+    dup = client.post("/api/upload", files={"file": ("household.emb", emb_bytes)}, data={"overwrite": "false"})
+    assert dup.status_code == 409
+    assert dup.json()["code"] == "file_exists"
+
+    rep = client.post("/api/upload", files={"file": ("household.emb", emb_bytes)}, data={"overwrite": "true"})
+    assert rep.status_code == 200
+    # Sessions cleared on upload
+    assert client.get("/api/reports").status_code == 401
+
+    # 5. Upload second DB, browse, select, and delete
+    src_mmb = tmp_path / "_src2.mmb"
+    create_sample_db(str(src_mmb), "secondpw", compat=4, force=True)
+    mmb_bytes = src_mmb.read_bytes()
+    src_mmb.unlink()
+    assert client.post("/api/upload", files={"file": ("work.mmb", mmb_bytes)}, data={"overwrite": "false"}).status_code == 200
+
+    # Non-db file in folder should not appear in list
+    (tmp_path / "readme.txt").write_text("ignore me")
+    listing = client.get("/api/databases").json()
+    assert [d["name"] for d in listing["databases"]] == ["household.emb", "work.mmb"]
+
+    # Select household.emb via Open
+    assert client.post("/api/databases/select", json={"filename": "missing.mmb"}).status_code == 404
+    assert client.post("/api/databases/select", json={"filename": "../bad.mmb"}).status_code == 400
+    sel = client.post("/api/databases/select", json={"filename": "household.emb"})
+    assert sel.status_code == 200 and sel.json()["db_filename"] == "household.emb"
+    assert client.post("/api/login", json={"password": "uploadpw"}).status_code == 200
+
+    # Delete active household.emb -> falls back to work.mmb and clears session
+    assert client.delete("/api/databases/nope.mmb").status_code == 404
+    assert client.delete("/api/databases/bad..mmb").status_code == 400
+    assert client.delete("/api/databases/bad.txt").status_code == 400
+    d_res = client.delete("/api/databases/household.emb")
+    assert d_res.status_code == 200
+    assert d_res.json()["db_filename"] == "work.mmb"
+    assert client.get("/api/reports").status_code == 401
+
+    # 6. Disabled mode (MMB_UPLOAD_ENABLE=false): Upload & Delete return 403, Browse & Select still work
+    monkeypatch.setenv("MMB_UPLOAD_ENABLE", "false")
+    assert client.get("/api/status").json()["upload_enabled"] is False
+    assert client.post("/api/upload", files={"file": ("blocked.mmb", mmb_bytes)}).status_code == 403
+    assert client.delete("/api/databases/work.mmb").status_code == 403
+    assert client.post("/api/databases/select", json={"filename": "work.mmb"}).status_code == 200
+    assert client.post("/api/login", json={"password": "secondpw"}).status_code == 200
