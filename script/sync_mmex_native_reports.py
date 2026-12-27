@@ -41,8 +41,8 @@ HANDLER_TO_REPORT_ID_ENUM = {
     "cash-flow-daily": "DailyCashFlow",
     "cash-flow-monthly": "MonthlyCashFlow",
     "cash-flow-transactions": "TransactionsCashFlow",
-    "categories-monthly": "CategoriesMonthly",
-    "categories-summary": "CategoriesSummary",
+    "categories-monthly": "CategoryOverTimePerformance",
+    "categories-summary": "CategoriesMonthly",
     "categories-goes": "WheretheMoneyGoes",
     "categories-comes": "WheretheMoneyComesFrom",
     "forecast": "ForecastReport",
@@ -61,7 +61,9 @@ HANDLER_TO_REPORT_ID_ENUM = {
 MASK_TO_PARAM = [
     ("M_ACCOUNT", "account"),
     ("M_FORWARD_MONTHS", "forward_months"),
+    ("M_MONTHS", "months_shift"),
     ("M_DATE_RANGE", "date_range"),
+    ("M_GENERIC_SELECTION", "view_mode"),
     ("M_CHART", "chart"),
 ]
 

@@ -205,9 +205,24 @@
           Accounts:
           <select id="account-filter" onchange="saveActiveReportPrefs(); refreshActiveReport();"></select>
         </label>
+        <label id="ctrl-view-mode" style="display:none;">
+          View:
+          <select id="view-mode" onchange="saveActiveReportPrefs(); refreshActiveReport();">
+            <option value="account_types" selected>Account Types</option>
+            <option value="accounts">Accounts</option>
+          </select>
+        </label>
         <label id="ctrl-forward-months" style="display:none;">
           Future Months:
           <input type="number" id="forward-months" min="1" max="120" value="12" onchange="saveActiveReportPrefs(); refreshActiveReport();">
+        </label>
+        <label id="ctrl-months-shift" style="display:none;">
+          Date:
+          <button type="button" class="btn-tree-toggle" title="Subtract one year" onclick="shiftMonths(-12)">&lt;&lt;</button>
+          <button type="button" class="btn-tree-toggle" title="Subtract one month" onclick="shiftMonths(-1)">&lt;</button>
+          <button type="button" class="btn-tree-toggle" title="Add one month" onclick="shiftMonths(1)">&gt;</button>
+          <button type="button" class="btn-tree-toggle" title="Add one year" onclick="shiftMonths(12)">&gt;&gt;</button>
+          <button type="button" id="months-today-btn" class="btn-tree-toggle" style="display:none;" title="Reset to current 12 months" onclick="shiftMonths(0, true)">Today</button>
         </label>
         <label id="ctrl-chart" style="display:none;">
           Chart:
@@ -252,6 +267,7 @@
     let dateRangesByName = {};
     let firstRangeId = '';
     let activePresetId = '';
+    let activeMonthShift = 0;
     let dbSettings = { date_format: '%Y-%m-%d', username: '', financial_year: { month: 7, day: 1 }, reporting_first_weekday: 'Mon' };
     let dateRangeSource = 'default';
 
@@ -285,19 +301,35 @@
         ? `${beginDate ? formatIsoWithMmexFormat(beginDate, fmt) : 'All'} – ${endDate ? formatIsoWithMmexFormat(endDate, fmt) : 'All'}`
         : 'All dates';
       const fy = dbSettings.financial_year || { month: 7, day: 1 };
-      const srcLabel = dateRangeSource === 'database' ? 'DB ranges' : 'MMEX defaults';
-      document.getElementById('date-source').textContent = `${periodText} • ${srcLabel} • FY ${fy.month}/${fy.day}`;
+      const srcLabel = dateRangeSource === 'mmexini.db3' ? 'mmexini.db3' : (dateRangeSource === 'database' ? 'DB ranges' : 'MMEX defaults');
+      const p = new Set(activeReportParams || []);
+      let badgeText = `${periodText} • ${srcLabel} • FY ${fy.month}/${fy.day}`;
+      if (p.has('months_shift')) {
+        const shiftStr = activeMonthShift === 0 ? 'Current 12 months' : `Shifted ${activeMonthShift > 0 ? '+' : ''}${activeMonthShift}m`;
+        badgeText = `${shiftStr} • FY ${fy.month}/${fy.day}`;
+      }
+      document.getElementById('date-source').textContent = badgeText;
     }
 
     function updateToolbarVisibility(params) {
       const p = new Set(params && params.length ? params : []);
       document.getElementById('ctrl-account').style.display = p.has('account') ? 'flex' : 'none';
+      document.getElementById('ctrl-view-mode').style.display = p.has('view_mode') ? 'flex' : 'none';
       document.getElementById('ctrl-forward-months').style.display = p.has('forward_months') ? 'flex' : 'none';
+      document.getElementById('ctrl-months-shift').style.display = p.has('months_shift') ? 'flex' : 'none';
       document.getElementById('ctrl-chart').style.display = p.has('chart') ? 'flex' : 'none';
       const showDates = p.has('date_range');
       document.getElementById('ctrl-date-preset').style.display = showDates ? 'flex' : 'none';
       document.getElementById('ctrl-begin-date').style.display = showDates ? 'flex' : 'none';
       document.getElementById('ctrl-end-date').style.display = showDates ? 'flex' : 'none';
+    }
+
+    function shiftMonths(delta, reset = false) {
+      activeMonthShift = reset ? 0 : (activeMonthShift + delta);
+      const todayBtn = document.getElementById('months-today-btn');
+      if (todayBtn) todayBtn.style.display = activeMonthShift !== 0 ? 'inline-block' : 'none';
+      saveActiveReportPrefs();
+      refreshActiveReport();
     }
 
     function buildReportUrl(baseUrl) {
@@ -313,9 +345,16 @@
         const acct = document.getElementById('account-filter').value;
         if (acct) params.set('account', acct);
       }
+      if (p.has('view_mode')) {
+        const vm = document.getElementById('view-mode').value;
+        if (vm) params.set('view_mode', vm);
+      }
       if (p.has('forward_months')) {
         const fm = document.getElementById('forward-months').value;
         if (fm) params.set('forward_months', fm);
+      }
+      if (p.has('months_shift')) {
+        params.set('month_shift', String(activeMonthShift));
       }
       if (p.has('chart')) {
         const ch = document.getElementById('chart-toggle').value;
@@ -360,7 +399,9 @@
         begin_date: document.getElementById('begin-date').value,
         end_date: document.getElementById('end-date').value,
         account: document.getElementById('account-filter').value,
+        view_mode: document.getElementById('view-mode').value,
         forward_months: document.getElementById('forward-months').value,
+        month_shift: activeMonthShift,
         chart: document.getElementById('chart-toggle').value
       };
       try {
@@ -372,8 +413,13 @@
     function applyReportPrefs(prefs, isLocalOverride) {
       const defaults = prefs || {};
       document.getElementById('account-filter').value = defaults.account || 'all';
+      document.getElementById('view-mode').value = defaults.view_mode || 'account_types';
       document.getElementById('forward-months').value = String(defaults.forward_months || 12);
-      document.getElementById('chart-toggle').value = defaults.chart || 'show';
+      activeMonthShift = Number(defaults.month_shift || 0);
+      const todayBtn = document.getElementById('months-today-btn');
+      if (todayBtn) todayBtn.style.display = activeMonthShift !== 0 ? 'inline-block' : 'none';
+      const defaultChart = (activeReportKey && activeReportKey.endsWith(':native:categories-summary')) ? 'hide' : 'show';
+      document.getElementById('chart-toggle').value = defaults.chart || defaultChart;
 
       if (defaults.preset_id && defaults.preset_id === '__custom__') {
         activePresetId = '__custom__';

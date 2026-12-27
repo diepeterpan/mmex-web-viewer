@@ -490,6 +490,8 @@ def run_native_report(
     account: Optional[str] = None,
     forward_months: int = 12,
     chart: Optional[str] = None,
+    month_shift: int = 0,
+    view_mode: Optional[str] = None,
 ):
     password = _get_password(request)
     with open_mmb_readonly(password) as conn:
@@ -502,6 +504,8 @@ def run_native_report(
                 account=account,
                 forward_months=forward_months,
                 chart=chart,
+                month_shift=month_shift,
+                view_mode=view_mode,
             )
             if rendered is None:
                 raise HTTPException(status_code=404, detail="Native report not found")

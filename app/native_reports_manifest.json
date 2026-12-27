@@ -1,7 +1,7 @@
 {
   "repo": "moneymanagerex/moneymanagerex",
   "tag": "v1.9.5",
-  "synced_at": "2026-12-27T10:59:26Z",
+  "synced_at": "2026-12-27T20:13:02Z",
   "default_date_ranges": [
     [
       "A",
@@ -178,11 +178,11 @@
           "clickable": true,
           "params": [
             "account",
-            "date_range",
+            "months_shift",
             "chart"
           ],
           "children": [],
-          "mmex_report_id": 6
+          "mmex_report_id": 19
         },
         {
           "name": "Summary",
@@ -194,7 +194,7 @@
             "chart"
           ],
           "children": [],
-          "mmex_report_id": 5
+          "mmex_report_id": 6
         },
         {
           "name": "Where the Money Goes",
@@ -296,6 +296,7 @@
           "params": [
             "account",
             "date_range",
+            "view_mode",
             "chart"
           ],
           "children": [],
@@ -308,6 +309,7 @@
           "params": [
             "account",
             "date_range",
+            "view_mode",
             "chart"
           ],
           "children": [],

@@ -373,8 +373,15 @@ def test_mmframe_source_parser_and_drift_detection():
     assert parsed["tree"][0]["children"][0]["id"] == "cash-flow-daily"
     assert parsed["unmapped_classes"] == ["mmReportBrandNewFuture"]
 
-    rb_cpp = "case DailyCashFlow: m_parameters = M_FORWARD_MONTHS | M_ACCOUNT | M_CHART; break;"
-    assert parse_report_base_params(rb_cpp)["DailyCashFlow"] == ["account", "forward_months", "chart"]
+    rb_cpp = (
+        "case DailyCashFlow: m_parameters = M_FORWARD_MONTHS | M_ACCOUNT | M_CHART; break;\n"
+        "case CategoryOverTimePerformance: m_parameters = M_MONTHS | M_ACCOUNT | M_CHART; break;\n"
+        "case MonthlySummaryofAccounts: m_parameters = M_DATE_RANGE | M_ACCOUNT | M_CHART | M_GENERIC_SELECTION; break;"
+    )
+    parsed_rb = parse_report_base_params(rb_cpp)
+    assert parsed_rb["DailyCashFlow"] == ["account", "forward_months", "chart"]
+    assert parsed_rb["CategoryOverTimePerformance"] == ["account", "months_shift", "chart"]
+    assert parsed_rb["MonthlySummaryofAccounts"] == ["account", "date_range", "view_mode", "chart"]
 
     pref_cpp = '''
     const std::vector<std::pair<wxString, wxString> > PrefModel::REPORTING_RANGE_DEFAULT =
@@ -444,6 +451,9 @@ def test_static_mmex_default_green_icons(auth_client):
     assert 'id="upload-form"' in home.text
     assert 'id="date-preset-btn"' in home.text
     assert 'id="date-preset-menu"' in home.text
+    assert 'id="ctrl-months-shift"' in home.text
+    assert "shiftMonths(-12)" in home.text
+    assert 'id="ctrl-view-mode"' in home.text
     assert "toggleSidebar()" in home.text
     assert "aside.collapsed" in home.text
     assert "mmex_sidebar_collapsed" in home.text
@@ -868,12 +878,12 @@ def test_currency_conversion_splits_and_timestamp_dates():
     assert cats[2] == "Bills:Hosting"
 
     # Categories Summary includes 2026-05-11T18:45:00 split rows converted at 19.5 (-136.50 & -58.50 = -195.00)
-    cat_html = render_native_report(conn, "categories-summary", begin_date="2026-05-01", end_date="2026-05-11", chart="hide")
+    cat_html = render_native_report(conn, "categories-summary", begin_date="2026-05-01", end_date="2026-05-11", chart="show")
     assert "Bills:Hosting" in cat_html
-    assert "-136.50" in cat_html
-    assert "Bills:Domain" in cat_html
-    assert "-58.50" in cat_html
+    assert "Hosting" in cat_html and "-136.50" in cat_html
+    assert "Domain" in cat_html and "-58.50" in cat_html
     assert "-195.00" in cat_html
+    assert "From 2026-05-01 till 2026-05-11" in cat_html
 
     # Income vs Expenses & Summary of Accounts Total both convert USD -> ZAR (90 USD * 19.5 = 1,755.00)
     inex_html = render_native_report(conn, "income-vs-expenses", begin_date="2026-05-01", end_date="2026-05-11", chart="hide")
@@ -885,3 +895,61 @@ def test_currency_conversion_splits_and_timestamp_dates():
     conn.execute("UPDATE INFOTABLE_V1 SET INFOVALUE = '0' WHERE INFONAME = 'USECURRENCYHISTORY'")
     res_no_hist = _CurrencyRateResolver(conn, load_db_settings(conn))
     assert res_no_hist.get_rate(2, "2026-05-11") == 18.0
+
+
+def test_mmex_v195_charts_headers_and_pivot_reports(auth_client):
+    reps = auth_client.get("/api/reports").json()
+    cat_node = next(n for n in reps["native_tree"] if n["id"] == "categories")
+    cat_monthly_meta = next(c for c in cat_node["children"] if c["id"] == "categories-monthly")
+    assert cat_monthly_meta["params"] == ["account", "months_shift", "chart"]
+    assert "date_range" not in cat_monthly_meta["params"]
+
+    sum_node = next(n for n in reps["native_tree"] if n["id"] == "summary-of-accounts")
+    sum_monthly_meta = next(c for c in sum_node["children"] if c["id"] == "summary-accounts-monthly")
+    assert "view_mode" in sum_monthly_meta["params"]
+
+    # 1. Categories Monthly: 12-month pivot grid + BARLINE chart + month_shift
+    cm0 = auth_client.get("/api/reports/native/categories-monthly?month_shift=0&chart=show").text
+    assert "Category Income/Expenses" in cm0
+    assert ">Overall</th>" in cm0
+    assert "Incomes" in cm0 and "Expenses" in cm0 and "Total" in cm0
+    assert '"name": "Difference", "type": "line"' in cm0
+    assert '"name": "Income", "type": "column"' in cm0
+    assert '"name": "Expenses", "type": "column"' in cm0
+    assert "From " in cm0 and " till " in cm0
+
+    cm_prev = auth_client.get("/api/reports/native/categories-monthly?month_shift=-12&chart=hide").text
+    prev_yr = str(date.today().year - 1)
+    assert prev_yr in cm_prev
+    assert "ApexCharts" not in cm_prev
+
+    # 2. Categories Summary / Goes / Comes: Pie charts with % legend & hierarchy
+    cs = auth_client.get("/api/reports/native/categories-summary?chart=show").text
+    assert ">Amount</th>" in cs and ">Total</th>" in cs
+    assert "Over Time" in cs
+    assert '"type": "pie"' in cs
+    assert "seriesPercent" in cs
+    assert "mmex-chart-1" in cs  # Expenses + Income dual pies
+
+    # 3. Income vs Expenses (Summary BAR + Monthly 4-series BARLINE + Cumulative)
+    ie_sum = auth_client.get("/api/reports/native/income-vs-expenses").text
+    assert '"type": "bar"' in ie_sum
+    ie_mon = auth_client.get("/api/reports/native/income-vs-expenses-monthly?chart=show").text
+    assert ">Cumulative</th>" in ie_mon
+    assert '"name": "Cumulative", "type": "line"' in ie_mon
+    assert '"name": "Difference", "type": "line"' in ie_mon
+
+    # 4. Payees: PIE chart + Incomes / Expenses / Net flow
+    pay = auth_client.get("/api/reports/native/payees?chart=show").text
+    assert '"type": "pie"' in pay
+    assert ">Incomes</th>" in pay and ">Net flow</th>" in pay
+
+    # 5. Summary of Accounts Monthly & Yearly: STACKEDBARLINE + view_mode
+    sa_types = auth_client.get("/api/reports/native/summary-accounts-monthly?view_mode=account_types").text
+    assert "Accounts Balance - Monthly Report" in sa_types
+    assert ">Checking</th>" in sa_types
+    assert '"stacked": true' in sa_types
+
+    sa_accts = auth_client.get("/api/reports/native/summary-accounts-yearly?view_mode=accounts").text
+    assert "Accounts Balance - Yearly Report" in sa_accts
+    assert ">Main Checking</th>" in sa_accts
