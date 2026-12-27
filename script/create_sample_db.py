@@ -153,6 +153,22 @@ CREATE TABLE BILLSDEPOSITS_V1 (
     NUMOCCURRENCES integer,
     COLOR integer DEFAULT -1
 );
+
+CREATE TABLE SPLITTRANSACTIONS_V1 (
+    SPLITTRANSID integer primary key,
+    TRANSID integer NOT NULL,
+    CATEGID integer,
+    SPLITTRANSAMOUNT numeric,
+    NOTES TEXT
+);
+
+CREATE TABLE BUDGETSPLITTRANSACTIONS_V1 (
+    SPLITTRANSID integer primary key,
+    TRANSID integer NOT NULL,
+    CATEGID integer,
+    SPLITTRANSAMOUNT numeric,
+    NOTES TEXT
+);
 """
 
 
@@ -267,6 +283,11 @@ def create_sample_db(output_path: str, password: str, compat: int = 4, force: bo
 
         # >12 months old transaction (must be excluded by 12-month cash-flow)
         txns.append((tid, 1, -1, 1, "Deposit", 1200.00, "R", "Old bonus", 2, _months_ago(today, 15, 10), 1200.00))
+        tid += 1
+
+        # ISO-timestamped split transaction (1 month ago) to exercise substr(TRANSDATE,1,10) & SPLITTRANSACTIONS_V1
+        split_tid = tid
+        txns.append((split_tid, 1, -1, 3, "Withdrawal", 95.00, "R", "Split groceries & utilities", -1, f"{_months_ago(today, 1, 12)}T14:30:00", 95.00))
 
         cur.executemany(
             """
@@ -276,6 +297,14 @@ def create_sample_db(output_path: str, password: str, compat: int = 4, force: bo
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             txns,
+        )
+
+        cur.executemany(
+            "INSERT INTO SPLITTRANSACTIONS_V1 (SPLITTRANSID, TRANSID, CATEGID, SPLITTRANSAMOUNT, NOTES) VALUES (?, ?, ?, ?, ?)",
+            [
+                (1, split_tid, 6, 65.00, "Groceries portion"),
+                (2, split_tid, 8, 30.00, "Utilities portion"),
+            ],
         )
 
         # 4 Custom REPORT_V1 reports covering all GRM & template engine code paths
@@ -846,6 +875,8 @@ def create_sample_db(output_path: str, password: str, compat: int = 4, force: bo
         next_month = _months_ago(today, -1, 1)
         next_rent = _months_ago(today, -1, 3)
         next_util = _months_ago(today, -1, 8)
+        next_last_day = _months_ago(today, -1, 28)
+        next_bimonthly = _months_ago(today, -2, 15)
         cur.executemany(
             """
             INSERT INTO BILLSDEPOSITS_V1 (
@@ -858,6 +889,10 @@ def create_sample_db(output_path: str, password: str, compat: int = 4, force: bo
                 (1, 1, -1, 1, "Deposit", 4200.00, "R", "Recurring salary", 2, today.isoformat(), 4200.00, 3, next_month, -1),
                 (2, 1, -1, 2, "Withdrawal", 1450.00, "R", "Recurring rent", 7, today.isoformat(), 1450.00, 3, next_rent, -1),
                 (3, 1, -1, 4, "Withdrawal", 170.00, "", "Recurring utilities", 8, today.isoformat(), 170.00, 3, next_util, -1),
+                (4, 1, -1, 4, "Withdrawal", 60.00, "", "Month-end last business day", 8, today.isoformat(), 60.00, 16, next_last_day, -1),
+                (5, 1, -1, 3, "Withdrawal", 120.00, "", "Every 2 months service", 6, today.isoformat(), 120.00, 14, next_bimonthly, 2),
+                (6, 1, -1, 1, "Deposit", 500.00, "", "In 2 months bonus", 2, today.isoformat(), 500.00, 12, next_month, 2),
+                (7, 1, -1, 2, "Withdrawal", 9999.00, "V", "Voided scheduled bill", 7, today.isoformat(), 9999.00, 3, next_rent, -1),
             ],
         )
 

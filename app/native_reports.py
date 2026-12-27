@@ -1,6 +1,7 @@
 import calendar
 import html
 import re
+from bisect import bisect_left
 from collections import defaultdict
 from datetime import date, timedelta
 from typing import Any, Dict, List, Optional, Tuple
@@ -21,10 +22,10 @@ def _date_clause(begin_date: Optional[str], end_date: Optional[str], col: str = 
     clauses: List[str] = []
     params: List[str] = []
     if begin_date and re.fullmatch(r"\d{4}-\d{2}-\d{2}", begin_date.strip()):
-        clauses.append(f"{col} >= ?")
+        clauses.append(f"substr({col}, 1, 10) >= ?")
         params.append(begin_date.strip())
     if end_date and re.fullmatch(r"\d{4}-\d{2}-\d{2}", end_date.strip()):
-        clauses.append(f"{col} <= ?")
+        clauses.append(f"substr({col}, 1, 10) <= ?")
         params.append(end_date.strip())
     return (" AND " + " AND ".join(clauses)) if clauses else "", params
 
@@ -60,11 +61,129 @@ def _resolve_accounts(conn, account_filter: Optional[str]) -> Tuple[List[int], s
     return [int(r["ACCOUNTID"]) for r in cur.fetchall()], "All Accounts"
 
 
-def _advance_schedule(d: date, repeats: int) -> Optional[date]:
-    """Expand MMEX BILLSDEPOSITS_V1 REPEATS codes into the next occurrence date."""
-    # MMEX REPEATS: 1=Weekly, 2=Bi-Weekly, 3=Monthly, 4=Bi-Monthly, 5=Quarterly,
-    # 6=Half-Yearly, 7=Yearly, 8=Four Months, 9=Four Weeks, 10=Daily,
-    # 11..14=In X Days/Weeks/Months/Years (handled as single/interval), >100=Auto-execute
+class _CurrencyRateResolver:
+    """Matches MMEX CurrencyHistoryModel::get_id_date_rate() with BASECONVRATE fallback."""
+
+    def __init__(self, conn, settings: Dict[str, Any]):
+        self.base_cur_id = int(settings.get("base_currency_id") or -1)
+        info_upper = {k.upper(): v for k, v in (settings.get("infotable") or {}).items()}
+        raw_use_hist = str(info_upper.get("USECURRENCYHISTORY", "1")).strip().lower()
+        self.use_history = raw_use_hist not in ("0", "false", "no")
+
+        self.base_rates: Dict[int, float] = {}
+        self.history: Dict[int, List[Tuple[str, float]]] = {}
+        self._history_dates: Dict[int, List[str]] = {}
+
+        cur = conn.cursor()
+        if _table_exists(cur, "CURRENCYFORMATS_V1"):
+            cur.execute("SELECT CURRENCYID, BASECONVRATE FROM CURRENCYFORMATS_V1")
+            for r in cur.fetchall():
+                cid = int(r["CURRENCYID"])
+                rate = float(r["BASECONVRATE"] or 1.0)
+                self.base_rates[cid] = rate if rate > 0 else 1.0
+
+        if self.use_history and _table_exists(cur, "CURRENCYHISTORY_V1"):
+            cur.execute("SELECT CURRENCYID, CURRDATE, CURRVALUE FROM CURRENCYHISTORY_V1 ORDER BY CURRENCYID, CURRDATE ASC")
+            grouped: Dict[int, List[Tuple[str, float]]] = defaultdict(list)
+            for r in cur.fetchall():
+                cid = int(r["CURRENCYID"])
+                d_str = str(r["CURRDATE"] or "")[:10]
+                val = float(r["CURRVALUE"] or 0)
+                if re.fullmatch(r"\d{4}-\d{2}-\d{2}", d_str) and val > 0:
+                    grouped[cid].append((d_str, val))
+            for cid, items in grouped.items():
+                self.history[cid] = items
+                self._history_dates[cid] = [d for d, _ in items]
+
+    def get_rate(self, currency_id: Optional[int], tx_date: Optional[str] = None) -> float:
+        if currency_id is None or currency_id <= 0 or currency_id == self.base_cur_id:
+            return 1.0
+
+        base_rate = self.base_rates.get(currency_id, 1.0)
+        if not self.use_history:
+            return base_rate
+
+        hist = self.history.get(currency_id)
+        if not hist:
+            return base_rate
+
+        target_str = (tx_date or date.today().isoformat())[:10]
+        dates = self._history_dates[currency_id]
+        idx = bisect_left(dates, target_str)
+        if idx < len(dates) and dates[idx] == target_str:
+            return hist[idx][1]
+        if idx == 0:
+            return hist[0][1]
+        if idx >= len(hist):
+            return hist[-1][1]
+
+        try:
+            target_d = date.fromisoformat(target_str)
+            prev_d = date.fromisoformat(hist[idx - 1][0])
+            next_d = date.fromisoformat(hist[idx][0])
+            prev_days = (target_d - prev_d).days
+            next_days = (next_d - target_d).days
+            return hist[idx - 1][1] if prev_days <= next_days else hist[idx][1]
+        except ValueError:
+            return hist[-1][1]
+
+
+def _load_category_fullnames(conn) -> Dict[int, str]:
+    """Build CATEGID -> 'Parent:Child:...' lookup matching CategoryModel::get_id_fullname."""
+    cur = conn.cursor()
+    if not _table_exists(cur, "CATEGORY_V1"):
+        return {}
+    cur.execute("SELECT CATEGID, CATEGNAME, PARENTID FROM CATEGORY_V1")
+    raw: Dict[int, Tuple[str, int]] = {}
+    for r in cur.fetchall():
+        cid = int(r["CATEGID"])
+        name = str(r["CATEGNAME"] or "").strip()
+        pid = int(r["PARENTID"]) if r["PARENTID"] is not None else -1
+        raw[cid] = (name, pid)
+
+    cache: Dict[int, str] = {}
+
+    def resolve(cid: int, seen: Optional[set] = None) -> str:
+        if cid in cache:
+            return cache[cid]
+        if cid not in raw:
+            return "Uncategorized"
+        seen = seen or set()
+        if cid in seen:
+            return raw[cid][0]
+        seen.add(cid)
+        name, pid = raw[cid]
+        full = f"{resolve(pid, seen)}:{name}" if (pid > 0 and pid in raw) else name
+        cache[cid] = full
+        return full
+
+    for cid in raw:
+        resolve(cid)
+    return cache
+
+
+def _load_split_map(conn, table_name: str, fk_col: str) -> Dict[int, List[Tuple[int, float]]]:
+    """Load split rows as fk_id -> [(CATEGID, SPLITTRANSAMOUNT), ...]."""
+    cur = conn.cursor()
+    if not _table_exists(cur, table_name):
+        return {}
+    cur.execute(f"SELECT {fk_col}, CATEGID, SPLITTRANSAMOUNT FROM {table_name}")
+    splits: Dict[int, List[Tuple[int, float]]] = defaultdict(list)
+    for r in cur.fetchall():
+        fk = int(r[fk_col])
+        cid = int(r["CATEGID"]) if r["CATEGID"] is not None else -1
+        amt = float(r["SPLITTRANSAMOUNT"] or 0)
+        splits[fk].append((cid, amt))
+    return splits
+
+
+def _last_day_of_next_month(d: date) -> date:
+    nxt = _add_months(d.replace(day=1), 1)
+    return date(nxt.year, nxt.month, calendar.monthrange(nxt.year, nxt.month)[1])
+
+
+def _advance_schedule(d: date, repeats: int, x_val: int = 1) -> Optional[date]:
+    """Advance date by one interval per MMEX _Repeat.cpp (codes 0..16, +100 auto-exec)."""
     code = repeats % 100
     if code == 0:
         return None
@@ -88,13 +207,75 @@ def _advance_schedule(d: date, repeats: int) -> Optional[date]:
         return d + timedelta(days=28)
     if code == 10:
         return d + timedelta(days=1)
+    if code in (11, 13):
+        return d + timedelta(days=x_val) if x_val > 0 else None
+    if code in (12, 14):
+        return _add_months(d, x_val) if x_val > 0 else None
+    if code == 15:
+        return _last_day_of_next_month(d)
+    if code == 16:
+        last_d = _last_day_of_next_month(d)
+        while last_d.weekday() >= 5:
+            last_d -= timedelta(days=1)
+        return last_d
     return None
+
+
+def _expand_schedule_dates(
+    start_date: date,
+    repeats: int,
+    num_occurrences: Optional[int],
+    end_date: date,
+) -> List[date]:
+    """Expand BILLSDEPOSITS_V1 schedule dates matching MMEX Repeat::from_row / FlowReport.cpp."""
+    if start_date > end_date:
+        return []
+    code = repeats % 100
+    num = -1 if num_occurrences is None else int(num_occurrences)
+
+    if code == 0:
+        return [start_date]
+
+    if code in (11, 12):
+        # In X Days / In X Months: NUMOCCURRENCES stores X; fires twice (start_date and +X)
+        dates = [start_date]
+        nxt = _advance_schedule(start_date, repeats, x_val=num)
+        if nxt and nxt > start_date and nxt <= end_date:
+            dates.append(nxt)
+        return dates
+
+    if code in (13, 14):
+        # Every X Days / Every X Months: NUMOCCURRENCES stores X; repeats indefinitely
+        if num <= 0:
+            return [start_date]
+        x_val = num
+        remaining = -1
+    else:
+        x_val = 1
+        remaining = num if num > 0 else -1
+
+    dates: List[date] = []
+    occ_date = start_date
+    guard = 0
+    while occ_date <= end_date and guard < 2000:
+        guard += 1
+        dates.append(occ_date)
+        if remaining == 1:
+            break
+        if remaining > 1:
+            remaining -= 1
+        nxt = _advance_schedule(occ_date, repeats, x_val=x_val)
+        if nxt is None or nxt <= occ_date:
+            break
+        occ_date = nxt
+    return dates
 
 
 def _compute_flow_projection(
     conn,
     account_ids: List[int],
     forward_months: int,
+    settings: Dict[str, Any],
 ) -> Tuple[float, List[Dict[str, Any]]]:
     """Compute MMEX FlowReport starting balance as of today + future transactions & BILLSDEPOSITS_V1 events."""
     cur = conn.cursor()
@@ -107,38 +288,82 @@ def _compute_flow_projection(
     if not acct_set:
         return 0.0, []
 
+    rate_resolver = _CurrencyRateResolver(conn, settings)
+    cat_names = _load_category_fullnames(conn)
+
+    acct_names: Dict[int, str] = {}
+    acct_currencies: Dict[int, int] = {}
     placeholders = ",".join("?" for _ in acct_set)
     cur.execute(
-        f"""
-        SELECT a.ACCOUNTID, a.INITIALBAL, COALESCE(ch.CURRVALUE, 1.0) AS CURRVALUE
-        FROM ACCOUNTLIST_V1 a
-        LEFT JOIN CURRENCYHISTORY_V1 ch ON a.CURRENCYID = ch.CURRENCYID
-            AND ch.CURRDATE = (SELECT MAX(CURRDATE) FROM CURRENCYHISTORY_V1 WHERE CURRENCYID = ch.CURRENCYID)
-        WHERE a.ACCOUNTID IN ({placeholders})
-        """,
+        f"SELECT ACCOUNTID, ACCOUNTNAME, INITIALBAL, CURRENCYID FROM ACCOUNTLIST_V1 WHERE ACCOUNTID IN ({placeholders})",
         list(acct_set),
     )
-    rates: Dict[int, float] = {}
     start_balance = 0.0
     for r in cur.fetchall():
         aid = int(r["ACCOUNTID"])
-        rate = float(r["CURRVALUE"] or 1.0)
-        rates[aid] = rate
-        start_balance += float(r["INITIALBAL"] or 0) * rate
+        cid = int(r["CURRENCYID"] or -1)
+        acct_names[aid] = str(r["ACCOUNTNAME"] or "")
+        acct_currencies[aid] = cid
+        start_balance += float(r["INITIALBAL"] or 0) * rate_resolver.get_rate(cid, today_iso)
 
-    # Past & today transactions establish starting balance as of today
+    # Also load all account names for transfer destination display
+    cur.execute("SELECT ACCOUNTID, ACCOUNTNAME, CURRENCYID FROM ACCOUNTLIST_V1")
+    for r in cur.fetchall():
+        aid = int(r["ACCOUNTID"])
+        acct_names.setdefault(aid, str(r["ACCOUNTNAME"] or ""))
+        acct_currencies.setdefault(aid, int(r["CURRENCYID"] or -1))
+
+    payee_names: Dict[int, str] = {}
+    if _table_exists(cur, "PAYEE_V1"):
+        cur.execute("SELECT PAYEEID, PAYEENAME FROM PAYEE_V1")
+        for r in cur.fetchall():
+            payee_names[int(r["PAYEEID"])] = str(r["PAYEENAME"] or "")
+
+    trx_splits = _load_split_map(conn, "SPLITTRANSACTIONS_V1", "TRANSID")
+    sched_splits = _load_split_map(conn, "BUDGETSPLITTRANSACTIONS_V1", "TRANSID")
+
+    def _true_amount(
+        aid: int,
+        toid: int,
+        tcode: str,
+        amt: float,
+        to_amt: float,
+        tx_date: str,
+    ) -> float:
+        in_a = aid in acct_set
+        in_b = toid in acct_set
+        if in_a and in_b:
+            return 0.0
+        rate_a = rate_resolver.get_rate(acct_currencies.get(aid), tx_date)
+        if tcode == "Withdrawal":
+            return -amt * rate_a if in_a else 0.0
+        if tcode == "Deposit":
+            return amt * rate_a if in_a else 0.0
+        if tcode == "Transfer":
+            if toid < 0 or toid == aid:
+                return 0.0
+            if in_a:
+                return -amt * rate_a
+            rate_b = rate_resolver.get_rate(acct_currencies.get(toid), tx_date)
+            return to_amt * rate_b
+        return 0.0
+
+    # Past & today transactions establish starting balance as of today; future transactions become events
     cur.execute(
         """
-        SELECT ACCOUNTID, TOACCOUNTID, TRANSCODE, TRANSAMOUNT, TOTRANSAMOUNT, TRANSDATE
+        SELECT TRANSID, ACCOUNTID, TOACCOUNTID, PAYEEID, CATEGID, TRANSCODE, TRANSAMOUNT, TOTRANSAMOUNT, TRANSDATE
         FROM CHECKINGACCOUNT_V1
-        WHERE STATUS != 'V' AND IFNULL(DELETEDTIME, '') = '' AND TRANSDATE <= ?
+        WHERE STATUS != 'V' AND IFNULL(DELETEDTIME, '') = '' AND substr(TRANSDATE, 1, 10) <= ?
         """,
         (end_iso,),
     )
     events: List[Dict[str, Any]] = []
     for r in cur.fetchall():
+        tid = int(r["TRANSID"])
         aid = int(r["ACCOUNTID"])
         toid = int(r["TOACCOUNTID"]) if r["TOACCOUNTID"] is not None else -1
+        pid = int(r["PAYEEID"]) if r["PAYEEID"] is not None else -1
+        cid = int(r["CATEGID"]) if r["CATEGID"] is not None else -1
         tcode = str(r["TRANSCODE"] or "")
         amt = float(r["TRANSAMOUNT"] or 0)
         to_amt = float(r["TOTRANSAMOUNT"] or amt)
@@ -149,36 +374,56 @@ def _compute_flow_projection(
         if not in_a and not in_b:
             continue
 
-        if tcode == "Deposit" and in_a:
-            delta = amt * rates.get(aid, 1.0)
-        elif tcode == "Withdrawal" and in_a:
-            delta = -amt * rates.get(aid, 1.0)
-        elif tcode == "Transfer":
-            if in_a and in_b:
-                delta = 0.0
-            elif in_a:
-                delta = -amt * rates.get(aid, 1.0)
-            else:
-                delta = to_amt * rates.get(toid, 1.0)
-        else:
-            delta = 0.0
-
         if tdate <= today_iso:
-            start_balance += delta
-        elif delta != 0.0:
-            events.append({"date": tdate, "amount": delta, "source": "Transaction", "type": tcode})
+            # For today/past balance, exclude foreign-as-transfer (toid < 0 or toid == aid)
+            if tcode == "Transfer" and (toid < 0 or toid == aid):
+                continue
+            start_balance += _true_amount(aid, toid, tcode, amt, to_amt, tdate)
+            continue
+
+        payee_label = f"> {acct_names.get(toid, '')}" if tcode == "Transfer" and toid > 0 else payee_names.get(pid, "")
+        acct_label = acct_names.get(aid, "")
+        sp_rows = trx_splits.get(tid)
+        if sp_rows:
+            for sp_cid, sp_amt in sp_rows:
+                delta = _true_amount(aid, toid, tcode, sp_amt, sp_amt, tdate)
+                events.append(
+                    {
+                        "date": tdate,
+                        "amount": delta,
+                        "account": acct_label,
+                        "payee": payee_label,
+                        "category": cat_names.get(sp_cid, ""),
+                    }
+                )
+        else:
+            delta = _true_amount(aid, toid, tcode, amt, to_amt, tdate)
+            events.append(
+                {
+                    "date": tdate,
+                    "amount": delta,
+                    "account": acct_label,
+                    "payee": payee_label,
+                    "category": cat_names.get(cid, ""),
+                }
+            )
 
     # Expand scheduled recurring transactions from BILLSDEPOSITS_V1
     if _table_exists(cur, "BILLSDEPOSITS_V1"):
         cur.execute(
             """
-            SELECT ACCOUNTID, TOACCOUNTID, TRANSCODE, TRANSAMOUNT, TOTRANSAMOUNT, NEXTOCCURRENCEDATE, REPEATS, NUMOCCURRENCES
+            SELECT BDID, ACCOUNTID, TOACCOUNTID, PAYEEID, CATEGID, TRANSCODE, TRANSAMOUNT, TOTRANSAMOUNT,
+                   NEXTOCCURRENCEDATE, REPEATS, NUMOCCURRENCES
             FROM BILLSDEPOSITS_V1
+            WHERE COALESCE(STATUS, '') != 'V'
             """
         )
         for r in cur.fetchall():
+            bdid = int(r["BDID"])
             aid = int(r["ACCOUNTID"])
             toid = int(r["TOACCOUNTID"]) if r["TOACCOUNTID"] is not None else -1
+            pid = int(r["PAYEEID"]) if r["PAYEEID"] is not None else -1
+            cid = int(r["CATEGID"]) if r["CATEGID"] is not None else -1
             tcode = str(r["TRANSCODE"] or "")
             amt = float(r["TRANSAMOUNT"] or 0)
             to_amt = float(r["TOTRANSAMOUNT"] or amt)
@@ -193,40 +438,36 @@ def _compute_flow_projection(
             if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", next_str):
                 continue
 
-            if tcode == "Deposit" and in_a:
-                delta = amt * rates.get(aid, 1.0)
-            elif tcode == "Withdrawal" and in_a:
-                delta = -amt * rates.get(aid, 1.0)
-            elif tcode == "Transfer":
-                if in_a and in_b:
-                    delta = 0.0
-                elif in_a:
-                    delta = -amt * rates.get(aid, 1.0)
+            occ_dates = _expand_schedule_dates(date.fromisoformat(next_str), repeats, num_occ, end_date)
+            payee_label = f"> {acct_names.get(toid, '')}" if tcode == "Transfer" and toid > 0 else payee_names.get(pid, "")
+            acct_label = acct_names.get(aid, "")
+            sp_rows = sched_splits.get(bdid)
+
+            for occ_date in occ_dates:
+                occ_iso = occ_date.isoformat()
+                if sp_rows:
+                    for sp_cid, sp_amt in sp_rows:
+                        delta = _true_amount(aid, toid, tcode, sp_amt, sp_amt, occ_iso)
+                        events.append(
+                            {
+                                "date": occ_iso,
+                                "amount": delta,
+                                "account": acct_label,
+                                "payee": payee_label,
+                                "category": cat_names.get(sp_cid, ""),
+                            }
+                        )
                 else:
-                    delta = to_amt * rates.get(toid, 1.0)
-            else:
-                delta = 0.0
-
-            if delta == 0.0:
-                continue
-
-            occ_date = date.fromisoformat(next_str)
-            remaining = num_occ
-            guard = 0
-            while occ_date <= end_date and guard < 1000:
-                guard += 1
-                if occ_date > today:
+                    delta = _true_amount(aid, toid, tcode, amt, to_amt, occ_iso)
                     events.append(
-                        {"date": occ_date.isoformat(), "amount": delta, "source": "Scheduled", "type": tcode}
+                        {
+                            "date": occ_iso,
+                            "amount": delta,
+                            "account": acct_label,
+                            "payee": payee_label,
+                            "category": cat_names.get(cid, ""),
+                        }
                     )
-                if remaining > 0:
-                    remaining -= 1
-                    if remaining == 0:
-                        break
-                nxt = _advance_schedule(occ_date, repeats)
-                if nxt is None or nxt <= occ_date:
-                    break
-                occ_date = nxt
 
     events.sort(key=lambda e: e["date"])
     return start_balance, events
@@ -242,8 +483,9 @@ def _flow_report(
 ) -> str:
     months = max(1, min(120, forward_months))
     account_ids, acct_label = _resolve_accounts(conn, account_filter)
-    start_bal, events = _compute_flow_projection(conn, account_ids, months)
+    start_bal, events = _compute_flow_projection(conn, account_ids, months, settings)
     cur = settings["base_currency"]
+    date_fmt = settings["date_format"]
 
     today = date.today()
     end_date = _add_months(today, months)
@@ -261,32 +503,42 @@ def _flow_report(
             labels.append(ev["date"])
             series.append(round(bal, 2))
             trs.append(
-                f"<tr><td>{html.escape(ev['date'])}</td>"
-                f"<td>{html.escape(ev['source'])} ({html.escape(ev['type'])})</td>"
-                f"<td class='money'>{html.escape(format_currency(bal, cur))}</td>"
+                f"<tr><td>{html.escape(format_mmex_date(ev['date'], date_fmt))}</td>"
+                f"<td>{html.escape(ev['account'])}</td>"
+                f"<td>{html.escape(ev['payee'])}</td>"
+                f"<td>{html.escape(ev['category'])}</td>"
                 f"<td class='money'>{html.escape(format_currency(diff, cur))}</td>"
+                f"<td class='money'>{html.escape(format_currency(bal, cur))}</td>"
                 f"<td class='money'>{html.escape(format_currency(cum, cur))}</td></tr>"
             )
-        body = render_table(["Date", "Source", "Total", "Difference", "Cumulative Difference"], "".join(trs))
+        body = render_table(
+            ["Date", "Account", "Payee", "Category", "Amount", "Balance", "Cumulative Difference"],
+            "".join(trs),
+        )
         title = f"Cash Flow - Transactions ({months} months)"
     elif mode == "monthly":
-        by_month: Dict[str, float] = defaultdict(float)
+        by_month: Dict[str, float] = {}
+        dt = today.replace(day=1)
+        while dt < end_date:
+            by_month[dt.isoformat()] = 0.0
+            dt = _add_months(dt, 1)
         for ev in events:
-            by_month[ev["date"][:7]] += ev["amount"]
+            ym_first = f"{ev['date'][:7]}-01"
+            by_month[ym_first] = by_month.get(ym_first, 0.0) + ev["amount"]
+
         cum = 0.0
         bal = start_bal
         trs = []
         labels = []
         series = []
-        for m in range(0, months + 1):
-            ym = _add_months(today, m).strftime("%Y-%m")
-            diff = by_month.get(ym, 0.0)
+        for ym_first in sorted(by_month.keys()):
+            diff = by_month[ym_first]
             cum += diff
             bal += diff
-            labels.append(ym)
+            labels.append(ym_first)
             series.append(round(bal, 2))
             trs.append(
-                f"<tr><td>{html.escape(ym)}</td>"
+                f"<tr><td>{html.escape(ym_first)}</td>"
                 f"<td class='money'>{html.escape(format_currency(bal, cur))}</td>"
                 f"<td class='money'>{html.escape(format_currency(diff, cur))}</td>"
                 f"<td class='money'>{html.escape(format_currency(cum, cur))}</td></tr>"
@@ -294,18 +546,21 @@ def _flow_report(
         body = render_table(["Date", "Total", "Difference", "Cumulative Difference"], "".join(trs))
         title = f"Cash Flow - Monthly ({months} months)"
     else:
-        by_day: Dict[str, float] = defaultdict(float)
+        by_day: Dict[str, float] = {}
+        d = today
+        while d < end_date:
+            by_day[d.isoformat()] = 0.0
+            d += timedelta(days=1)
         for ev in events:
-            by_day[ev["date"]] += ev["amount"]
+            by_day[ev["date"]] = by_day.get(ev["date"], 0.0) + ev["amount"]
+
         cum = 0.0
         bal = start_bal
         trs = []
         labels = []
         series = []
-        d = today
-        while d <= end_date:
-            d_iso = d.isoformat()
-            diff = by_day.get(d_iso, 0.0)
+        for d_iso in sorted(by_day.keys()):
+            diff = by_day[d_iso]
             cum += diff
             bal += diff
             labels.append(d_iso)
@@ -316,7 +571,6 @@ def _flow_report(
                 f"<td class='money'>{html.escape(format_currency(diff, cur))}</td>"
                 f"<td class='money'>{html.escape(format_currency(cum, cur))}</td></tr>"
             )
-            d += timedelta(days=1)
         body = render_table(["Date", "Total", "Difference", "Cumulative Difference"], "".join(trs))
         title = f"Cash Flow - Daily ({months} months)"
 
@@ -353,30 +607,61 @@ def _categories_report(
     d_sql, d_params = _date_clause(begin_date, end_date, "t.TRANSDATE")
     params = account_ids + d_params
 
+    rate_resolver = _CurrencyRateResolver(conn, settings)
+    cat_names = _load_category_fullnames(conn)
+    trx_splits = _load_split_map(conn, "SPLITTRANSACTIONS_V1", "TRANSID")
+
+    cur.execute(
+        f"""
+        SELECT
+            t.TRANSID,
+            t.TRANSCODE,
+            t.TRANSAMOUNT,
+            t.TRANSDATE,
+            t.CATEGID,
+            t.TOACCOUNTID,
+            a.CURRENCYID
+        FROM CHECKINGACCOUNT_V1 t
+        LEFT JOIN ACCOUNTLIST_V1 a ON t.ACCOUNTID = a.ACCOUNTID
+        WHERE t.STATUS != 'V' AND IFNULL(t.DELETEDTIME, '') = '' AND t.TRANSCODE != 'Transfer'
+              {acct_sql} {d_sql}
+        """,
+        params,
+    )
+    rows = cur.fetchall()
+
     if mode == "monthly":
-        cur.execute(
-            f"""
-            SELECT
-                strftime('%Y-%m', t.TRANSDATE) AS MONTH,
-                COALESCE(c.CATEGNAME, 'Uncategorized') AS CATEGORY,
-                ROUND(SUM(CASE WHEN t.TRANSCODE = 'Deposit' THEN t.TRANSAMOUNT WHEN t.TRANSCODE = 'Withdrawal' THEN -t.TRANSAMOUNT ELSE 0 END), 2) AS NET
-            FROM CHECKINGACCOUNT_V1 t
-            LEFT JOIN CATEGORY_V1 c ON t.CATEGID = c.CATEGID
-            WHERE t.STATUS != 'V' AND IFNULL(t.DELETEDTIME, '') = '' AND t.TRANSCODE != 'Transfer' {acct_sql} {d_sql}
-            GROUP BY MONTH, c.CATEGID
-            ORDER BY MONTH DESC, ABS(NET) DESC
-            """,
-            params,
-        )
-        rows = cur.fetchall()
-        trs = [
-            f"<tr><td>{html.escape(str(r['MONTH'] or ''))}</td><td>{html.escape(str(r['CATEGORY']))}</td>"
-            f"<td class='money'>{html.escape(format_currency(float(r['NET'] or 0), base_cur))}</td></tr>"
-            for r in rows
-        ]
+        by_month_cat: Dict[Tuple[str, str], float] = defaultdict(float)
         by_month: Dict[str, float] = defaultdict(float)
         for r in rows:
-            by_month[str(r["MONTH"] or "")] += float(r["NET"] or 0)
+            tcode = str(r["TRANSCODE"] or "")
+            sign = 1.0 if tcode == "Deposit" else (-1.0 if tcode == "Withdrawal" else 0.0)
+            if sign == 0.0:
+                continue
+            tdate = str(r["TRANSDATE"] or "")[:10]
+            ym = tdate[:7]
+            rate = rate_resolver.get_rate(int(r["CURRENCYID"] or -1), tdate)
+            tid = int(r["TRANSID"])
+            sp_rows = trx_splits.get(tid)
+            if sp_rows:
+                for sp_cid, sp_amt in sp_rows:
+                    val = sign * float(sp_amt) * rate
+                    cname = cat_names.get(sp_cid, "Uncategorized")
+                    by_month_cat[(ym, cname)] += val
+                    by_month[ym] += val
+            else:
+                val = sign * float(r["TRANSAMOUNT"] or 0) * rate
+                cid = int(r["CATEGID"]) if r["CATEGID"] is not None else -1
+                cname = cat_names.get(cid, "Uncategorized")
+                by_month_cat[(ym, cname)] += val
+                by_month[ym] += val
+
+        sorted_items = sorted(by_month_cat.items(), key=lambda kv: (kv[0][0], abs(kv[1])), reverse=True)
+        trs = [
+            f"<tr><td>{html.escape(ym)}</td><td>{html.escape(cname)}</td>"
+            f"<td class='money'>{html.escape(format_currency(net, base_cur))}</td></tr>"
+            for (ym, cname), net in sorted_items
+        ]
         months_sorted = sorted(by_month.keys())
         chart_cfg = {
             "chart": {"type": "bar", "height": 300},
@@ -387,38 +672,51 @@ def _categories_report(
         return render_report_document("Categories - Monthly", f"Accounts: {acct_label}", body, settings, chart_cfg, show_chart)
 
     if mode == "goes":
-        filter_sql, title = "AND t.TRANSCODE = 'Withdrawal'", "Where the Money Goes"
+        title = "Where the Money Goes"
     elif mode == "comes":
-        filter_sql, title = "AND t.TRANSCODE = 'Deposit'", "Where the Money Comes From"
+        title = "Where the Money Comes From"
     else:
-        filter_sql, title = "AND t.TRANSCODE != 'Transfer'", "Categories - Summary"
+        title = "Categories - Summary"
 
-    cur.execute(
-        f"""
-        SELECT
-            COALESCE(c.CATEGNAME, 'Uncategorized') AS CATEGORY,
-            COUNT(*) AS TX_COUNT,
-            ROUND(SUM(CASE WHEN t.TRANSCODE = 'Deposit' THEN t.TRANSAMOUNT ELSE -t.TRANSAMOUNT END), 2) AS NET
-        FROM CHECKINGACCOUNT_V1 t
-        LEFT JOIN CATEGORY_V1 c ON t.CATEGID = c.CATEGID
-        WHERE t.STATUS != 'V' AND IFNULL(t.DELETEDTIME, '') = '' {filter_sql} {acct_sql} {d_sql}
-        GROUP BY c.CATEGID
-        ORDER BY ABS(NET) DESC
-        """,
-        params,
-    )
-    rows = cur.fetchall()
-    total = sum(float(r["NET"] or 0) for r in rows)
+    by_cat: Dict[str, Tuple[int, float]] = {}
+    for r in rows:
+        tcode = str(r["TRANSCODE"] or "")
+        if mode == "goes" and tcode != "Withdrawal":
+            continue
+        if mode == "comes" and tcode != "Deposit":
+            continue
+        sign = 1.0 if tcode == "Deposit" else (-1.0 if tcode == "Withdrawal" else 0.0)
+        if sign == 0.0:
+            continue
+        tdate = str(r["TRANSDATE"] or "")[:10]
+        rate = rate_resolver.get_rate(int(r["CURRENCYID"] or -1), tdate)
+        tid = int(r["TRANSID"])
+        sp_rows = trx_splits.get(tid)
+        if sp_rows:
+            for sp_cid, sp_amt in sp_rows:
+                val = sign * float(sp_amt) * rate
+                cname = cat_names.get(sp_cid, "Uncategorized")
+                cnt, prev = by_cat.get(cname, (0, 0.0))
+                by_cat[cname] = (cnt + 1, prev + val)
+        else:
+            val = sign * float(r["TRANSAMOUNT"] or 0) * rate
+            cid = int(r["CATEGID"]) if r["CATEGID"] is not None else -1
+            cname = cat_names.get(cid, "Uncategorized")
+            cnt, prev = by_cat.get(cname, (0, 0.0))
+            by_cat[cname] = (cnt + 1, prev + val)
+
+    sorted_cats = sorted(by_cat.items(), key=lambda kv: abs(kv[1][1]), reverse=True)
+    total = sum(v[1] for _, v in sorted_cats)
     trs = [
-        f"<tr><td>{html.escape(str(r['CATEGORY']))}</td><td class='text-right'>{int(r['TX_COUNT'])}</td>"
-        f"<td class='money'>{html.escape(format_currency(float(r['NET'] or 0), base_cur))}</td></tr>"
-        for r in rows
+        f"<tr><td>{html.escape(cname)}</td><td class='text-right'>{cnt}</td>"
+        f"<td class='money'>{html.escape(format_currency(net, base_cur))}</td></tr>"
+        for cname, (cnt, net) in sorted_cats
     ]
     tfoot = f"<tfoot><tr class='success'><td>Total</td><td></td><td class='money'><strong>{html.escape(format_currency(total, base_cur))}</strong></td></tr></tfoot>"
     chart_cfg = {
         "chart": {"type": "donut", "height": 300},
-        "series": [round(abs(float(r["NET"] or 0)), 2) for r in rows[:10]],
-        "labels": [str(r["CATEGORY"]) for r in rows[:10]],
+        "series": [round(abs(v[1]), 2) for _, v in sorted_cats[:10]],
+        "labels": [cname for cname, _ in sorted_cats[:10]],
     }
     body = render_table(["Category", "Count", "Amount"], "".join(trs), tfoot)
     return render_report_document(title, f"Accounts: {acct_label}", body, settings, chart_cfg, show_chart)
@@ -440,34 +738,47 @@ def _income_vs_expenses(
     cur = conn.cursor()
     base_cur = settings["base_currency"]
     account_ids, acct_label = _resolve_accounts(conn, account_filter)
-    acct_sql = f"AND ACCOUNTID IN ({','.join('?' for _ in account_ids)})" if account_ids else ""
-    d_sql, d_params = _date_clause(begin_date, end_date, "TRANSDATE")
+    acct_sql = f"AND t.ACCOUNTID IN ({','.join('?' for _ in account_ids)})" if account_ids else ""
+    d_sql, d_params = _date_clause(begin_date, end_date, "t.TRANSDATE")
     params = account_ids + d_params
+    rate_resolver = _CurrencyRateResolver(conn, settings)
+
+    cur.execute(
+        f"""
+        SELECT t.TRANSDATE, t.TRANSCODE, t.TRANSAMOUNT, a.CURRENCYID
+        FROM CHECKINGACCOUNT_V1 t
+        LEFT JOIN ACCOUNTLIST_V1 a ON t.ACCOUNTID = a.ACCOUNTID
+        WHERE t.STATUS != 'V' AND IFNULL(t.DELETEDTIME, '') = '' AND t.TRANSCODE != 'Transfer'
+              {acct_sql} {d_sql}
+        ORDER BY t.TRANSDATE ASC
+        """,
+        params,
+    )
+    rows = cur.fetchall()
 
     if monthly:
-        cur.execute(
-            f"""
-            SELECT
-                strftime('%Y-%m', TRANSDATE) AS PERIOD,
-                ROUND(SUM(CASE WHEN TRANSCODE = 'Deposit' THEN TRANSAMOUNT ELSE 0 END), 2) AS INCOME,
-                ROUND(SUM(CASE WHEN TRANSCODE = 'Withdrawal' THEN TRANSAMOUNT ELSE 0 END), 2) AS EXPENSES
-            FROM CHECKINGACCOUNT_V1
-            WHERE STATUS != 'V' AND IFNULL(DELETEDTIME, '') = '' {acct_sql} {d_sql}
-            GROUP BY PERIOD
-            ORDER BY PERIOD ASC
-            """,
-            params,
-        )
-        rows = cur.fetchall()
+        by_period: Dict[str, List[float]] = defaultdict(lambda: [0.0, 0.0])
+        for r in rows:
+            tdate = str(r["TRANSDATE"] or "")[:10]
+            ym = tdate[:7]
+            tcode = str(r["TRANSCODE"] or "")
+            rate = rate_resolver.get_rate(int(r["CURRENCYID"] or -1), tdate)
+            amt = float(r["TRANSAMOUNT"] or 0) * rate
+            if tcode == "Deposit":
+                by_period[ym][0] += amt
+            elif tcode == "Withdrawal":
+                by_period[ym][1] += amt
+
+        periods = sorted(by_period.keys())
         trs = []
         tot_in, tot_out = 0.0, 0.0
-        for r in rows:
-            inc, exp = float(r["INCOME"] or 0), float(r["EXPENSES"] or 0)
+        for p in periods:
+            inc, exp = by_period[p]
             net = inc - exp
             tot_in += inc
             tot_out += exp
             trs.append(
-                f"<tr><td>{html.escape(str(r['PERIOD'] or ''))}</td>"
+                f"<tr><td>{html.escape(p)}</td>"
                 f"<td class='money'>{html.escape(format_currency(inc, base_cur))}</td>"
                 f"<td class='money'>{html.escape(format_currency(-exp if exp else 0.0, base_cur))}</td>"
                 f"<td class='money'>{html.escape(format_currency(net, base_cur))}</td></tr>"
@@ -481,27 +792,26 @@ def _income_vs_expenses(
         chart_cfg = {
             "chart": {"type": "bar", "height": 300},
             "series": [
-                {"name": "Income", "data": [round(float(r["INCOME"] or 0), 2) for r in rows]},
-                {"name": "Expenses", "data": [round(float(r["EXPENSES"] or 0), 2) for r in rows]},
+                {"name": "Income", "data": [round(by_period[p][0], 2) for p in periods]},
+                {"name": "Expenses", "data": [round(by_period[p][1], 2) for p in periods]},
             ],
-            "xaxis": {"categories": [str(r["PERIOD"] or "") for r in rows]},
+            "xaxis": {"categories": periods},
             "colors": ["#15803d", "#dc2626"],
         }
         body = render_table(["Period", "Income", "Expenses", "Difference"], "".join(trs), tfoot)
         return render_report_document("Income vs. Expenses - Monthly", f"Accounts: {acct_label}", body, settings, chart_cfg, show_chart)
 
-    cur.execute(
-        f"""
-        SELECT
-            ROUND(SUM(CASE WHEN TRANSCODE = 'Deposit' THEN TRANSAMOUNT ELSE 0 END), 2) AS INCOME,
-            ROUND(SUM(CASE WHEN TRANSCODE = 'Withdrawal' THEN TRANSAMOUNT ELSE 0 END), 2) AS EXPENSES
-        FROM CHECKINGACCOUNT_V1
-        WHERE STATUS != 'V' AND IFNULL(DELETEDTIME, '') = '' {acct_sql} {d_sql}
-        """,
-        params,
-    )
-    r = cur.fetchone()
-    inc, exp = float(r["INCOME"] or 0), float(r["EXPENSES"] or 0)
+    inc = 0.0
+    exp = 0.0
+    for r in rows:
+        tdate = str(r["TRANSDATE"] or "")[:10]
+        tcode = str(r["TRANSCODE"] or "")
+        rate = rate_resolver.get_rate(int(r["CURRENCYID"] or -1), tdate)
+        amt = float(r["TRANSAMOUNT"] or 0) * rate
+        if tcode == "Deposit":
+            inc += amt
+        elif tcode == "Withdrawal":
+            exp += amt
     net = inc - exp
     trs = (
         f"<tr><td>Income</td><td class='money'>{html.escape(format_currency(inc, base_cur))}</td></tr>"
@@ -541,33 +851,48 @@ def _payees_report(conn, begin_date: Optional[str], end_date: Optional[str], sho
     cur = conn.cursor()
     base_cur = settings["base_currency"]
     d_sql, d_params = _date_clause(begin_date, end_date, "t.TRANSDATE")
+    rate_resolver = _CurrencyRateResolver(conn, settings)
     cur.execute(
         f"""
         SELECT
             COALESCE(p.PAYEENAME, 'Unknown') AS PAYEE,
-            COUNT(*) AS TX_COUNT,
-            ROUND(SUM(CASE WHEN t.TRANSCODE = 'Deposit' THEN t.TRANSAMOUNT ELSE 0 END), 2) AS INCOME,
-            ROUND(SUM(CASE WHEN t.TRANSCODE = 'Withdrawal' THEN t.TRANSAMOUNT ELSE 0 END), 2) AS EXPENSES
+            t.TRANSCODE,
+            t.TRANSAMOUNT,
+            t.TRANSDATE,
+            a.CURRENCYID
         FROM CHECKINGACCOUNT_V1 t
         LEFT JOIN PAYEE_V1 p ON t.PAYEEID = p.PAYEEID
+        LEFT JOIN ACCOUNTLIST_V1 a ON t.ACCOUNTID = a.ACCOUNTID
         WHERE t.STATUS != 'V' AND IFNULL(t.DELETEDTIME, '') = '' AND t.TRANSCODE != 'Transfer' {d_sql}
-        GROUP BY p.PAYEEID
-        ORDER BY (INCOME + EXPENSES) DESC
         """,
         d_params,
     )
-    rows = cur.fetchall()
+    by_payee: Dict[str, List[Any]] = {}
+    for r in cur.fetchall():
+        pname = str(r["PAYEE"])
+        tdate = str(r["TRANSDATE"] or "")[:10]
+        tcode = str(r["TRANSCODE"] or "")
+        rate = rate_resolver.get_rate(int(r["CURRENCYID"] or -1), tdate)
+        amt = float(r["TRANSAMOUNT"] or 0) * rate
+        entry = by_payee.setdefault(pname, [0, 0.0, 0.0])
+        entry[0] += 1
+        if tcode == "Deposit":
+            entry[1] += amt
+        elif tcode == "Withdrawal":
+            entry[2] += amt
+
+    sorted_payees = sorted(by_payee.items(), key=lambda kv: kv[1][1] + kv[1][2], reverse=True)
     trs = [
-        f"<tr><td>{html.escape(str(r['PAYEE']))}</td><td class='text-right'>{int(r['TX_COUNT'])}</td>"
-        f"<td class='money'>{html.escape(format_currency(float(r['INCOME'] or 0), base_cur))}</td>"
-        f"<td class='money'>{html.escape(format_currency(-float(r['EXPENSES'] or 0) if r['EXPENSES'] else 0.0, base_cur))}</td></tr>"
-        for r in rows
+        f"<tr><td>{html.escape(pname)}</td><td class='text-right'>{vals[0]}</td>"
+        f"<td class='money'>{html.escape(format_currency(vals[1], base_cur))}</td>"
+        f"<td class='money'>{html.escape(format_currency(-vals[2] if vals[2] else 0.0, base_cur))}</td></tr>"
+        for pname, vals in sorted_payees
     ]
-    top = rows[:10]
+    top = sorted_payees[:10]
     chart_cfg = {
         "chart": {"type": "bar", "height": 300},
-        "series": [{"name": "Activity", "data": [round(float(r["INCOME"] or 0) + float(r["EXPENSES"] or 0), 2) for r in top]}],
-        "xaxis": {"categories": [str(r["PAYEE"]) for r in top]},
+        "series": [{"name": "Activity", "data": [round(vals[1] + vals[2], 2) for _, vals in top]}],
+        "xaxis": {"categories": [pname for pname, _ in top]},
     }
     body = render_table(["Payee", "Count", "Income", "Expenses"], "".join(trs))
     return render_report_document("Payees", "", body, settings, chart_cfg, show_chart)
@@ -586,11 +911,15 @@ def _summary_of_accounts(
     account_ids, acct_label = _resolve_accounts(conn, account_filter)
     acct_sql = f"AND a.ACCOUNTID IN ({','.join('?' for _ in account_ids)})" if account_ids else ""
     d_sql, d_params = _date_clause(begin_date, end_date, "t.TRANSDATE")
+    rate_resolver = _CurrencyRateResolver(conn, settings)
+    ref_date = (end_date or date.today().isoformat())[:10]
+
     cur.execute(
         f"""
         SELECT
             a.ACCOUNTNAME,
             a.ACCOUNTTYPE,
+            a.CURRENCYID,
             c.PFX_SYMBOL, c.SFX_SYMBOL, c.DECIMAL_POINT, c.GROUP_SEPARATOR, c.SCALE,
             ROUND(a.INITIALBAL + COALESCE(SUM(CASE
                 WHEN t.TRANSCODE = 'Deposit' THEN t.TRANSAMOUNT
@@ -610,19 +939,25 @@ def _summary_of_accounts(
         d_params + account_ids,
     )
     rows = cur.fetchall()
-    total = sum(float(r["BALANCE"] or 0) for r in rows)
+    total = 0.0
     base_cur = settings["base_currency"]
     trs = []
+    base_balances = []
     for r in rows:
+        bal = float(r["BALANCE"] or 0)
+        rate = rate_resolver.get_rate(int(r["CURRENCYID"] or -1), ref_date)
+        base_bal = bal * rate
+        total += base_bal
+        base_balances.append(round(base_bal, 2))
         row_cur = {k: r[k] for k in ("PFX_SYMBOL", "SFX_SYMBOL", "DECIMAL_POINT", "GROUP_SEPARATOR", "SCALE")}
         trs.append(
             f"<tr><td>{html.escape(str(r['ACCOUNTNAME'] or ''))}</td><td>{html.escape(str(r['ACCOUNTTYPE'] or ''))}</td>"
-            f"<td class='money'>{html.escape(format_currency(float(r['BALANCE'] or 0), row_cur, with_symbol=True))}</td></tr>"
+            f"<td class='money'>{html.escape(format_currency(bal, row_cur, with_symbol=True))}</td></tr>"
         )
     tfoot = f"<tfoot><tr class='success'><td colspan='2'>Total</td><td class='money'><strong>{html.escape(format_currency(total, base_cur, with_symbol=True))}</strong></td></tr></tfoot>"
     chart_cfg = {
         "chart": {"type": "bar", "height": 280},
-        "series": [{"name": "Balance", "data": [round(float(r["BALANCE"] or 0), 2) for r in rows]}],
+        "series": [{"name": "Balance", "data": base_balances}],
         "xaxis": {"categories": [str(r["ACCOUNTNAME"] or "") for r in rows]},
     }
     body = render_table(["Account", "Type", "Balance"], "".join(trs), tfoot)

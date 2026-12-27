@@ -9,7 +9,13 @@ from app.date_ranges import _split_label_name, evaluate_range_label, load_date_r
 from app.db import open_mmb_readonly, reset_active_mmb_path
 from app.html_builder import format_currency, render_report_document
 from app.main import SESSIONS, app
-from app.native_reports import NATIVE_REPORT_HANDLERS
+from app.native_reports import (
+    NATIVE_REPORT_HANDLERS,
+    _CurrencyRateResolver,
+    _expand_schedule_dates,
+    _load_category_fullnames,
+    render_native_report,
+)
 from app.report_engine import render_grm_report
 from app.settings import extract_saved_report_defaults, format_mmex_date, load_db_settings
 from script.create_sample_db import create_sample_db, create_sample_ini_db
@@ -277,7 +283,17 @@ def test_accounts_endpoint_and_flow_report_params(auth_client):
 
     cf_tx = auth_client.get("/api/reports/native/cash-flow-transactions?account=favorites&forward_months=3")
     assert cf_tx.status_code == 200
-    assert "Scheduled (Deposit)" in cf_tx.text
+    assert "<th>Account</th>" in cf_tx.text
+    assert "<th>Payee</th>" in cf_tx.text
+    assert "<th>Category</th>" in cf_tx.text
+    assert "Acme Corp" in cf_tx.text
+    assert "Salary" in cf_tx.text
+    assert "9,999.00" not in cf_tx.text  # Voided scheduled bill excluded
+
+    cf_monthly = auth_client.get("/api/reports/native/cash-flow-monthly?account=all&forward_months=12")
+    assert cf_monthly.status_code == 200
+    today = date.today()
+    assert f"{today.strftime('%Y-%m')}-01" in cf_monthly.text
 
 
 def test_html_builder_formatting_and_shadow_title():
@@ -711,3 +727,126 @@ def test_settings_db_upload_and_delete(tmp_path, monkeypatch):
     assert d1.status_code == 200
     assert d1.json()["ini_file"]["exists"] is False
     assert client.delete("/api/settings-db").status_code == 404
+
+
+def test_repeat_schedule_codes_and_cash_flow_edge_cases():
+    # Code 0 (Once)
+    assert _expand_schedule_dates(date(2026, 12, 1), 0, 1, date(2027, 12, 1)) == [date(2026, 12, 1)]
+    # Code 11 (In X Days: 2 occurrences) & 12 (In X Months: 2 occurrences)
+    assert _expand_schedule_dates(date(2026, 12, 1), 11, 10, date(2027, 1, 1)) == [date(2026, 12, 1), date(2026, 12, 11)]
+    assert _expand_schedule_dates(date(2026, 12, 1), 12, 3, date(2027, 12, 1)) == [date(2026, 12, 1), date(2027, 3, 1)]
+    # Code 13 (Every X Days) & 14 (Every X Months) with NUMOCCURRENCES = X
+    assert _expand_schedule_dates(date(2026, 12, 1), 13, 15, date(2027, 1, 5)) == [
+        date(2026, 12, 1),
+        date(2026, 12, 16),
+        date(2026, 12, 31),
+    ]
+    assert _expand_schedule_dates(date(2026, 12, 1), 14, 2, date(2027, 5, 1)) == [
+        date(2026, 12, 1),
+        date(2027, 2, 1),
+        date(2027, 4, 1),
+    ]
+    # Code 15 (Monthly last day) & 115 (auto-exec) across Feb/Mar/Apr
+    assert _expand_schedule_dates(date(2027, 1, 31), 115, -1, date(2027, 4, 30)) == [
+        date(2027, 1, 31),
+        date(2027, 2, 28),
+        date(2027, 3, 31),
+        date(2027, 4, 30),
+    ]
+    # Code 16 (Monthly last business day): 2026-05-31 (Sun)->2026-05-29 (Fri), 2026-10-31 (Sat)->2026-10-30 (Fri)
+    assert _expand_schedule_dates(date(2026, 4, 30), 16, -1, date(2026, 6, 30)) == [
+        date(2026, 4, 30),
+        date(2026, 5, 29),
+        date(2026, 6, 30),
+    ]
+    assert _expand_schedule_dates(date(2026, 9, 30), 16, -1, date(2026, 10, 31)) == [
+        date(2026, 9, 30),
+        date(2026, 10, 30),
+    ]
+
+    # Due-today scheduled bill + BUDGETSPLITTRANSACTIONS_V1 + STATUS='V' exclusion
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    today_iso = date.today().isoformat()
+    conn.executescript(
+        f"""
+        CREATE TABLE INFOTABLE_V1 (INFOID INT, INFONAME TEXT, INFOVALUE TEXT);
+        CREATE TABLE CURRENCYFORMATS_V1 (CURRENCYID INT, CURRENCYNAME TEXT, PFX_SYMBOL TEXT, SFX_SYMBOL TEXT, DECIMAL_POINT TEXT, GROUP_SEPARATOR TEXT, SCALE INT, BASECONVRATE REAL);
+        CREATE TABLE ACCOUNTLIST_V1 (ACCOUNTID INT, ACCOUNTNAME TEXT, ACCOUNTTYPE TEXT, STATUS TEXT, INITIALBAL REAL, CURRENCYID INT, FAVORITEACCT TEXT);
+        CREATE TABLE PAYEE_V1 (PAYEEID INT, PAYEENAME TEXT);
+        CREATE TABLE CATEGORY_V1 (CATEGID INT, CATEGNAME TEXT, PARENTID INT);
+        CREATE TABLE CHECKINGACCOUNT_V1 (TRANSID INT, ACCOUNTID INT, TOACCOUNTID INT, PAYEEID INT, TRANSCODE TEXT, TRANSAMOUNT REAL, TOTRANSAMOUNT REAL, STATUS TEXT, CATEGID INT, TRANSDATE TEXT, DELETEDTIME TEXT);
+        CREATE TABLE BILLSDEPOSITS_V1 (BDID INT, ACCOUNTID INT, TOACCOUNTID INT, PAYEEID INT, TRANSCODE TEXT, TRANSAMOUNT REAL, TOTRANSAMOUNT REAL, STATUS TEXT, CATEGID INT, NEXTOCCURRENCEDATE TEXT, REPEATS INT, NUMOCCURRENCES INT);
+        CREATE TABLE BUDGETSPLITTRANSACTIONS_V1 (SPLITTRANSID INT, TRANSID INT, CATEGID INT, SPLITTRANSAMOUNT REAL);
+        INSERT INTO INFOTABLE_V1 VALUES (1, 'BASECURRENCYID', '1'), (2, 'DATEFORMAT', '%Y-%m-%d');
+        INSERT INTO CURRENCYFORMATS_V1 VALUES (1, 'ZAR', 'R', '', '.', ' ', 100, 1.0);
+        INSERT INTO ACCOUNTLIST_V1 VALUES (1, 'Main', 'Checking', 'Open', 1000.0, 1, 'TRUE');
+        INSERT INTO PAYEE_V1 VALUES (1, 'Landlord');
+        INSERT INTO CATEGORY_V1 VALUES (1, 'Housing', -1), (2, 'Rent', 1), (3, 'Water', 1);
+        INSERT INTO BILLSDEPOSITS_V1 VALUES (1, 1, -1, 1, 'Withdrawal', 100.0, 100.0, '', -1, '{today_iso}', 0, 1);
+        INSERT INTO BILLSDEPOSITS_V1 VALUES (2, 1, -1, 1, 'Withdrawal', 500.0, 500.0, 'V', 2, '{today_iso}', 3, -1);
+        INSERT INTO BUDGETSPLITTRANSACTIONS_V1 VALUES (1, 1, 2, 80.0), (2, 1, 3, 20.0);
+        """
+    )
+    tx_html = render_native_report(conn, "cash-flow-transactions", account="all", forward_months=1, chart="hide")
+    assert "Housing:Rent" in tx_html
+    assert "Housing:Water" in tx_html
+    assert "900.00" in tx_html  # 1000 - 80 - 20 (voided 500 excluded)
+
+
+def test_currency_conversion_splits_and_timestamp_dates():
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.executescript(
+        """
+        CREATE TABLE INFOTABLE_V1 (INFOID INT, INFONAME TEXT, INFOVALUE TEXT);
+        CREATE TABLE CURRENCYFORMATS_V1 (CURRENCYID INT, CURRENCYNAME TEXT, PFX_SYMBOL TEXT, SFX_SYMBOL TEXT, DECIMAL_POINT TEXT, GROUP_SEPARATOR TEXT, SCALE INT, BASECONVRATE REAL);
+        CREATE TABLE CURRENCYHISTORY_V1 (CURRHISTID INT, CURRENCYID INT, CURRDATE TEXT, CURRVALUE REAL);
+        CREATE TABLE ACCOUNTLIST_V1 (ACCOUNTID INT, ACCOUNTNAME TEXT, ACCOUNTTYPE TEXT, STATUS TEXT, INITIALBAL REAL, CURRENCYID INT, FAVORITEACCT TEXT);
+        CREATE TABLE PAYEE_V1 (PAYEEID INT, PAYEENAME TEXT);
+        CREATE TABLE CATEGORY_V1 (CATEGID INT, CATEGNAME TEXT, PARENTID INT);
+        CREATE TABLE CHECKINGACCOUNT_V1 (TRANSID INT, ACCOUNTID INT, TOACCOUNTID INT, PAYEEID INT, TRANSCODE TEXT, TRANSAMOUNT REAL, TOTRANSAMOUNT REAL, STATUS TEXT, CATEGID INT, TRANSDATE TEXT, DELETEDTIME TEXT);
+        CREATE TABLE SPLITTRANSACTIONS_V1 (SPLITTRANSID INT, TRANSID INT, CATEGID INT, SPLITTRANSAMOUNT REAL);
+
+        INSERT INTO INFOTABLE_V1 VALUES (1, 'BASECURRENCYID', '1'), (2, 'USECURRENCYHISTORY', '1');
+        INSERT INTO CURRENCYFORMATS_V1 VALUES (1, 'ZAR', 'R', '', '.', ' ', 100, 1.0);
+        INSERT INTO CURRENCYFORMATS_V1 VALUES (2, 'USD', '$', '', '.', ',', 100, 18.0);
+        INSERT INTO CURRENCYHISTORY_V1 VALUES (1, 2, '2026-05-01', 18.5), (2, 2, '2026-05-11', 19.5);
+        INSERT INTO ACCOUNTLIST_V1 VALUES (1, 'ZAR Checking', 'Checking', 'Open', 0.0, 1, 'TRUE');
+        INSERT INTO ACCOUNTLIST_V1 VALUES (2, 'USD Savings', 'Checking', 'Open', 100.0, 2, 'FALSE');
+        INSERT INTO PAYEE_V1 VALUES (1, 'Cloud');
+        INSERT INTO CATEGORY_V1 VALUES (1, 'Bills', -1), (2, 'Hosting', 1), (3, 'Domain', 1);
+        -- Timestamped transaction on end_date ('2026-05-11T18:45:00') + split in USD (rate=19.5)
+        INSERT INTO CHECKINGACCOUNT_V1 VALUES (1, 2, -1, 1, 'Withdrawal', 10.0, 10.0, 'R', -1, '2026-05-11T18:45:00', '');
+        INSERT INTO SPLITTRANSACTIONS_V1 VALUES (1, 1, 2, 7.0), (2, 1, 3, 3.0);
+        """
+    )
+
+    settings = load_db_settings(conn)
+    resolver = _CurrencyRateResolver(conn, settings)
+    assert resolver.get_rate(1, "2026-05-06") == 1.0
+    assert resolver.get_rate(2, "2026-05-01") == 18.5
+    assert resolver.get_rate(2, "2026-05-06") == 18.5  # equidistant (5d vs 5d) -> prev_days <= next_days
+    assert resolver.get_rate(2, "2026-05-07") == 19.5
+
+    cats = _load_category_fullnames(conn)
+    assert cats[2] == "Bills:Hosting"
+
+    # Categories Summary includes 2026-05-11T18:45:00 split rows converted at 19.5 (-136.50 & -58.50 = -195.00)
+    cat_html = render_native_report(conn, "categories-summary", begin_date="2026-05-01", end_date="2026-05-11", chart="hide")
+    assert "Bills:Hosting" in cat_html
+    assert "-136.50" in cat_html
+    assert "Bills:Domain" in cat_html
+    assert "-58.50" in cat_html
+    assert "-195.00" in cat_html
+
+    # Income vs Expenses & Summary of Accounts Total both convert USD -> ZAR (90 USD * 19.5 = 1,755.00)
+    inex_html = render_native_report(conn, "income-vs-expenses", begin_date="2026-05-01", end_date="2026-05-11", chart="hide")
+    assert "-195.00" in inex_html
+    acct_html = render_native_report(conn, "summary-accounts-monthly", begin_date="2026-05-01", end_date="2026-05-11", chart="hide")
+    assert "1 755.00" in acct_html
+
+    # USECURRENCYHISTORY = 0 falls back to BASECONVRATE (18.0)
+    conn.execute("UPDATE INFOTABLE_V1 SET INFOVALUE = '0' WHERE INFONAME = 'USECURRENCYHISTORY'")
+    res_no_hist = _CurrencyRateResolver(conn, load_db_settings(conn))
+    assert res_no_hist.get_rate(2, "2026-05-11") == 18.0
