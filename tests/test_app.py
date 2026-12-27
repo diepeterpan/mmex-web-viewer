@@ -444,6 +444,9 @@ def test_static_mmex_default_green_icons(auth_client):
     assert 'id="upload-form"' in home.text
     assert 'id="date-preset-btn"' in home.text
     assert 'id="date-preset-menu"' in home.text
+    assert "toggleSidebar()" in home.text
+    assert "aside.collapsed" in home.text
+    assert "mmex_sidebar_collapsed" in home.text
     assert "More date ranges…" in home.text
     assert "General Report Manager" in home.text
     assert "/static/icons/PIE_CHART.svg" in home.text

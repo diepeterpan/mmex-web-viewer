@@ -52,7 +52,10 @@
     input[type="password"] { width: 100%; padding: 12px; border: 1px solid #cbd5e1; border-radius: 6px; margin-bottom: 14px; font-size: 16px; font-family: inherit; }
     input[type="password"]:focus { outline: none; border-color: var(--mmex-green); box-shadow: 0 0 0 2px rgba(46,125,50,0.18); }
     #app-view { display: none; flex: 1; overflow: hidden; }
-    aside { width: 300px; background: #fff; border-right: 1px solid #e2e8f0; overflow: auto; padding: 10px; }
+    aside { width: 300px; flex-shrink: 0; background: #fff; border-right: 1px solid #e2e8f0; overflow: auto; padding: 10px; transition: width 0.2s ease, padding 0.2s ease, border-color 0.2s ease; }
+    @media (min-width: 769px) {
+      aside.collapsed { width: 0; padding-left: 0; padding-right: 0; border-right-color: transparent; overflow: hidden; }
+    }
     .sidebar-controls { display: flex; gap: 6px; margin-bottom: 10px; }
     .sidebar-search { flex: 1; min-width: 0; padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 13px; font-family: inherit; }
     .sidebar-search:focus { outline: none; border-color: var(--mmex-green); }
@@ -145,7 +148,7 @@
 <body>
   <header>
     <div class="brand">
-      <button id="menu-btn" class="btn-ghost" style="display:none;" onclick="document.getElementById('sidebar').classList.toggle('open')">☰ Reports</button>
+      <button id="menu-btn" class="btn-ghost" style="display:none;" aria-expanded="true" onclick="toggleSidebar()">☰ Reports</button>
       <img src="/static/mmex.svg" alt="MMEX Logo">
       <strong>MMEX Web Reports</strong>
       <span class="version-pill">v{{ version }}</span>
@@ -899,6 +902,40 @@
       return { det, childrenBox };
     }
 
+    function syncSidebarAria() {
+      const sb = document.getElementById('sidebar');
+      const btn = document.getElementById('menu-btn');
+      if (!sb || !btn) return;
+      const isMobile = window.innerWidth <= 768;
+      const expanded = isMobile ? sb.classList.contains('open') : !sb.classList.contains('collapsed');
+      btn.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+    }
+
+    function toggleSidebar() {
+      const sb = document.getElementById('sidebar');
+      if (!sb) return;
+      if (window.innerWidth <= 768) {
+        sb.classList.toggle('open');
+      } else {
+        const isCollapsed = sb.classList.toggle('collapsed');
+        try { localStorage.setItem('mmex_sidebar_collapsed', isCollapsed ? '1' : '0'); } catch (err) {}
+      }
+      syncSidebarAria();
+    }
+
+    function restoreSidebarState() {
+      const sb = document.getElementById('sidebar');
+      if (!sb) return;
+      if (window.innerWidth > 768) {
+        try {
+          if (localStorage.getItem('mmex_sidebar_collapsed') === '1') {
+            sb.classList.add('collapsed');
+          }
+        } catch (err) {}
+      }
+      syncSidebarAria();
+    }
+
     let allExpanded = false;
     function toggleAllTrees() {
       allExpanded = !allExpanded;
@@ -941,6 +978,7 @@
       document.getElementById('app-view').style.display = 'flex';
       document.getElementById('menu-btn').style.display = 'inline-block';
       document.getElementById('logout-btn').style.display = 'inline-block';
+      restoreSidebarState();
 
       const sidebar = document.getElementById('sidebar');
       sidebar.innerHTML = '';
