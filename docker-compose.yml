@@ -1,0 +1,13 @@
+services:
+  mmex-reports:
+    build: .
+    container_name: mmex-reports
+    restart: unless-stopped
+    ports:
+      - "8085:8000"
+    environment:
+      - MMB_PATH=/data/your_database.mmb
+    volumes:
+      - /path/to/your/mmex/folder:/data:ro
+    tmpfs:
+      - /dev/shm:size=64m

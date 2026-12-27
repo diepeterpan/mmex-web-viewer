@@ -1,0 +1,89 @@
+/* Unified MMEX Web Reports stylesheet (aligned with app shell & MMEX Bootstrap-style .htt reports) */
+:root {
+  --mmex-font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --mmex-green: #2e7d32;
+  --mmex-border: #e2e8f0;
+  --mmex-text: #1e293b;
+  --mmex-muted: #64748b;
+}
+
+body {
+  font-family: var(--mmex-font);
+  color: var(--mmex-text);
+  margin: 0;
+  padding: 16px;
+  line-height: 1.45;
+  background: #ffffff;
+}
+
+h1, h2, h3, h4 {
+  color: #0f172a;
+  margin-top: 0;
+}
+
+hr {
+  border: 0;
+  border-top: 1px solid var(--mmex-border);
+  margin: 12px 0;
+}
+
+.container {
+  max-width: 1140px;
+  margin: 0 auto;
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+}
+
+table,
+.table {
+  width: 100%;
+  max-width: 100%;
+  border-collapse: collapse;
+  margin-top: 8px;
+  display: block;
+  overflow-x: auto;
+  font-size: 14px;
+}
+
+th,
+td,
+.table th,
+.table td {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--mmex-border);
+  text-align: left;
+  vertical-align: top;
+}
+
+th,
+.table th {
+  background: #f8fafc;
+  font-weight: 600;
+  color: #334155;
+  white-space: nowrap;
+}
+
+.table-striped tbody tr:nth-of-type(odd) {
+  background: #f8fafc;
+}
+
+.text-right,
+.money {
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.total,
+.grand-total {
+  font-weight: 700;
+  background: #f1f5f9;
+}
+
+canvas {
+  max-width: 100%;
+  height: auto;
+}

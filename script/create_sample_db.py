@@ -1,0 +1,810 @@
+#!/usr/bin/env python3
+"""Generate an encrypted, MMEX-compliant sample database.mmb for development and testing."""
+
+import argparse
+import json
+import os
+import sys
+from datetime import date
+from sqlcipher3 import dbapi2 as sqlcipher
+
+
+def _months_ago(base: date, months: int, day: int) -> str:
+    year = base.year
+    month = base.month - months
+    while month <= 0:
+        month += 12
+        year -= 1
+    clamped_day = min(day, 28)
+    return date(year, month, clamped_day).isoformat()
+
+
+SCHEMA_SQL = """
+CREATE TABLE CURRENCYFORMATS_V1 (
+    CURRENCYID integer primary key,
+    CURRENCYNAME TEXT COLLATE NOCASE NOT NULL UNIQUE,
+    PFX_SYMBOL TEXT,
+    SFX_SYMBOL TEXT,
+    DECIMAL_POINT TEXT,
+    GROUP_SEPARATOR TEXT,
+    UNIT_NAME TEXT COLLATE NOCASE,
+    CENT_NAME TEXT COLLATE NOCASE,
+    SCALE integer,
+    BASECONVRATE numeric,
+    CURRENCY_SYMBOL TEXT COLLATE NOCASE NOT NULL UNIQUE,
+    CURRENCY_TYPE TEXT NOT NULL
+);
+
+CREATE TABLE CURRENCYHISTORY_V1 (
+    CURRHISTID INTEGER PRIMARY KEY,
+    CURRENCYID INTEGER NOT NULL,
+    CURRDATE TEXT NOT NULL,
+    CURRVALUE NUMERIC NOT NULL,
+    CURRUPDTYPE INTEGER,
+    UNIQUE(CURRENCYID, CURRDATE)
+);
+
+CREATE TABLE ACCOUNTLIST_V1 (
+    ACCOUNTID integer primary key,
+    ACCOUNTNAME TEXT COLLATE NOCASE NOT NULL UNIQUE,
+    ACCOUNTTYPE TEXT NOT NULL,
+    ACCOUNTNUM TEXT,
+    STATUS TEXT NOT NULL,
+    NOTES TEXT,
+    HELDAT TEXT,
+    WEBSITE TEXT,
+    CONTACTINFO TEXT,
+    ACCESSINFO TEXT,
+    INITIALBAL numeric,
+    INITIALDATE TEXT,
+    FAVORITEACCT TEXT NOT NULL,
+    CURRENCYID integer NOT NULL,
+    STATEMENTLOCKED integer,
+    STATEMENTDATE TEXT,
+    MINIMUMBALANCE numeric,
+    CREDITLIMIT numeric,
+    INTERESTRATE numeric,
+    PAYMENTDUEDATE text,
+    MINIMUMPAYMENT numeric
+);
+
+CREATE TABLE CATEGORY_V1 (
+    CATEGID INTEGER PRIMARY KEY,
+    CATEGNAME TEXT NOT NULL COLLATE NOCASE,
+    ACTIVE INTEGER,
+    PARENTID INTEGER,
+    UNIQUE(CATEGNAME, PARENTID)
+);
+
+CREATE TABLE PAYEE_V1 (
+    PAYEEID integer primary key,
+    PAYEENAME TEXT COLLATE NOCASE NOT NULL UNIQUE,
+    CATEGID integer,
+    NUMBER TEXT,
+    WEBSITE TEXT,
+    NOTES TEXT,
+    ACTIVE integer,
+    PATTERN TEXT
+);
+
+CREATE TABLE CHECKINGACCOUNT_V1 (
+    TRANSID integer primary key,
+    ACCOUNTID integer NOT NULL,
+    TOACCOUNTID integer,
+    PAYEEID integer NOT NULL,
+    TRANSCODE TEXT NOT NULL,
+    TRANSAMOUNT numeric NOT NULL,
+    STATUS TEXT,
+    TRANSACTIONNUMBER TEXT,
+    NOTES TEXT,
+    CATEGID integer,
+    TRANSDATE TEXT,
+    LASTUPDATEDTIME TEXT,
+    DELETEDTIME TEXT,
+    FOLLOWUPID integer,
+    TOTRANSAMOUNT numeric,
+    COLOR integer DEFAULT -1
+);
+
+CREATE TABLE REPORT_V1 (
+    REPORTID integer not null primary key,
+    REPORTNAME TEXT COLLATE NOCASE NOT NULL UNIQUE,
+    GROUPNAME TEXT COLLATE NOCASE,
+    ACTIVE integer,
+    SQLCONTENT TEXT,
+    LUACONTENT TEXT,
+    TEMPLATECONTENT TEXT,
+    DESCRIPTION TEXT
+);
+
+CREATE TABLE INFOTABLE_V1 (
+    INFOID integer not null primary key,
+    INFONAME TEXT COLLATE NOCASE NOT NULL UNIQUE,
+    INFOVALUE TEXT NOT NULL
+);
+
+CREATE TABLE SETTING_V1 (
+    SETTINGID integer not null primary key,
+    SETTINGNAME TEXT COLLATE NOCASE NOT NULL UNIQUE,
+    SETTINGVALUE TEXT
+);
+"""
+
+
+def create_sample_db(output_path: str, password: str, compat: int = 4, force: bool = False) -> None:
+    if os.path.exists(output_path):
+        if not force:
+            raise FileExistsError(
+                f"'{output_path}' already exists. Pass --force (or use script/reset_sample_db.sh) to overwrite it."
+            )
+        os.remove(output_path)
+
+    parent_dir = os.path.dirname(os.path.abspath(output_path))
+    if parent_dir:
+        os.makedirs(parent_dir, exist_ok=True)
+
+    escaped_pw = password.replace("'", "''")
+    conn = sqlcipher.connect(output_path)
+    try:
+        cur = conn.cursor()
+        cur.execute(f"PRAGMA key = '{escaped_pw}';")
+        if compat == 3:
+            cur.execute("PRAGMA cipher_compatibility = 3;")
+
+        cur.executescript(SCHEMA_SQL)
+
+        # Currency
+        cur.execute(
+            """
+            INSERT INTO CURRENCYFORMATS_V1 (
+                CURRENCYID, CURRENCYNAME, PFX_SYMBOL, SFX_SYMBOL, DECIMAL_POINT,
+                GROUP_SEPARATOR, UNIT_NAME, CENT_NAME, SCALE, BASECONVRATE,
+                CURRENCY_SYMBOL, CURRENCY_TYPE
+            ) VALUES (1, 'US Dollar', '$', '', '.', ',', 'Dollar', 'Cent', 100, 1.0, '$', 'Fiat')
+            """
+        )
+
+        # Accounts (3 Open + 1 Closed)
+        accounts = [
+            (1, "Main Checking", "Checking", "CHK-1001", "Open", 2500.00, "TRUE", 1),
+            (2, "High-Yield Savings", "Checking", "SAV-2001", "Open", 10000.00, "TRUE", 1),
+            (3, "Everyday Rewards & Cashback", "Credit Card", "CC-3001", "Open", -350.00, "FALSE", 1),
+            (4, "Old Checking", "Checking", "CHK-0001", "Closed", 999.00, "FALSE", 1),
+        ]
+        cur.executemany(
+            """
+            INSERT INTO ACCOUNTLIST_V1 (
+                ACCOUNTID, ACCOUNTNAME, ACCOUNTTYPE, ACCOUNTNUM, STATUS,
+                INITIALBAL, INITIALDATE, FAVORITEACCT, CURRENCYID
+            ) VALUES (?, ?, ?, ?, ?, ?, '2024-01-01', ?, ?)
+            """,
+            accounts,
+        )
+
+        # Categories (top-level PARENTID=-1 + subcategories)
+        categories = [
+            (1, "Income", 1, -1),
+            (2, "Salary", 1, 1),
+            (3, "Food", 1, -1),
+            (4, "Groceries", 1, 3),
+            (5, "Dining", 1, 3),
+            (6, "Housing", 1, -1),
+            (7, "Rent", 1, 6),
+            (8, "Utilities", 1, 6),
+            (9, "Transfer", 1, -1),
+        ]
+        cur.executemany(
+            "INSERT INTO CATEGORY_V1 (CATEGID, CATEGNAME, ACTIVE, PARENTID) VALUES (?, ?, ?, ?)",
+            categories,
+        )
+
+        # Payees
+        payees = [
+            (1, "Acme Corp", 2, 1),
+            (2, "Metro Apartments", 7, 1),
+            (3, "Fresh Market", 4, 1),
+            (4, "City Power & Light", 8, 1),
+            (5, "Corner Bistro", 5, 1),
+            (6, "Internal Transfer", 9, 1),
+        ]
+        cur.executemany(
+            "INSERT INTO PAYEE_V1 (PAYEEID, PAYEENAME, CATEGID, ACTIVE) VALUES (?, ?, ?, ?)",
+            payees,
+        )
+
+        # 6 months of transactions + 1 voided + 1 older than 12 months
+        today = date.today()
+        txns = []
+        tid = 1
+        for m in range(5, -1, -1):
+            # Salary deposit into Main Checking
+            txns.append((tid, 1, -1, 1, "Deposit", 4200.00, "R", "Monthly salary", 2, _months_ago(today, m, 1), 4200.00))
+            tid += 1
+            # Rent withdrawal from Main Checking
+            txns.append((tid, 1, -1, 2, "Withdrawal", 1450.00, "R", "Monthly rent", 7, _months_ago(today, m, 3), 1450.00))
+            tid += 1
+            # Utilities withdrawal from Main Checking
+            txns.append((tid, 1, -1, 4, "Withdrawal", 165.40 + m * 5, "", "Electric & water", 8, _months_ago(today, m, 8), 165.40 + m * 5))
+            tid += 1
+            # Groceries on Credit Card
+            txns.append((tid, 3, -1, 3, "Withdrawal", 310.25 + m * 12, "", "Weekly groceries", 4, _months_ago(today, m, 12), 310.25 + m * 12))
+            tid += 1
+            # Dining on Credit Card
+            txns.append((tid, 3, -1, 5, "Withdrawal", 88.50 + m * 4, "", "Dinner out", 5, _months_ago(today, m, 18), 88.50 + m * 4))
+            tid += 1
+            # Transfer from Main Checking -> High-Yield Savings
+            txns.append((tid, 1, 2, 6, "Transfer", 500.00, "R", "Monthly savings", 9, _months_ago(today, m, 20), 500.00))
+            tid += 1
+
+        # Voided transaction (must be excluded by built-in reports)
+        txns.append((tid, 1, -1, 1, "Deposit", 9999.00, "V", "Voided duplicate", 2, _months_ago(today, 0, 5), 9999.00))
+        tid += 1
+
+        # >12 months old transaction (must be excluded by 12-month cash-flow)
+        txns.append((tid, 1, -1, 1, "Deposit", 1200.00, "R", "Old bonus", 2, _months_ago(today, 15, 10), 1200.00))
+
+        cur.executemany(
+            """
+            INSERT INTO CHECKINGACCOUNT_V1 (
+                TRANSID, ACCOUNTID, TOACCOUNTID, PAYEEID, TRANSCODE,
+                TRANSAMOUNT, STATUS, NOTES, CATEGID, TRANSDATE, TOTRANSAMOUNT
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            txns,
+        )
+
+        # 4 Custom REPORT_V1 reports covering all GRM & template engine code paths
+        reports = [
+            (
+                1,
+                "Spending by Category",
+                "Spending Analysis",
+                1,
+                """
+                SELECT
+                    COALESCE(c.CATEGNAME, 'Uncategorized') AS CATEGORY,
+                    COUNT(*) AS TX_COUNT,
+                    ROUND(SUM(t.TRANSAMOUNT), 2) AS TOTAL
+                FROM CHECKINGACCOUNT_V1 t
+                LEFT JOIN CATEGORY_V1 c ON t.CATEGID = c.CATEGID
+                WHERE t.TRANSCODE = 'Withdrawal' AND t.STATUS != 'V'
+                GROUP BY c.CATEGID
+                ORDER BY TOTAL DESC;
+                """.strip(),
+                """
+                local grand_total = 0
+                local rows_seen = 0
+                function handle_record(record)
+                    local amt = tonumber(record:get("TOTAL")) or 0
+                    grand_total = grand_total + amt
+                    rows_seen = rows_seen + 1
+                    record:set("FORMATTED_TOTAL", string.format("$%.2f", amt))
+                end
+                function complete(result)
+                    result:set("GRAND_TOTAL", string.format("$%.2f", grand_total))
+                    result:set("HAS_DATA", rows_seen > 0 and 1 or 0)
+                    result:set("GENERATED_AT", os.date("%Y-%m-%d"))
+                end
+                """.strip(),
+                """
+                <!DOCTYPE html>
+                <html>
+                <head><meta charset="utf-8"><title>Spending by Category</title>
+                <style>th,td{padding:8px 12px;border-bottom:1px solid #e2e8f0;text-align:left;}
+                .num{text-align:right;}</style></head>
+                <body>
+                  <h2>Spending by Category</h2>
+                  <p>Generated: <TMPL_VAR NAME="GENERATED_AT"></p>
+                  <TMPL_IF NAME="HAS_DATA">
+                  <table>
+                    <thead><tr><th>Category</th><th class="num">Txns</th><th class="num">Total</th></tr></thead>
+                    <tbody>
+                      <TMPL_LOOP NAME="CONTENTS">
+                      <tr>
+                        <td><TMPL_VAR NAME="CATEGORY" ESCAPE="HTML"></td>
+                        <td class="num"><TMPL_VAR NAME="TX_COUNT"></td>
+                        <td class="num"><TMPL_VAR NAME="FORMATTED_TOTAL"></td>
+                      </tr>
+                      </TMPL_LOOP>
+                    </tbody>
+                  </table>
+                  <p style="margin-top:12px;"><strong>Grand Total: <TMPL_VAR NAME="GRAND_TOTAL"></strong></p>
+                  <TMPL_ELSE>
+                  <p>No spending records found.</p>
+                  </TMPL_IF>
+                </body>
+                </html>
+                """.strip(),
+                "Uses official MMEX record:get/record:set/result:set, os.date, TMPL_IF/ELSE, TMPL_LOOP, and ESCAPE=HTML.",
+            ),
+            (
+                2,
+                "Monthly Income vs. Expenses",
+                "Cash Flow",
+                1,
+                """
+                SELECT
+                    strftime('%Y-%m', TRANSDATE) AS MONTH,
+                    ROUND(SUM(CASE WHEN TRANSCODE = 'Deposit' THEN TRANSAMOUNT ELSE 0 END), 2) AS INCOME,
+                    ROUND(SUM(CASE WHEN TRANSCODE = 'Withdrawal' THEN TRANSAMOUNT ELSE 0 END), 2) AS EXPENSES
+                FROM CHECKINGACCOUNT_V1
+                WHERE STATUS != 'V' AND TRANSDATE >= date('now', '-6 months')
+                GROUP BY MONTH
+                ORDER BY MONTH DESC;
+                """.strip(),
+                """
+                local net_sum = 0
+                function handle_record(rec)
+                    local inc = tonumber(rec.INCOME) or 0
+                    local exp = tonumber(rec.EXPENSES) or 0
+                    local net = inc - exp
+                    net_sum = net_sum + net
+                    rec.NET = string.format("%.2f", net)
+                    rec.NET_COLOR = net >= 0 and "green" or "#c0392b"
+                end
+                function complete(res)
+                    res.TOTAL_NET = string.format("%.2f", net_sum)
+                    res.IS_EMPTY = 0
+                end
+                """.strip(),
+                """
+                <!DOCTYPE html>
+                <html>
+                <head><meta charset="utf-8"><title>Monthly Cash Flow</title>
+                <style>th,td{padding:8px 12px;border-bottom:1px solid #e2e8f0;text-align:left;}
+                .num{text-align:right;}</style></head>
+                <body>
+                  <h2>Monthly Income vs. Expenses (6 Months)</h2>
+                  <TMPL_UNLESS NAME="IS_EMPTY">
+                  <table>
+                    <thead><tr><th>Month</th><th class="num">Income</th><th class="num">Expenses</th><th class="num">Net</th></tr></thead>
+                    <tbody>
+                      <TMPL_LOOP CONTENTS>
+                      <tr>
+                        <td><!-- TMPL_VAR NAME="MONTH" --></td>
+                        <td class="num"><TMPL_VAR NAME="INCOME" DEFAULT="0.00"></td>
+                        <td class="num"><TMPL_VAR NAME="EXPENSES" DEFAULT="0.00"></td>
+                        <td class="num" style="color:<TMPL_VAR NAME="NET_COLOR">"><TMPL_VAR NAME="NET"></td>
+                      </tr>
+                      </TMPL_LOOP>
+                    </tbody>
+                  </table>
+                  <p style="margin-top:12px;"><strong>Cumulative Net: $<TMPL_VAR NAME="TOTAL_NET" DEFAULT="0.00"></strong></p>
+                  <TMPL_ELSE>
+                  <p>No cash flow data.</p>
+                  </TMPL_UNLESS>
+                </body>
+                </html>
+                """.strip(),
+                "Uses direct Lua table access, TMPL_UNLESS/ELSE, DEFAULT, and comment-style TMPL_VAR tags.",
+            ),
+            (
+                3,
+                "Top Payees (SQL-Only)",
+                "Spending Analysis",
+                1,
+                """
+                SELECT
+                    p.PAYEENAME AS PAYEE,
+                    COUNT(*) AS TX_COUNT,
+                    ROUND(SUM(t.TRANSAMOUNT), 2) AS TOTAL
+                FROM CHECKINGACCOUNT_V1 t
+                JOIN PAYEE_V1 p ON t.PAYEEID = p.PAYEEID
+                WHERE t.TRANSCODE = 'Withdrawal' AND t.STATUS != 'V'
+                GROUP BY p.PAYEEID
+                ORDER BY TOTAL DESC;
+                """.strip(),
+                "",
+                """
+                <!DOCTYPE html>
+                <html>
+                <head><meta charset="utf-8"><title>Top Payees</title>
+                <style>th,td{padding:8px 12px;border-bottom:1px solid #e2e8f0;text-align:left;}
+                .num{text-align:right;}</style></head>
+                <body>
+                  <h2>Top Payees (SQL-Only)</h2>
+                  <table>
+                    <thead><tr><th>Payee</th><th class="num">Txns</th><th class="num">Total</th></tr></thead>
+                    <tbody>
+                      <TMPL_LOOP NAME="CONTENTS">
+                      <tr>
+                        <td data-q="<TMPL_VAR NAME="PAYEE" ESCAPE="URL">"><TMPL_VAR NAME="PAYEE" ESCAPE="HTML"></td>
+                        <td class="num"><TMPL_VAR NAME="TX_COUNT"></td>
+                        <td class="num">$<TMPL_VAR NAME="TOTAL"></td>
+                      </tr>
+                      </TMPL_LOOP>
+                    </tbody>
+                  </table>
+                </body>
+                </html>
+                """.strip(),
+                "SQL-only report (empty LUACONTENT) with ESCAPE=URL and ESCAPE=HTML.",
+            ),
+            (
+                4,
+                "Quick Account Snapshot",
+                None,
+                1,
+                """
+                SELECT ACCOUNTNAME, ACCOUNTTYPE, STATUS
+                FROM ACCOUNTLIST_V1
+                ORDER BY STATUS DESC, ACCOUNTNAME ASC;
+                """.strip(),
+                "",
+                """
+                <h2>Quick Account Snapshot (All Accounts)</h2>
+                <ul>
+                  <TMPL_LOOP NAME="CONTENTS">
+                  <li><strong><TMPL_VAR NAME="ACCOUNTNAME" ESCAPE="HTML"></strong> (<TMPL_VAR NAME="ACCOUNTTYPE">) — <TMPL_VAR NAME="STATUS"></li>
+                  </TMPL_LOOP>
+                </ul>
+                """.strip(),
+                "Ungrouped report (GROUPNAME=NULL) and HTML fragment without <head>.",
+            ),
+            (
+                5,
+                "Detailed Ledger & Section Subtotals",
+                "Financial Statements",
+                1,
+                """
+                SELECT * FROM (
+                    SELECT
+                        1 AS SORT_GROUP,
+                        0 AS IS_SUBTOTAL,
+                        'Deposits' AS SECTION,
+                        strftime('%d %b %Y', t.TRANSDATE) AS FORMATTED_DATE,
+                        t.TRANSDATE AS RAW_DATE,
+                        a.ACCOUNTNAME AS ACCOUNT,
+                        COALESCE(p.PAYEENAME, '') AS PAYEE,
+                        COALESCE(c.CATEGNAME, '') AS CATEGORY,
+                        ROUND(t.TRANSAMOUNT, 2) AS AMOUNT
+                    FROM CHECKINGACCOUNT_V1 t
+                    JOIN ACCOUNTLIST_V1 a ON t.ACCOUNTID = a.ACCOUNTID
+                    LEFT JOIN PAYEE_V1 p ON t.PAYEEID = p.PAYEEID
+                    LEFT JOIN CATEGORY_V1 c ON t.CATEGID = c.CATEGID
+                    WHERE t.TRANSCODE = 'Deposit' AND t.STATUS != 'V'
+                      AND t.TRANSDATE BETWEEN '&begin_date' AND '&end_date'
+
+                    UNION ALL
+
+                    SELECT
+                        1 AS SORT_GROUP,
+                        1 AS IS_SUBTOTAL,
+                        'Deposits' AS SECTION,
+                        '' AS FORMATTED_DATE,
+                        '9999-12-31' AS RAW_DATE,
+                        'Subtotal — Deposits' AS ACCOUNT,
+                        '' AS PAYEE,
+                        '' AS CATEGORY,
+                        ROUND(COALESCE(SUM(t.TRANSAMOUNT), 0), 2) AS AMOUNT
+                    FROM CHECKINGACCOUNT_V1 t
+                    WHERE t.TRANSCODE = 'Deposit' AND t.STATUS != 'V'
+                      AND t.TRANSDATE BETWEEN '&begin_date' AND '&end_date'
+
+                    UNION ALL
+
+                    SELECT
+                        2 AS SORT_GROUP,
+                        0 AS IS_SUBTOTAL,
+                        'Withdrawals' AS SECTION,
+                        strftime('%d %b %Y', t.TRANSDATE) AS FORMATTED_DATE,
+                        t.TRANSDATE AS RAW_DATE,
+                        a.ACCOUNTNAME AS ACCOUNT,
+                        COALESCE(p.PAYEENAME, '') AS PAYEE,
+                        COALESCE(c.CATEGNAME, '') AS CATEGORY,
+                        ROUND(-t.TRANSAMOUNT, 2) AS AMOUNT
+                    FROM CHECKINGACCOUNT_V1 t
+                    JOIN ACCOUNTLIST_V1 a ON t.ACCOUNTID = a.ACCOUNTID
+                    LEFT JOIN PAYEE_V1 p ON t.PAYEEID = p.PAYEEID
+                    LEFT JOIN CATEGORY_V1 c ON t.CATEGID = c.CATEGID
+                    WHERE t.TRANSCODE = 'Withdrawal' AND t.STATUS != 'V'
+                      AND t.TRANSDATE BETWEEN '&begin_date' AND '&end_date'
+
+                    UNION ALL
+
+                    SELECT
+                        2 AS SORT_GROUP,
+                        1 AS IS_SUBTOTAL,
+                        'Withdrawals' AS SECTION,
+                        '' AS FORMATTED_DATE,
+                        '9999-12-31' AS RAW_DATE,
+                        'Subtotal — Withdrawals' AS ACCOUNT,
+                        '' AS PAYEE,
+                        '' AS CATEGORY,
+                        ROUND(COALESCE(-SUM(t.TRANSAMOUNT), 0), 2) AS AMOUNT
+                    FROM CHECKINGACCOUNT_V1 t
+                    WHERE t.TRANSCODE = 'Withdrawal' AND t.STATUS != 'V'
+                      AND t.TRANSDATE BETWEEN '&begin_date' AND '&end_date'
+
+                    UNION ALL
+
+                    SELECT
+                        3 AS SORT_GROUP,
+                        0 AS IS_SUBTOTAL,
+                        'Transfers' AS SECTION,
+                        strftime('%d %b %Y', t.TRANSDATE) AS FORMATTED_DATE,
+                        t.TRANSDATE AS RAW_DATE,
+                        a.ACCOUNTNAME || ' -> ' || COALESCE(ta.ACCOUNTNAME, '') AS ACCOUNT,
+                        COALESCE(p.PAYEENAME, '') AS PAYEE,
+                        COALESCE(c.CATEGNAME, '') AS CATEGORY,
+                        ROUND(t.TRANSAMOUNT, 2) AS AMOUNT
+                    FROM CHECKINGACCOUNT_V1 t
+                    JOIN ACCOUNTLIST_V1 a ON t.ACCOUNTID = a.ACCOUNTID
+                    LEFT JOIN ACCOUNTLIST_V1 ta ON t.TOACCOUNTID = ta.ACCOUNTID
+                    LEFT JOIN PAYEE_V1 p ON t.PAYEEID = p.PAYEEID
+                    LEFT JOIN CATEGORY_V1 c ON t.CATEGID = c.CATEGID
+                    WHERE t.TRANSCODE = 'Transfer' AND t.STATUS != 'V'
+                      AND t.TRANSDATE BETWEEN '&begin_date' AND '&end_date'
+
+                    UNION ALL
+
+                    SELECT
+                        3 AS SORT_GROUP,
+                        1 AS IS_SUBTOTAL,
+                        'Transfers' AS SECTION,
+                        '' AS FORMATTED_DATE,
+                        '9999-12-31' AS RAW_DATE,
+                        'Subtotal — Transfers (Volume)' AS ACCOUNT,
+                        '' AS PAYEE,
+                        '' AS CATEGORY,
+                        ROUND(COALESCE(SUM(t.TRANSAMOUNT), 0), 2) AS AMOUNT
+                    FROM CHECKINGACCOUNT_V1 t
+                    WHERE t.TRANSCODE = 'Transfer' AND t.STATUS != 'V'
+                      AND t.TRANSDATE BETWEEN '&begin_date' AND '&end_date'
+                )
+                ORDER BY SORT_GROUP ASC, IS_SUBTOTAL ASC, RAW_DATE DESC;
+                """.strip(),
+                """
+                local deposit_sum = 0
+                local withdrawal_sum = 0
+                local transfer_sum = 0
+                local tx_count = 0
+
+                function handle_record(record)
+                    local is_sub = tonumber(record:get("IS_SUBTOTAL")) or 0
+                    local amt = tonumber(record:get("AMOUNT")) or 0
+                    local sec = record:get("SECTION") or ""
+                    record:set("FORMATTED_AMOUNT", string.format("$%.2f", amt))
+                    if is_sub == 1 then
+                        record:set("ROW_CLASS", "subtotal-row")
+                        if sec == "Deposits" then deposit_sum = amt
+                        elseif sec == "Withdrawals" then withdrawal_sum = amt
+                        elseif sec == "Transfers" then transfer_sum = amt
+                        end
+                    else
+                        tx_count = tx_count + 1
+                        record:set("ROW_CLASS", amt >= 0 and "pos" or "neg")
+                    end
+                end
+
+                function complete(result)
+                    local grand_net = deposit_sum + withdrawal_sum
+                    result:set("TOTAL_DEPOSITS", string.format("$%.2f", deposit_sum))
+                    result:set("TOTAL_WITHDRAWALS", string.format("$%.2f", withdrawal_sum))
+                    result:set("TOTAL_TRANSFERS", string.format("$%.2f", transfer_sum))
+                    result:set("GRAND_TOTAL", string.format("$%.2f", grand_net))
+                    result:set("TX_COUNT", tx_count)
+                end
+                """.strip(),
+                """
+                <!DOCTYPE html>
+                <html>
+                <head><meta charset="utf-8"><title>Detailed Ledger &amp; Section Subtotals</title>
+                <style>
+                  th,td{padding:7px 10px;border-bottom:1px solid #e2e8f0;text-align:left;font-size:13px;}
+                  .num{text-align:right;white-space:nowrap;}
+                  .subtotal-row td{font-weight:700;background:#f1f5f9;border-top:2px solid #94a3b8;}
+                  .pos{color:#15803d;} .neg{color:#b91c1c;}
+                  .grand-box{margin-top:16px;padding:12px;background:#0f172a;color:#fff;border-radius:8px;display:flex;flex-wrap:wrap;gap:16px;}
+                </style></head>
+                <body>
+                  <h2>Detailed Ledger &amp; Section Subtotals</h2>
+                  <p style="color:#64748b;font-size:13px;margin-bottom:10px;">
+                    Period: <TMPL_VAR NAME="BEGIN_DATE" DEFAULT="All"> to <TMPL_VAR NAME="END_DATE" DEFAULT="All"> • Transactions: <TMPL_VAR NAME="TX_COUNT">
+                  </p>
+                  <table>
+                    <thead><tr><th>Section</th><th>Date</th><th>Account</th><th>Payee</th><th>Category</th><th class="num">Amount</th></tr></thead>
+                    <tbody>
+                      <TMPL_LOOP NAME="CONTENTS">
+                      <tr class="<TMPL_VAR NAME="ROW_CLASS">">
+                        <td><TMPL_VAR NAME="SECTION"></td>
+                        <td><TMPL_VAR NAME="FORMATTED_DATE"></td>
+                        <td><TMPL_VAR NAME="ACCOUNT" ESCAPE="HTML"></td>
+                        <td><TMPL_VAR NAME="PAYEE" ESCAPE="HTML"></td>
+                        <td><TMPL_VAR NAME="CATEGORY" ESCAPE="HTML"></td>
+                        <td class="num"><TMPL_VAR NAME="FORMATTED_AMOUNT"></td>
+                      </tr>
+                      </TMPL_LOOP>
+                    </tbody>
+                  </table>
+                  <div class="grand-box">
+                    <div>Deposits: <strong><TMPL_VAR NAME="TOTAL_DEPOSITS"></strong></div>
+                    <div>Withdrawals: <strong><TMPL_VAR NAME="TOTAL_WITHDRAWALS"></strong></div>
+                    <div>Transfers: <strong><TMPL_VAR NAME="TOTAL_TRANSFERS"></strong></div>
+                    <div>GRAND TOTAL (Net Flow): <strong><TMPL_VAR NAME="GRAND_TOTAL"></strong></div>
+                  </div>
+                </body>
+                </html>
+                """.strip(),
+                "Complex UNION ALL ledger with date formatting, SQL section sums, &begin_date/&end_date, and Lua GRAND TOTAL.",
+            ),
+            (
+                6,
+                "Multi-Account Cash Flow Statement",
+                "Financial Statements",
+                1,
+                """
+                SELECT * FROM (
+                    SELECT
+                        a.ACCOUNTID AS SORT_ACCT,
+                        0 AS IS_ACCT_TOTAL,
+                        a.ACCOUNTNAME AS ACCOUNT,
+                        strftime('%Y-%m (%b %d)', t.TRANSDATE) AS FORMATTED_DATE,
+                        t.TRANSDATE AS RAW_DATE,
+                        t.TRANSCODE AS TRANSCODE,
+                        COALESCE(p.PAYEENAME, '') AS PAYEE,
+                        ROUND(CASE
+                            WHEN t.TRANSCODE = 'Deposit' THEN t.TRANSAMOUNT
+                            WHEN t.TRANSCODE = 'Withdrawal' THEN -t.TRANSAMOUNT
+                            WHEN t.TRANSCODE = 'Transfer' AND t.ACCOUNTID = a.ACCOUNTID THEN -t.TRANSAMOUNT
+                            WHEN t.TRANSCODE = 'Transfer' AND t.TOACCOUNTID = a.ACCOUNTID THEN t.TOTRANSAMOUNT
+                            ELSE 0
+                        END, 2) AS SIGNED_AMOUNT
+                    FROM ACCOUNTLIST_V1 a
+                    JOIN CHECKINGACCOUNT_V1 t
+                      ON (t.ACCOUNTID = a.ACCOUNTID OR t.TOACCOUNTID = a.ACCOUNTID)
+                    LEFT JOIN PAYEE_V1 p ON t.PAYEEID = p.PAYEEID
+                    WHERE a.STATUS = 'Open' AND t.STATUS != 'V'
+                      AND t.TRANSDATE BETWEEN '&begin_date' AND '&end_date'
+
+                    UNION ALL
+
+                    SELECT
+                        a.ACCOUNTID AS SORT_ACCT,
+                        1 AS IS_ACCT_TOTAL,
+                        a.ACCOUNTNAME || ' — Account Period Sum' AS ACCOUNT,
+                        '' AS FORMATTED_DATE,
+                        '9999-12-31' AS RAW_DATE,
+                        'SQL SUM' AS TRANSCODE,
+                        '' AS PAYEE,
+                        ROUND(COALESCE(SUM(CASE
+                            WHEN t.TRANSCODE = 'Deposit' THEN t.TRANSAMOUNT
+                            WHEN t.TRANSCODE = 'Withdrawal' THEN -t.TRANSAMOUNT
+                            WHEN t.TRANSCODE = 'Transfer' AND t.ACCOUNTID = a.ACCOUNTID THEN -t.TRANSAMOUNT
+                            WHEN t.TRANSCODE = 'Transfer' AND t.TOACCOUNTID = a.ACCOUNTID THEN t.TOTRANSAMOUNT
+                            ELSE 0
+                        END), 0), 2) AS SIGNED_AMOUNT
+                    FROM ACCOUNTLIST_V1 a
+                    LEFT JOIN CHECKINGACCOUNT_V1 t
+                      ON (t.ACCOUNTID = a.ACCOUNTID OR t.TOACCOUNTID = a.ACCOUNTID)
+                      AND t.STATUS != 'V'
+                      AND t.TRANSDATE BETWEEN '&begin_date' AND '&end_date'
+                    WHERE a.STATUS = 'Open'
+                    GROUP BY a.ACCOUNTID
+                )
+                ORDER BY SORT_ACCT ASC, IS_ACCT_TOTAL ASC, RAW_DATE DESC;
+                """.strip(),
+                """
+                local grand_total = 0
+                local acct_totals = 0
+                local tx_rows = 0
+
+                function handle_record(record)
+                    local is_tot = tonumber(record:get("IS_ACCT_TOTAL")) or 0
+                    local amt = tonumber(record:get("SIGNED_AMOUNT")) or 0
+                    record:set("FORMATTED_AMT", string.format("$%.2f", amt))
+                    if is_tot == 1 then
+                        acct_totals = acct_totals + 1
+                        grand_total = grand_total + amt
+                        record:set("ROW_STYLE", "font-weight:bold;background:#eff6ff;")
+                    else
+                        tx_rows = tx_rows + 1
+                        record:set("ROW_STYLE", amt >= 0 and "color:#15803d;" or "color:#b91c1c;")
+                    end
+                end
+
+                function complete(result)
+                    result:set("GRAND_TOTAL", string.format("$%.2f", grand_total))
+                    result:set("ACCT_COUNT", acct_totals)
+                    result:set("TX_ROWS", tx_rows)
+                end
+                """.strip(),
+                """
+                <!DOCTYPE html>
+                <html>
+                <head><meta charset="utf-8"><title>Multi-Account Cash Flow Statement</title>
+                <style>th,td{padding:7px 10px;border-bottom:1px solid #e2e8f0;text-align:left;font-size:13px;}
+                .num{text-align:right;white-space:nowrap;}</style></head>
+                <body>
+                  <h2>Multi-Account Cash Flow Statement</h2>
+                  <p style="color:#64748b;font-size:13px;margin-bottom:10px;">
+                    Period: <TMPL_VAR NAME="BEGIN_DATE" DEFAULT="All"> to <TMPL_VAR NAME="END_DATE" DEFAULT="All"> • Accounts: <TMPL_VAR NAME="ACCT_COUNT"> • Rows: <TMPL_VAR NAME="TX_ROWS">
+                  </p>
+                  <table>
+                    <thead><tr><th>Account</th><th>Date</th><th>Type</th><th>Payee</th><th class="num">Signed Amount</th></tr></thead>
+                    <tbody>
+                      <TMPL_LOOP NAME="CONTENTS">
+                      <tr style="<TMPL_VAR NAME="ROW_STYLE">">
+                        <td><TMPL_VAR NAME="ACCOUNT" ESCAPE="HTML"></td>
+                        <td><TMPL_VAR NAME="FORMATTED_DATE"></td>
+                        <td><TMPL_VAR NAME="TRANSCODE"></td>
+                        <td><TMPL_VAR NAME="PAYEE" ESCAPE="HTML"></td>
+                        <td class="num"><TMPL_VAR NAME="FORMATTED_AMT"></td>
+                      </tr>
+                      </TMPL_LOOP>
+                    </tbody>
+                  </table>
+                  <h3 style="margin-top:14px;">Combined GRAND TOTAL Across Accounts: <TMPL_VAR NAME="GRAND_TOTAL"></h3>
+                </body>
+                </html>
+                """.strip(),
+                "Multi-account UNION ALL statement with formatted dates, SQL per-account sums, &begin_date/&end_date, and Lua GRAND TOTAL.",
+            ),
+        ]
+        cur.executemany(
+            """
+            INSERT INTO REPORT_V1 (
+                REPORTID, REPORTNAME, GROUPNAME, ACTIVE,
+                SQLCONTENT, LUACONTENT, TEMPLATECONTENT, DESCRIPTION
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            reports,
+        )
+
+        # INFOTABLE_V1: Financial year settings (April 1)
+        cur.executemany(
+            "INSERT INTO INFOTABLE_V1 (INFOID, INFONAME, INFOVALUE) VALUES (?, ?, ?)",
+            [
+                (1, "FINANCIAL_YEAR_START_DAY", "1"),
+                (2, "FINANCIAL_YEAR_START_MONTH", "4"),
+            ],
+        )
+
+        # SETTING_V1: REPORTING_RANGE JSON array (includes a DB-loaded custom range)
+        reporting_ranges = [
+            "A All",
+            "-6 M .. M Last 6 Months (DB Custom)",
+            "Y Current year",
+            "Y F Current financial year",
+            "Q Current quarter",
+            "M Current month",
+            "W Current week",
+            "T Today",
+            "",
+            "-1 Y Previous year",
+            "-1 M Previous month",
+            "T .. A, -1 Y From 1 year ago",
+            "T .. A, -1 Q From 1 quarter ago",
+            "T .. A, -1 M From 1 month ago",
+        ]
+        cur.execute(
+            "INSERT INTO SETTING_V1 (SETTINGID, SETTINGNAME, SETTINGVALUE) VALUES (?, ?, ?)",
+            (1, "REPORTING_RANGE", json.dumps(reporting_ranges)),
+        )
+
+        conn.commit()
+    finally:
+        conn.close()
+
+    print(f"Created encrypted MMEX sample database: {output_path}")
+    print(f"Password: {password} (SQLCipher v{compat})")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Generate an encrypted sample MMEX .mmb database.")
+    parser.add_argument("--output", default="database.mmb", help="Output .mmb path (default: database.mmb)")
+    parser.add_argument("--password", default="demo1234", help="SQLCipher password (default: demo1234)")
+    parser.add_argument("--compat", type=int, choices=[3, 4], default=4, help="SQLCipher version (default: 4)")
+    parser.add_argument("--force", action="store_true", help="Overwrite existing output file")
+    args = parser.parse_args()
+
+    try:
+        create_sample_db(args.output, args.password, compat=args.compat, force=args.force)
+    except FileExistsError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

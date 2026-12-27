@@ -1,0 +1,61 @@
+# AGENTS.md — MMEX Web Reports
+
+## Overview & Versioning
+Read-only, self-hosted web viewer for encrypted Money Manager Ex (`.mmb`) SQLCipher databases. Serves synced official MMEX Standard Reports (`moneymanagerex/general-reports`) and in-database custom reports (`REPORT_V1`).
+
+- **Version (`VERSION`):** SemVer (`0.1.0` at project root, exposed by `app/main.py`).
+- **Version Bump Rule:** Increment the patch version in `VERSION` (e.g. `0.1.0` -> `0.1.1`) on every code change after all tests pass.
+
+## Tech Stack
+- **Backend:** Python 3.12+ (local `.venv` on 3.13.5), FastAPI (`0.115.6`), Uvicorn (`0.34.0`), Jinja2 (`3.1.5`), `python-multipart` (`0.0.20`).
+- **Database & Reports:** `sqlcipher3-binary` (`0.5.4`), `lupa` (`>=2.4`, Lua 5.4), built-in pure-Python `htmltmpl` renderer in `app/report_engine.py`.
+- **Testing:** `pytest` + `httpx` (`requirements-dev.txt`).
+
+## Folder Layout
+- `app/`
+  - `main.py` — FastAPI routes (`/api/login`, `/api/logout`, `/api/date-ranges`, `/api/reports`, `/api/reports/standard/{id}`, `/api/reports/custom/{id}`), in-memory `SESSIONS`.
+  - `db.py` — `open_mmb_readonly()` copies `.mmb` to `/dev/shm` (or tempdir), auto-detects SQLCipher v4/v3, enforces `PRAGMA query_only = ON;`, and deletes the temp copy on exit.
+  - `date_ranges.py` — MMEX `mmDateRange2` evaluator + `REPORTING_RANGE_DEFAULT` (28 presets); loads `REPORTING_RANGE` from `SETTING_V1`/`INFOTABLE_V1` read-only if present.
+  - `report_engine.py` — sandboxed Lua (`record:get`/`set`, `result:set`, safe `os.date`) + `htmltmpl` parser (`TMPL_VAR`, `TMPL_LOOP`, `TMPL_IF`, `TMPL_UNLESS`, `<!-- TMPL_* -->`) + `&begin_date`/`&end_date`/`&single_date`/`&only_years` substitution.
+  - `templates/index.html` — mobile/iPad-responsive UI with login form, global date selector toolbar, and searchable grouped sidebar.
+- `script/`
+  - `start.sh` — starts Uvicorn on `0.0.0.0:8000` (accepts optional `.mmb` path arg).
+  - `create_sample_db.py` & `reset_sample_db.sh` — generates/resets encrypted `database.mmb` (`demo1234`, SQLCipher v4).
+  - `sync_mmex_reports.py` & `sync_mmex_reports.sh` — syncs official MMEX standard reports from GitHub Releases into `standard_reports/`.
+- `standard_reports/` — synced MMEX standard reports (`v2.0.3`, 41 reports) + `manifest.json`.
+- `tests/` — `pytest` suite (`tests/test_app.py`).
+
+## Build, Lint & Test Commands
+```bash
+# 1. Setup venv (app + dev test deps)
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt -r requirements-dev.txt
+
+# 2. Run locally
+./script/start.sh
+
+# 3. Syntax / lint check (run after changes)
+.venv/bin/python -m compileall app script tests && bash -n script/*.sh
+
+# 4. Run test suite (required after every change)
+.venv/bin/pytest -v
+
+# 5. Regenerate sample database.mmb
+./script/reset_sample_db.sh
+
+# 6. Refresh official MMEX standard reports from GitHub Releases
+./script/sync_mmex_reports.sh
+```
+
+## Coding Conventions
+- **Tests Required:** Create or update tests in `tests/` for every new feature or bugfix and run `.venv/bin/pytest -v` before finishing.
+- **Sample DB Rule:** Never edit `database.mmb` manually. All sample DB schema, data, custom range, and `REPORT_V1` changes must be made in `script/create_sample_db.py` so `./script/reset_sample_db.sh` reproduces 100% of it.
+- **Read-Only & Sandbox:** Always open `.mmb` files via `open_mmb_readonly()`. Never enable `os.execute`, `io`, `package`, `require`, `dofile`, or `loadfile` in `app/report_engine.py`.
+- **HTML Escaping:** Escape DB/user strings in rendered HTML (`html.escape` or `ESCAPE="HTML"`).
+
+## Config & Environment Gotchas
+- **`docker-compose.yml`:** Contains placeholder paths (`MMB_PATH=/data/your_database.mmb` and `/path/to/your/mmex/folder:/data:ro`) that must be customized before `docker compose up`.
+- **`Dockerfile`:** Uses `python:3.12-slim` and copies `standard_reports/` and `VERSION` into `/srv`. On Python 3.13+, `lupa>=2.4` is required for prebuilt wheels, and `htmltmpl==1.22` is not on PyPI (handled internally by `app/report_engine.py`).
+- **Single-Worker Only:** `SESSIONS` in `app/main.py` is an in-memory dictionary; running Uvicorn with `--workers > 1` will break session cookies.
+- **Cookies over HTTP vs. HTTPS:** `SECURE_COOKIES` defaults to `false` for local/LAN HTTP; set `SECURE_COOKIES=true` when behind an HTTPS reverse proxy.
+- **MMEX Desktop Asset Refs:** Official `.htt` templates in `standard_reports/` reference `memory:ChartNew.js`, `memory:sorttable.js`, and `memory:master.css`; browsers safely ignore these desktop wxWebView virtual URLs.

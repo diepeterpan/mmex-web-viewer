@@ -1,0 +1,13 @@
+.venv/
+.pytest_cache/
+__pycache__/
+*.py[cod]
+*$py.class
+*.mmb
+*.mmb-*
+.env
+.DS_Store
+*.log
+.vscode/
+.idea/
+implementation_plan.md
