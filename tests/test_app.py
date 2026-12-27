@@ -5,14 +5,14 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from app.date_ranges import evaluate_range_label, load_date_ranges
+from app.date_ranges import _split_label_name, evaluate_range_label, load_date_ranges
 from app.db import open_mmb_readonly, reset_active_mmb_path
 from app.html_builder import format_currency, render_report_document
 from app.main import SESSIONS, app
 from app.native_reports import NATIVE_REPORT_HANDLERS
 from app.report_engine import render_grm_report
 from app.settings import extract_saved_report_defaults, format_mmex_date, load_db_settings
-from script.create_sample_db import create_sample_db
+from script.create_sample_db import create_sample_db, create_sample_ini_db
 from script.sync_mmex_native_reports import (
     parse_mmframe_reports,
     parse_report_base_params,
@@ -577,3 +577,137 @@ def test_database_browser_upload_select_and_delete(tmp_path, monkeypatch):
     assert client.delete("/api/databases/work.mmb").status_code == 403
     assert client.post("/api/databases/select", json={"filename": "work.mmb"}).status_code == 200
     assert client.post("/api/login", json={"password": "secondpw"}).status_code == 200
+
+
+def test_mmex_daterange2_syntax_and_offsets():
+    assert _split_label_name("-1 Y F; Previous financial year") == ("-1 Y F", "Previous financial year")
+    assert _split_label_name("+1 Y F; Next financial year") == ("+1 Y F", "Next financial year")
+    assert _split_label_name("+1 M; Next month") == ("+1 M", "Next month")
+    assert _split_label_name("-1..0 Y; Last 2 years") == ("-1..0 Y", "Last 2 years")
+    assert _split_label_name("-1 Y F") == ("-1 Y F", "-1 Y F")
+    assert _split_label_name("-6 M .. M Last 6 Months") == ("-6 M .. M", "Last 6 Months")
+    assert _split_label_name("   ") is None
+
+    ref = date(2026, 12, 27)
+    assert evaluate_range_label("-1 Y F", today=ref, fy_month=7, fy_day=1) == ("2025-07-01", "2026-06-30")
+    assert evaluate_range_label("Y F", today=ref, fy_month=7, fy_day=1) == ("2026-07-01", "2027-06-30")
+    assert evaluate_range_label("+1 Y F", today=ref, fy_month=7, fy_day=1) == ("2027-07-01", "2028-06-30")
+    assert evaluate_range_label("-1 M", today=ref, cal_day=12) == ("2026-11-12", "2026-12-11")
+    assert evaluate_range_label("M", today=ref, cal_day=12) == ("2026-12-12", "2027-01-11")
+    assert evaluate_range_label("+1 M", today=ref, cal_day=12) == ("2027-01-12", "2027-02-11")
+    assert evaluate_range_label("-1..0 Y", today=ref) == ("2025-01-01", "2026-12-31")
+
+
+def test_mmexini_db3_auto_load_env_override_and_corrupt_fallback(tmp_path, monkeypatch):
+    reset_active_mmb_path()
+    mmb_file = tmp_path / "finances.mmb"
+    create_sample_db(str(mmb_file), "demo1234", compat=4, force=True)
+    create_sample_ini_db(str(tmp_path / "mmexini.db3"), force=True)
+    monkeypatch.setenv("MMB_PATH", str(mmb_file))
+    monkeypatch.delenv("MMEX_INI_PATH", raising=False)
+    SESSIONS.clear()
+
+    client = TestClient(app)
+    assert client.post("/api/login", json={"password": "demo1234"}).status_code == 200
+
+    # 1. Auto-loaded mmexini.db3 in same folder
+    dr = client.get("/api/date-ranges").json()
+    assert dr["source"] == "mmexini.db3"
+    primary = [r["name"] for r in dr["ranges"] if r["group"] == "primary"]
+    assert "Previous financial year" in primary
+    assert "Next financial year" in primary
+    assert "Previous month" in primary
+    assert "Next month" in primary
+
+    # 2. MMEX_INI_PATH env override takes precedence (custom HTMLSCALE + custom range)
+    env_ini = tmp_path / "custom_ini" / "mmexini.db3"
+    env_ini.parent.mkdir(parents=True, exist_ok=True)
+    c = sqlite3.connect(str(env_ini))
+    c.execute("CREATE TABLE SETTING_V1 (SETTINGID INT, SETTINGNAME TEXT, SETTINGVALUE TEXT)")
+    c.execute("INSERT INTO SETTING_V1 VALUES (1, 'HTMLSCALE', '125')")
+    c.execute("INSERT INTO SETTING_V1 VALUES (2, 'REPORTING_RANGE', '[\"-1..0 Y; Two Years\"]')")
+    c.commit()
+    c.close()
+    monkeypatch.setenv("MMEX_INI_PATH", str(env_ini))
+
+    assert client.get("/api/settings").json()["html_scale"] == 125
+    dr_env = client.get("/api/date-ranges").json()
+    assert dr_env["source"] == "mmexini.db3"
+    assert [r["name"] for r in dr_env["ranges"]] == ["Two Years"]
+    assert client.get("/api/status").json()["ini_file"]["deletable"] is False
+
+    # 3. Corrupt mmexini.db3 falls back gracefully to DB / defaults
+    env_ini.write_bytes(b"not a sqlite file at all")
+    assert client.get("/api/settings").json()["html_scale"] == 100
+    assert client.get("/api/date-ranges").json()["source"] == "database"
+
+
+def test_settings_db_upload_and_delete(tmp_path, monkeypatch):
+    reset_active_mmb_path()
+    mmb_file = tmp_path / "finances.mmb"
+    create_sample_db(str(mmb_file), "demo1234", compat=4, force=True)
+    monkeypatch.setenv("MMB_PATH", str(mmb_file))
+    monkeypatch.setenv("MMB_UPLOAD_ENABLE", "true")
+    monkeypatch.delenv("MMEX_INI_PATH", raising=False)
+    SESSIONS.clear()
+
+    client = TestClient(app)
+    assert client.get("/api/status").json()["ini_file"]["exists"] is False
+
+    # Invalid uploads rejected
+    assert client.post("/api/settings-db/upload", files={"file": ("bad.txt", b"123")}).status_code == 400
+    assert client.post("/api/settings-db/upload", files={"file": ("empty.db3", b"")}).status_code == 400
+    assert client.post("/api/settings-db/upload", files={"file": ("bad.db3", b"not sqlite")}).status_code == 400
+
+    wrong_sqlite = tmp_path / "wrong.db3"
+    wc = sqlite3.connect(str(wrong_sqlite))
+    wc.execute("CREATE TABLE OTHER_TABLE (ID INT)")
+    wc.commit()
+    wc.close()
+    assert client.post(
+        "/api/settings-db/upload",
+        files={"file": ("mmexini.db3", wrong_sqlite.read_bytes())},
+    ).status_code == 400
+
+    # Valid mmexini.db3 upload
+    valid_ini = tmp_path / "_src_ini.db3"
+    create_sample_ini_db(str(valid_ini), force=True)
+    ini_bytes = valid_ini.read_bytes()
+    valid_ini.unlink()
+
+    up = client.post(
+        "/api/settings-db/upload",
+        files={"file": ("mmexini.db3", ini_bytes)},
+        data={"overwrite": "false"},
+    )
+    assert up.status_code == 200
+    assert up.json()["ini_file"]["exists"] is True
+    assert up.json()["ini_file"]["deletable"] is True
+
+    # Duplicate returns 409 unless overwrite=true
+    dup = client.post(
+        "/api/settings-db/upload",
+        files={"file": ("mmexini.db3", ini_bytes)},
+        data={"overwrite": "false"},
+    )
+    assert dup.status_code == 409
+    assert dup.json()["code"] == "file_exists"
+
+    rep = client.post(
+        "/api/settings-db/upload",
+        files={"file": ("mmexini.db3", ini_bytes)},
+        data={"overwrite": "true"},
+    )
+    assert rep.status_code == 200
+
+    # Disabled mode blocks upload & delete with 403
+    monkeypatch.setenv("MMB_UPLOAD_ENABLE", "false")
+    assert client.post("/api/settings-db/upload", files={"file": ("mmexini.db3", ini_bytes)}).status_code == 403
+    assert client.delete("/api/settings-db").status_code == 403
+
+    # Delete removes mmexini.db3; second delete returns 404
+    monkeypatch.setenv("MMB_UPLOAD_ENABLE", "true")
+    d1 = client.delete("/api/settings-db")
+    assert d1.status_code == 200
+    assert d1.json()["ini_file"]["exists"] is False
+    assert client.delete("/api/settings-db").status_code == 404

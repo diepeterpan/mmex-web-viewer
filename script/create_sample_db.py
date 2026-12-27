@@ -4,8 +4,10 @@
 import argparse
 import json
 import os
+import sqlite3
 import sys
 from datetime import date
+from pathlib import Path
 from sqlcipher3 import dbapi2 as sqlcipher
 
 
@@ -802,38 +804,38 @@ def create_sample_db(output_path: str, password: str, compat: int = 4, force: bo
             ],
         )
 
-        # SETTING_V1: REPORTING_RANGE JSON array (exact MMEX v1.9.5 order + DB-loaded custom range)
+        # SETTING_V1: REPORTING_RANGE JSON array (official MMEX "; " syntax + DB-loaded custom range)
         reporting_ranges = [
-            "A All",
-            "A .. W All to week",
-            "A .. M All to month",
-            "A .. Q All to quarter",
-            "A .. Y All to year",
-            "Y Current year",
-            "Y F Current financial year",
-            "Q Current quarter",
-            "M Current month",
-            "W Current week",
-            "T Today",
-            "-6 M .. M Last 6 Months (DB Custom)",
+            "A; All",
+            "A .. W; All to week",
+            "A .. M; All to month",
+            "A .. Q; All to quarter",
+            "A .. Y; All to year",
+            "Y; Current year",
+            "Y F; Current financial year",
+            "Q; Current quarter",
+            "M; Current month",
+            "W; Current week",
+            "T; Today",
+            "-6 M .. M; Last 6 Months (DB Custom)",
             "",
-            "Y .. W From current year to week",
-            "Y .. M From current year to month",
-            "M .. W From current month to week",
-            "-1 Y Previous year",
-            "-1 M Previous month",
-            "-1 W Previous week",
-            "-1 Y .. A From previous year",
-            "-1 Y .. M From previous year to month",
-            "-1 M .. A From previous month",
-            "-1 M .. W From previous month to week",
-            "-1 W .. A From previous week",
-            "-1 W .. W From previous to current week",
-            "T .. A, -1 Y From 1 year ago",
-            "T .. A, -1 Q From 1 quarter ago",
-            "T .. A, -1 M From 1 month ago",
-            "T .. A, -1 W From 1 week ago",
-            "-2 Y Year before last",
+            "Y .. W; From current year to week",
+            "Y .. M; From current year to month",
+            "M .. W; From current month to week",
+            "-1 Y; Previous year",
+            "-1 M; Previous month",
+            "-1 W; Previous week",
+            "-1 Y .. A; From previous year",
+            "-1 Y .. M; From previous year to month",
+            "-1 M .. A; From previous month",
+            "-1 M .. W; From previous month to week",
+            "-1 W .. A; From previous week",
+            "-1 W .. W; From previous to current week",
+            "T .. A, -1 Y; From 1 year ago",
+            "T .. A, -1 Q; From 1 quarter ago",
+            "T .. A, -1 M; From 1 month ago",
+            "T .. A, -1 W; From 1 week ago",
+            "-2 Y; Year before last",
         ]
         cur.execute(
             "INSERT INTO SETTING_V1 (SETTINGID, SETTINGNAME, SETTINGVALUE) VALUES (?, ?, ?)",
@@ -867,16 +869,87 @@ def create_sample_db(output_path: str, password: str, compat: int = 4, force: bo
     print(f"Password: {password} (SQLCipher v{compat})")
 
 
+def create_sample_ini_db(output: str, force: bool = False) -> None:
+    """Create a companion unencrypted mmexini.db3 matching desktop MMEX SETTING_V1."""
+    output_path = Path(output)
+    if output_path.exists():
+        if not force:
+            raise FileExistsError(f"{output_path} already exists (pass --force to overwrite).")
+        output_path.unlink()
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(output_path))
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            """
+            CREATE TABLE SETTING_V1 (
+                SETTINGID INTEGER NOT NULL PRIMARY KEY,
+                SETTINGNAME TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                SETTINGVALUE TEXT
+            )
+            """
+        )
+        ini_ranges = [
+            "A; All",
+            "A .. W; All to week",
+            "A .. M; All to month",
+            "A .. Q; All to quarter",
+            "A .. Y; All to year",
+            "Y; Current year",
+            "-1 Y F; Previous financial year",
+            "Y F; Current financial year",
+            "+1 Y F; Next financial year",
+            "Q; Current quarter",
+            "-1 M; Previous month",
+            "M; Current month",
+            "+1 M; Next month",
+            "",
+            "Y .. W; From current year to week",
+            "Y .. M; From current year to month",
+            "M .. W; From current month to week",
+            "-1 Y; Previous year",
+            "-1 W; Previous week",
+            "-1 Y .. A; From previous year",
+            "-1 Y .. M; From previous year to month",
+            "-1 M .. A; From previous month",
+            "-1 M .. W; From previous month to week",
+            "-1 W .. A; From previous week",
+            "-1 W .. W; From previous to current week",
+            "T .. A, -1 Y; From 1 year ago",
+            "T .. A, -1 Q; From 1 quarter ago",
+            "T .. A, -1 M; From 1 month ago",
+            "T .. A, -1 W; From 1 week ago",
+            "-2 Y; Year before last",
+        ]
+        cur.executemany(
+            "INSERT INTO SETTING_V1 (SETTINGID, SETTINGNAME, SETTINGVALUE) VALUES (?, ?, ?)",
+            [
+                (1, "HTMLSCALE", "100"),
+                (2, "REPORTING_RANGE", json.dumps(ini_ranges)),
+            ],
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    print(f"Created companion MMEX settings database: {output_path}")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Generate an encrypted sample MMEX .mmb database.")
     parser.add_argument("--output", default="database.mmb", help="Output .mmb path (default: database.mmb)")
     parser.add_argument("--password", default="demo1234", help="SQLCipher password (default: demo1234)")
     parser.add_argument("--compat", type=int, choices=[3, 4], default=4, help="SQLCipher version (default: 4)")
+    parser.add_argument("--no-ini", action="store_true", help="Skip generating companion mmexini.db3")
     parser.add_argument("--force", action="store_true", help="Overwrite existing output file")
     args = parser.parse_args()
 
     try:
         create_sample_db(args.output, args.password, compat=args.compat, force=args.force)
+        if not args.no_ini:
+            ini_path = Path(args.output).resolve().parent / "mmexini.db3"
+            create_sample_ini_db(str(ini_path), force=args.force)
     except FileExistsError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1

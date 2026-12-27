@@ -6,7 +6,7 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from app.settings import load_db_settings
+from app.settings import load_db_settings, read_ini_setting
 
 
 def _get_default_ranges() -> List[Tuple[str, str]]:
@@ -175,8 +175,11 @@ def evaluate_range_label(
 
     if ".." in s:
         left_part, right_part = s.split("..", 1)
-        so, sp = _parse_token(left_part)
         eo, ep = _parse_token(right_part)
+        if re.fullmatch(r"\s*[-+]?\d+\s*", left_part):
+            so, sp = int(left_part.strip()), ep
+        else:
+            so, sp = _parse_token(left_part)
         start_d, _ = _period_bounds(today, so, sp, financial, fy_month, fy_day, cal_day, first_weekday)
         _, end_d = _period_bounds(today, eo, ep, financial, fy_month, fy_day, cal_day, first_weekday)
     else:
@@ -189,11 +192,39 @@ def evaluate_range_label(
     return (start_d.isoformat() if start_d else ""), (end_d.isoformat() if end_d else "")
 
 
+_SUBRANGE_RE = r"(?:(?:[-+]?\d+\s+)?[AYQMWT]|[-+]?\d+\s*\.\.\s*(?:[-+]?\d+\s+)?[AYQMWT])"
+_LABEL_EXPR_RE = re.compile(
+    rf"^\s*({_SUBRANGE_RE}(?:\s*\.\.\s*(?:[-+]?\d+\s+)?[AYQMWT])?(?:\s*,\s*{_SUBRANGE_RE})?(?:\s*F)?)\s*$",
+    re.IGNORECASE,
+)
+
+
 def _split_label_name(entry: str) -> Optional[Tuple[str, str]]:
-    """Split an MMEX REPORTING_RANGE entry ('<label> <name>') into (label, name)."""
+    """Parse an MMEX REPORTING_RANGE entry ('<label>; <name>', '<label>', or '<label> <name>')."""
+    s = (entry or "").strip()
+    if not s:
+        return None
+
+    # 1. Official MMEX mmDateRange2 format: '<label>; <name>'
+    if ";" in s:
+        label_part, name_part = s.split(";", 1)
+        m = _LABEL_EXPR_RE.match(label_part)
+        if m:
+            label = m.group(1).strip()
+            name = name_part.strip() or label
+            return label, name
+        return None
+
+    # 2. Unnamed label: e.g. '-1 Y F'
+    m_only = _LABEL_EXPR_RE.match(s)
+    if m_only:
+        label = m_only.group(1).strip()
+        return label, label
+
+    # 3. Legacy space-separated '<label> <name>'
     m = re.match(
         r"^\s*((?:(?:[-+]?\d+\s+)?[AYQMWT](?:\s*F)?)(?:\s*\.\.\s*(?:(?:[-+]?\d+\s+)?[AYQMWT](?:\s*F)?))?(?:\s*,\s*(?:[-+]?\d+\s+)?[AYQMWT])?)\s+(.*\S)\s*$",
-        entry,
+        s,
         re.IGNORECASE,
     )
     if m:
@@ -209,7 +240,23 @@ def _table_exists(cur, table_name: str) -> bool:
     return cur.fetchone() is not None
 
 
-def _read_db_reporting_range(cur) -> Optional[List[str]]:
+def _parse_range_json(raw: Optional[str]) -> Optional[List[str]]:
+    if not raw:
+        return None
+    try:
+        parsed = json.loads(raw)
+        if isinstance(parsed, list) and all(isinstance(x, str) for x in parsed):
+            return parsed
+    except (json.JSONDecodeError, TypeError):
+        return None
+    return None
+
+
+def _read_db_reporting_range(cur) -> Tuple[Optional[List[str]], str]:
+    ini_parsed = _parse_range_json(read_ini_setting("REPORTING_RANGE"))
+    if ini_parsed:
+        return ini_parsed, "mmexini.db3"
+
     raw = None
     if _table_exists(cur, "SETTING_V1"):
         cur.execute("SELECT SETTINGVALUE FROM SETTING_V1 WHERE SETTINGNAME = 'REPORTING_RANGE' LIMIT 1")
@@ -223,19 +270,14 @@ def _read_db_reporting_range(cur) -> Optional[List[str]]:
         if row and row["INFOVALUE"]:
             raw = row["INFOVALUE"]
 
-    if not raw:
-        return None
-    try:
-        parsed = json.loads(raw)
-        if isinstance(parsed, list) and all(isinstance(x, str) for x in parsed):
-            return parsed
-    except (json.JSONDecodeError, TypeError):
-        return None
-    return None
+    db_parsed = _parse_range_json(raw)
+    if db_parsed:
+        return db_parsed, "database"
+    return None, "default"
 
 
 def load_date_ranges(conn) -> Dict[str, Any]:
-    """Load MMEX reporting date ranges from DB (SETTING_V1/INFOTABLE_V1) or fallback to defaults."""
+    """Load MMEX reporting date ranges from mmexini.db3, DB (SETTING_V1/INFOTABLE_V1), or defaults."""
     settings = load_db_settings(conn)
     fy_day = settings["financial_year"]["day"]
     fy_month = settings["financial_year"]["month"]
@@ -243,8 +285,7 @@ def load_date_ranges(conn) -> Dict[str, Any]:
     first_weekday = settings["reporting_first_weekday_idx"]
 
     cur = conn.cursor()
-    db_entries = _read_db_reporting_range(cur)
-    source = "database" if db_entries else "default"
+    db_entries, source = _read_db_reporting_range(cur)
 
     pairs: List[Tuple[str, str]] = []
     if db_entries:

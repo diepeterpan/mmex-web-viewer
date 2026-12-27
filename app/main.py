@@ -14,13 +14,16 @@ from pydantic import BaseModel
 
 from app.date_ranges import load_date_ranges
 from app.db import (
+    INI_FILENAME,
     get_active_mmb_path,
     get_mmb_storage_dir,
+    get_mmex_ini_info,
     list_mmb_files,
     open_mmb_readonly,
     reset_active_mmb_path,
     resolve_db_file,
     set_active_mmb_path,
+    validate_mmex_ini_file,
 )
 from app.native_reports import build_visible_native_tree, render_native_report
 from app.report_engine import render_grm_report
@@ -72,6 +75,7 @@ def _current_status() -> Dict[str, Any]:
         "db_count": len(files),
         "upload_enabled": _is_upload_enabled(),
         "max_upload_mb": _max_upload_mb(),
+        "ini_file": get_mmex_ini_info(),
     }
 
 
@@ -237,6 +241,84 @@ async def upload_database(file: UploadFile = File(...), overwrite: bool = Form(F
         "filename": target.name,
         **_current_status(),
         "databases": list_mmb_files(),
+    }
+
+
+@app.post("/api/settings-db/upload")
+async def upload_settings_db(file: UploadFile = File(...), overwrite: bool = Form(False)):
+    if not _is_upload_enabled():
+        raise HTTPException(status_code=403, detail="Settings database upload is disabled (MMB_UPLOAD_ENABLE=false).")
+
+    raw_name = (file.filename or "").strip()
+    if Path(raw_name).suffix.lower() != ".db3":
+        raise HTTPException(status_code=400, detail="Only .db3 settings files (mmexini.db3) are supported.")
+
+    storage_dir = get_mmb_storage_dir()
+    storage_dir.mkdir(parents=True, exist_ok=True)
+    target = (storage_dir / INI_FILENAME).resolve()
+
+    if target.exists() and not overwrite:
+        return JSONResponse(
+            status_code=409,
+            content={
+                "code": "file_exists",
+                "filename": INI_FILENAME,
+                "detail": f"A settings file named '{INI_FILENAME}' already exists. Replace it?",
+            },
+        )
+
+    max_bytes = _max_upload_mb() * 1024 * 1024
+    fd, tmp_path = tempfile.mkstemp(prefix=".ini_upload_", suffix=".db3", dir=str(storage_dir))
+    total_bytes = 0
+    try:
+        with os.fdopen(fd, "wb") as out:
+            while True:
+                chunk = await file.read(1024 * 1024)
+                if not chunk:
+                    break
+                total_bytes += len(chunk)
+                if total_bytes > max_bytes:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"File exceeds max upload size of {_max_upload_mb()} MB.",
+                    )
+                out.write(chunk)
+
+        if total_bytes == 0:
+            raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+
+        try:
+            validate_mmex_ini_file(Path(tmp_path))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        os.replace(tmp_path, str(target))
+    except Exception:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+        raise
+
+    return {
+        "status": "uploaded",
+        "filename": INI_FILENAME,
+        **_current_status(),
+    }
+
+
+@app.delete("/api/settings-db")
+def delete_settings_db():
+    if not _is_upload_enabled():
+        raise HTTPException(status_code=403, detail="Settings database delete is disabled (MMB_UPLOAD_ENABLE=false).")
+
+    target = (get_mmb_storage_dir() / INI_FILENAME).resolve()
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail=f"Settings file '{INI_FILENAME}' not found in folder.")
+
+    target.unlink()
+    return {
+        "status": "deleted",
+        "deleted": INI_FILENAME,
+        **_current_status(),
     }
 
 

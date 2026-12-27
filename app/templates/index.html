@@ -45,6 +45,9 @@
     .upload-box { margin-top: 10px; padding-top: 10px; border-top: 1px dashed #cbd5e1; }
     .upload-box label { display: block; font-size: 12px; font-weight: 600; color: #334155; margin-bottom: 6px; }
     .upload-box input[type="file"] { width: 100%; font-size: 13px; margin-bottom: 8px; }
+    .ini-box { margin-top: 10px; padding-top: 10px; border-top: 1px dashed #cbd5e1; font-size: 12px; }
+    .ini-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+    .period-source-footer { padding: 5px 12px 4px; font-size: 11px; color: #64748b; border-top: 1px solid #e2e8f0; margin-top: 4px; user-select: none; }
     .login-version { margin-top: 14px; text-align: center; font-size: 11px; color: #94a3b8; }
     input[type="password"] { width: 100%; padding: 12px; border: 1px solid #cbd5e1; border-radius: 6px; margin-bottom: 14px; font-size: 16px; font-family: inherit; }
     input[type="password"]:focus { outline: none; border-color: var(--mmex-green); box-shadow: 0 0 0 2px rgba(46,125,50,0.18); }
@@ -171,6 +174,19 @@
         <input type="file" id="db-file-input" accept=".mmb,.emb" required>
         <button type="submit" class="btn-primary" style="padding:9px;">Upload &amp; Use Database</button>
       </form>
+      <div id="ini-browser" class="ini-box">
+        <div class="ini-row">
+          <div class="db-row-info">
+            <div class="db-row-name">Desktop Settings (<code>mmexini.db3</code>)</div>
+            <div id="ini-status-text" class="db-row-meta">Not loaded — using defaults</div>
+          </div>
+          <button id="ini-delete-btn" type="button" class="btn-sm btn-del" style="display:none;" onclick="deleteIniDatabase()">Delete</button>
+        </div>
+        <form id="ini-upload-form" style="display:none;" onsubmit="uploadIniDatabase(event)">
+          <input type="file" id="ini-file-input" accept=".db3" required style="width:100%;font-size:12px;margin-bottom:6px;">
+          <button type="submit" class="btn-secondary" style="margin-top:0;padding:6px 10px;font-size:12px;">Upload mmexini.db3</button>
+        </form>
+      </div>
     </div>
 
     <div id="login-error" style="color:#dc2626;font-size:13px;margin-top:10px;text-align:center;"></div>
@@ -545,6 +561,15 @@
         const firstBtn = menu.querySelector(`.period-item[data-range-id="${first.id}"]`);
         if (firstBtn) firstBtn.classList.add('active');
       }
+
+      const footer = document.createElement('div');
+      footer.className = 'period-source-footer';
+      const sourceLabel = dateRangeSource === 'mmexini.db3'
+        ? 'mmexini.db3'
+        : (dateRangeSource === 'database' ? 'Database' : 'MMEX defaults');
+      footer.textContent = `Source: ${sourceLabel}`;
+      menu.appendChild(footer);
+
       updatePeriodBadge();
     }
 
@@ -647,6 +672,22 @@
       browseBtn.style.display = showBrowse ? 'block' : 'none';
       browseBtn.textContent = `Browse Databases (${status.db_count || 0})`;
 
+      const ini = status.ini_file || {};
+      const iniStatusText = document.getElementById('ini-status-text');
+      const iniDelBtn = document.getElementById('ini-delete-btn');
+      const iniUploadForm = document.getElementById('ini-upload-form');
+      if (iniStatusText) {
+        iniStatusText.textContent = ini.exists
+          ? `Loaded (${formatBytes(ini.size_bytes || 0)} • ${ini.modified || ini.source})`
+          : 'Not loaded — using defaults';
+      }
+      if (iniDelBtn) {
+        iniDelBtn.style.display = (ini.exists && ini.deletable && status.upload_enabled) ? 'inline-block' : 'none';
+      }
+      if (iniUploadForm) {
+        iniUploadForm.style.display = status.upload_enabled ? 'block' : 'none';
+      }
+
       if (!status.db_exists && status.upload_enabled) {
         dbBrowserOpen = true;
         document.getElementById('db-browser').style.display = 'block';
@@ -725,6 +766,49 @@
       await refreshDatabaseList();
       document.getElementById('login-msg').textContent = `Uploaded '${data.filename}'. Enter its password to unlock.`;
       document.getElementById('db-password').focus();
+    }
+
+    async function uploadIniDatabase(e, overwrite = false) {
+      if (e) e.preventDefault();
+      document.getElementById('login-error').textContent = '';
+      document.getElementById('login-msg').textContent = '';
+      const fileInput = document.getElementById('ini-file-input');
+      if (!fileInput.files || fileInput.files.length === 0) return;
+
+      const formData = new FormData();
+      formData.append('file', fileInput.files[0]);
+      formData.append('overwrite', overwrite ? 'true' : 'false');
+
+      const res = await fetch('/api/settings-db/upload', { method: 'POST', body: formData });
+      const data = await res.json();
+      if (res.status === 409 && data.code === 'file_exists') {
+        if (confirm(data.detail || "Replace existing 'mmexini.db3'?")) {
+          await uploadIniDatabase(null, true);
+        }
+        return;
+      }
+      if (!res.ok) {
+        document.getElementById('login-error').textContent = data.detail || 'Settings upload failed';
+        return;
+      }
+
+      fileInput.value = '';
+      renderStatus(data);
+      document.getElementById('login-msg').textContent = "Uploaded 'mmexini.db3' desktop settings.";
+    }
+
+    async function deleteIniDatabase() {
+      if (!confirm("Delete 'mmexini.db3' permanently?")) return;
+      document.getElementById('login-error').textContent = '';
+      document.getElementById('login-msg').textContent = '';
+      const res = await fetch('/api/settings-db', { method: 'DELETE' });
+      const data = await res.json();
+      if (!res.ok) {
+        document.getElementById('login-error').textContent = data.detail || 'Delete failed';
+        return;
+      }
+      renderStatus(data);
+      document.getElementById('login-msg').textContent = "Deleted 'mmexini.db3'.";
     }
 
     async function login(e) {

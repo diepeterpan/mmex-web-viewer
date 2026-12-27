@@ -3,6 +3,8 @@ import re
 from datetime import date
 from typing import Any, Dict, List, Optional
 
+from app.db import open_mmex_ini_readonly
+
 
 _WEEKDAY_MAP = {
     "mon": 0, "monday": 0, "1": 0,
@@ -59,6 +61,27 @@ def format_mmex_date(iso_str: str, date_format: str = "%Y-%m-%d") -> str:
         return iso_str.strip()
 
 
+def read_ini_setting(setting_name: str) -> Optional[str]:
+    """Read a SETTINGVALUE from optional desktop mmexini.db3 (SETTING_V1), or None if unavailable."""
+    with open_mmex_ini_readonly() as ini_conn:
+        if ini_conn is None:
+            return None
+        try:
+            cur = ini_conn.cursor()
+            if not _table_exists(cur, "SETTING_V1"):
+                return None
+            cur.execute(
+                "SELECT SETTINGVALUE FROM SETTING_V1 WHERE SETTINGNAME = ? LIMIT 1",
+                (setting_name,),
+            )
+            row = cur.fetchone()
+            if row and row["SETTINGVALUE"] is not None:
+                return str(row["SETTINGVALUE"])
+        except Exception:
+            return None
+    return None
+
+
 def load_db_settings(conn) -> Dict[str, Any]:
     """Load MMEX database settings from INFOTABLE_V1, CURRENCYFORMATS_V1, and SETTING_V1."""
     cur = conn.cursor()
@@ -110,7 +133,13 @@ def load_db_settings(conn) -> Dict[str, Any]:
             base_currency = {k: row[k] for k in row.keys()}
 
     html_scale = 100
-    if _table_exists(cur, "SETTING_V1"):
+    ini_html_scale = read_ini_setting("HTMLSCALE")
+    ini_loaded = False
+    with open_mmex_ini_readonly() as ini_conn:
+        ini_loaded = ini_conn is not None
+    if ini_html_scale is not None:
+        html_scale = _safe_int(ini_html_scale, 100, 50, 200)
+    elif _table_exists(cur, "SETTING_V1"):
         cur.execute("SELECT SETTINGVALUE FROM SETTING_V1 WHERE SETTINGNAME = 'HTMLSCALE' LIMIT 1")
         row = cur.fetchone()
         if row and row["SETTINGVALUE"] is not None:
@@ -127,6 +156,7 @@ def load_db_settings(conn) -> Dict[str, Any]:
         "base_currency_id": base_currency.get("CURRENCYID", base_currency_id),
         "base_currency": base_currency,
         "html_scale": html_scale,
+        "ini_loaded": ini_loaded,
         "infotable": infotable,
         "infotable_loop": infotable_loop,
     }

@@ -1,5 +1,6 @@
 import os
 import shutil
+import sqlite3
 import tempfile
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -8,6 +9,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from sqlcipher3 import dbapi2 as sqlcipher
 
 ALLOWED_DB_EXTENSIONS = {".mmb", ".emb"}
+INI_FILENAME = "mmexini.db3"
 
 # Stores (env_mmb_path_at_set_time, selected_path) so env overrides in tests reset automatically
 _active_override: Optional[Tuple[str, str]] = None
@@ -127,5 +129,96 @@ def open_mmb_readonly(password: str):
     finally:
         if conn:
             conn.close()
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+
+
+def get_mmex_ini_path() -> Optional[Path]:
+    """Return path to optional mmexini.db3 (MMEX_INI_PATH env var or next to active .mmb/.emb)."""
+    env_ini = os.getenv("MMEX_INI_PATH", "").strip()
+    if env_ini:
+        p = Path(env_ini)
+        if p.is_file():
+            return p.resolve()
+    local_ini = get_mmb_storage_dir() / INI_FILENAME
+    if local_ini.is_file():
+        return local_ini.resolve()
+    return None
+
+
+def get_mmex_ini_info() -> Dict[str, Any]:
+    """Return metadata about the optional desktop mmexini.db3 settings database."""
+    ini_path = get_mmex_ini_path()
+    if not ini_path:
+        return {
+            "exists": False,
+            "filename": INI_FILENAME,
+            "size_bytes": 0,
+            "modified": "",
+            "source": "none",
+            "deletable": False,
+        }
+    st = ini_path.stat()
+    storage_dir = get_mmb_storage_dir()
+    in_storage = ini_path.resolve().parent == storage_dir
+    env_ini = os.getenv("MMEX_INI_PATH", "").strip()
+    source = "env" if (env_ini and Path(env_ini).resolve() == ini_path.resolve()) else "folder"
+    return {
+        "exists": True,
+        "filename": ini_path.name,
+        "size_bytes": st.st_size,
+        "modified": datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+        "source": source,
+        "deletable": in_storage,
+    }
+
+
+def validate_mmex_ini_file(path: Path) -> None:
+    """Verify that an uploaded file is a readable SQLite database containing SETTING_V1."""
+    conn = None
+    try:
+        conn = sqlite3.connect(str(path))
+        cur = conn.cursor()
+        cur.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='SETTING_V1'")
+        if cur.fetchone() is None:
+            raise ValueError("Invalid mmexini.db3: missing SETTING_V1 table.")
+    except sqlite3.DatabaseError as exc:
+        raise ValueError(f"Invalid SQLite settings database: {exc}") from exc
+    finally:
+        if conn:
+            conn.close()
+
+
+@contextmanager
+def open_mmex_ini_readonly():
+    """Copy optional mmexini.db3 to tmpfs/tempdir and open read-only, or yield None if missing/corrupt."""
+    ini_path = get_mmex_ini_path()
+    if not ini_path or not ini_path.is_file():
+        yield None
+        return
+
+    shm_dir = "/dev/shm" if os.path.isdir("/dev/shm") else tempfile.gettempdir()
+    fd, tmp_path = tempfile.mkstemp(suffix=".db3", dir=shm_dir)
+    os.close(fd)
+
+    conn = None
+    try:
+        shutil.copy2(str(ini_path), tmp_path)
+        conn = sqlite3.connect(tmp_path)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA query_only = ON;")
+        conn.execute("SELECT 1 FROM sqlite_master LIMIT 1;").fetchone()
+    except (sqlite3.DatabaseError, OSError):
+        if conn:
+            conn.close()
+            conn = None
+        yield None
+    else:
+        try:
+            yield conn
+        finally:
+            if conn:
+                conn.close()
+    finally:
         if os.path.exists(tmp_path):
             os.remove(tmp_path)

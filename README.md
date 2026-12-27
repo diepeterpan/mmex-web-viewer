@@ -9,7 +9,7 @@ A read-only, self-hosted web viewer for encrypted **Money Manager Ex (`.mmb`)** 
 - **Database File Browser & Upload (`MMB_UPLOAD_ENABLE`):** Browse `.mmb`/`.emb` files in your `MMB_PATH` folder from the login/logout screen, switch between databases with **Open**, upload new/replacement files (with overwrite confirmation), or delete files—controlled via `MMB_UPLOAD_ENABLE=true` (default) and `MMB_MAX_UPLOAD_MB=100`. Set `MMB_UPLOAD_ENABLE=false` for strict read-only sync deployments (selecting existing files still works).
 - **Exact MMEX v1.9.5 Reports Tree, Styling & Charts:** Mirrors MMEX's desktop **Reports** (`PIE_CHART.svg`) and **General Report Manager** (`NAV_GRM.svg`) trees using official `master.css` (`.shadowTitle`, `.shadowGraph`, `.report-table`), `apexcharts.min.js`, `BILLSDEPOSITS_V1` forward Cash Flow projections, and dynamic per-report toolbar controls (`Accounts`, `Future Months`, `Chart: Show/Hide`, `Period/Dates`). Supports both `.mmb` and `.emb` encrypted database files.
 - **Custom Reports (`REPORT_V1`):** Runs your active (`ACTIVE = 1`) database SQL + sandboxed Lua (`record:get`/`set`, `result:set`) + `htmltmpl` templates.
-- **MMEX Database Settings, Per-Report Filters & Date Selector:** Automatically reads `INFOTABLE_V1`, `CURRENCYFORMATS_V1`, and `SETTING_V1` settings from your `.mmb`/`.emb`—including `DATEFORMAT`, `USERNAME`, `BASECURRENCYID`, `FINANCIAL_YEAR_START_DAY`/`MONTH`, `REPORTING_FIRSTDAY`, `REPORTING_FIRST_WEEKDAY`, `HIDDEN_REPORTS`, `HTMLSCALE`, custom `REPORTING_RANGE` presets, and per-report saved filters/settings (`REPORT_FILTER_DEDICATED_<id>`, `REPORT_FILTER_ALL`, `REPORT_<id>`). Web-side filter adjustments are remembered per report in browser `localStorage` with a **Reset** button, keeping your database file 100% untouched.
+- **MMEX Database Settings, Desktop `mmexini.db3` & Date Selector:** Automatically reads `INFOTABLE_V1`, `CURRENCYFORMATS_V1`, and `SETTING_V1` settings from your `.mmb`/`.emb`—including `DATEFORMAT`, `USERNAME`, `BASECURRENCYID`, `FINANCIAL_YEAR_START_DAY`/`MONTH`, `REPORTING_FIRSTDAY`, `REPORTING_FIRST_WEEKDAY`, `HIDDEN_REPORTS`, and per-report saved filters/settings (`REPORT_FILTER_DEDICATED_<id>`, `REPORT_FILTER_ALL`, `REPORT_<id>`). Because desktop MMEX stores customized **Period** ranges (`REPORTING_RANGE`) and report zoom (`HTMLSCALE`) in its separate `mmexini.db3` settings file, you can also place or upload `mmexini.db3` alongside your `.mmb`/`.emb` (or set `MMEX_INI_PATH`) to mirror your exact desktop Period menu. Web-side filter adjustments are remembered per report in browser `localStorage` with a **Reset** button, keeping your database files 100% untouched.
 
 ---
 
@@ -40,6 +40,8 @@ services:
     environment:
       - MMB_PATH=/data/my_finances.mmb
       - MMB_UPLOAD_ENABLE=true
+      # Optional: explicit path to desktop mmexini.db3 (auto-detected if placed in /data/mmexini.db3)
+      # - MMEX_INI_PATH=/data/mmexini.db3
       # - MMB_MAX_UPLOAD_MB=100
       # Set to true if serving behind an HTTPS reverse proxy (Caddy, Nginx, Traefik)
       - SECURE_COOKIES=false
@@ -57,6 +59,11 @@ docker compose up -d --build
 Open `http://<your-server-ip>:8085` on your computer, iPad, or phone and unlock with your `.mmb` database password.
 
 > **Security Tip:** On a trusted LAN or Tailscale/WireGuard VPN, plain HTTP works out of the box. If exposing to the public internet, put it behind an HTTPS reverse proxy and set `SECURE_COOKIES=true`.
+
+> **Tip — Syncing Your Custom Desktop Period Menu (`mmexini.db3`):** Desktop MMEX saves custom Period ranges (`REPORTING_RANGE`) and `HTMLSCALE` in `mmexini.db3`, which you can copy/sync into `/data/mmexini.db3` or upload in **Browse Databases**:
+> - **Windows:** `%APPDATA%\MoneyManagerEx\mmexini.db3`
+> - **macOS:** `~/Library/Application Support/MoneyManagerEx/mmexini.db3`
+> - **Linux:** `~/.mmex/mmexini.db3`
 
 ---
 
