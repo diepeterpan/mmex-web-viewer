@@ -1,7 +1,7 @@
 {
   "repo": "moneymanagerex/moneymanagerex",
   "tag": "v1.9.5",
-  "synced_at": "2026-12-27T10:52:00Z",
+  "synced_at": "2026-12-27T21:51:44Z",
   "submodules": {
     "themes": "5311f8dd3b7a78a7df141522cbb2a77e0a268328",
     "apexcharts.js": "2e3dcd08948d6d92517b7b9fec3aa2100ada3a57",
@@ -10,9 +10,18 @@
   "files": [
     "ChartNew.js",
     "apexcharts.min.js",
+    "icons/ACCOUNT_CLOSED.svg",
+    "icons/CLEAR.svg",
+    "icons/DUPLICATE_STAT.svg",
+    "icons/FOLLOW_UP.svg",
     "icons/NAV_GRM.svg",
     "icons/PIE_CHART.svg",
+    "icons/RECONCILED.svg",
+    "icons/SAVINGS_NORMAL.svg",
     "icons/TRANSFILTER.svg",
+    "icons/TRANSFILTER_ACTIVE.svg",
+    "icons/UNRECONCILED.svg",
+    "icons/VOID_STAT.svg",
     "jquery.min.js",
     "master.css",
     "mmex.ico",

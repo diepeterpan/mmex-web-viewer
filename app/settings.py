@@ -154,6 +154,28 @@ def load_db_settings(conn) -> Dict[str, Any]:
             raw_use_dt = str(row["SETTINGVALUE"])
     use_trans_datetime = str(raw_use_dt or "").strip().lower() in ("1", "true", "yes")
 
+    def _read_bool_setting(key: str, default: bool) -> bool:
+        val = read_ini_setting(key)
+        if val is None and _table_exists(cur, "SETTING_V1"):
+            cur.execute("SELECT SETTINGVALUE FROM SETTING_V1 WHERE SETTINGNAME = ? LIMIT 1", (key,))
+            srow = cur.fetchone()
+            if srow and srow["SETTINGVALUE"] is not None:
+                val = str(srow["SETTINGVALUE"])
+        if val is None:
+            return default
+        return str(val).strip().lower() in ("1", "true", "yes")
+
+    raw_view_accts = read_ini_setting("VIEW_ACCOUNTS")
+    if raw_view_accts is None and _table_exists(cur, "SETTING_V1"):
+        cur.execute("SELECT SETTINGVALUE FROM SETTING_V1 WHERE SETTINGNAME = 'VIEW_ACCOUNTS' LIMIT 1")
+        vrow = cur.fetchone()
+        if vrow and vrow["SETTINGVALUE"] is not None:
+            raw_view_accts = str(vrow["SETTINGVALUE"])
+    view_accounts = str(raw_view_accts or "All").strip() or "All"
+    do_not_color_future = _read_bool_setting("DO_NOT_COLOR_FUTURE_TRANSACTIONS", True)
+    do_special_color_reconciled = _read_bool_setting("DO_SPECIAL_COLOR_RECONCILED", False)
+    treat_date_as_sn = _read_bool_setting("TREAT_DATE_AS_SN", False)
+
     default_user_colors = {
         1: "#ff7675",
         2: "#fdcb6e",
@@ -191,6 +213,10 @@ def load_db_settings(conn) -> Dict[str, Any]:
         "base_currency": base_currency,
         "html_scale": html_scale,
         "use_trans_datetime": use_trans_datetime,
+        "view_accounts": view_accounts,
+        "do_not_color_future": do_not_color_future,
+        "do_special_color_reconciled": do_special_color_reconciled,
+        "treat_date_as_sn": treat_date_as_sn,
         "user_colors": user_colors,
         "ini_loaded": ini_loaded,
         "infotable": infotable,
@@ -248,3 +274,136 @@ def extract_saved_report_defaults(infotable: Dict[str, str], report_id: Optional
                 pass
 
     return result
+
+
+# MMEX JournalList::LIST_ID mapping (src/panel/JournalList.h)
+JOURNAL_LIST_COLUMNS = [
+    {"id": 0, "key": "icon", "label": "", "default_width": 28, "align": "center", "sortable": False},
+    {"id": 1, "key": "id", "label": "ID", "default_width": 70, "align": "right", "sortable": True},
+    {"id": 2, "key": "date", "label": "Date", "default_width": 92, "align": "center", "sortable": True},
+    {"id": 3, "key": "time", "label": "Time", "default_width": 70, "align": "left", "sortable": True},
+    {"id": 4, "key": "number", "label": "Number", "default_width": 75, "align": "left", "sortable": True},
+    {"id": 5, "key": "account", "label": "Account", "default_width": 120, "align": "left", "sortable": True},
+    {"id": 6, "key": "payee", "label": "Payee", "default_width": 160, "align": "left", "sortable": True},
+    {"id": 7, "key": "status", "label": "Status", "default_width": 55, "align": "center", "sortable": True},
+    {"id": 8, "key": "category", "label": "Category", "default_width": 160, "align": "left", "sortable": True},
+    {"id": 9, "key": "tags", "label": "Tags", "default_width": 140, "align": "left", "sortable": True},
+    {"id": 10, "key": "withdrawal", "label": "Withdrawal", "default_width": 100, "align": "right", "sortable": True},
+    {"id": 11, "key": "deposit", "label": "Deposit", "default_width": 100, "align": "right", "sortable": True},
+    {"id": 12, "key": "balance", "label": "Balance", "default_width": 110, "align": "right", "sortable": True},
+    {"id": 13, "key": "credit", "label": "Credit", "default_width": 100, "align": "right", "sortable": True},
+    {"id": 14, "key": "notes", "label": "Notes", "default_width": 220, "align": "left", "sortable": True},
+    {"id": 15, "key": "deleted_time", "label": "Deleted On", "default_width": 120, "align": "left", "sortable": True},
+    {"id": 16, "key": "udfc01", "label": "Field 1", "default_width": 100, "align": "left", "sortable": True},
+    {"id": 17, "key": "udfc02", "label": "Field 2", "default_width": 100, "align": "left", "sortable": True},
+    {"id": 18, "key": "udfc03", "label": "Field 3", "default_width": 100, "align": "left", "sortable": True},
+    {"id": 19, "key": "udfc04", "label": "Field 4", "default_width": 100, "align": "left", "sortable": True},
+    {"id": 20, "key": "udfc05", "label": "Field 5", "default_width": 100, "align": "left", "sortable": True},
+    {"id": 21, "key": "updated_time", "label": "Last Updated", "default_width": 120, "align": "left", "sortable": True},
+    {"id": 22, "key": "sn", "label": "SN", "default_width": 55, "align": "right", "sortable": True},
+]
+
+
+def load_journal_list_prefs(
+    conn,
+    setting_name: str,
+    is_account: bool = True,
+    has_credit: bool = False,
+    use_trans_datetime: bool = False,
+) -> Dict[str, Any]:
+    """Load saved MMEX LIST_<setting_name> columns, widths, and sort order from mmexini.db3 or DB."""
+    col_by_id = {c["id"]: dict(c) for c in JOURNAL_LIST_COLUMNS}
+    cur = conn.cursor()
+
+    # Load custom field names for UDFC01..05 if configured
+    udfc_ids: List[int] = []
+    if _table_exists(cur, "FIELD_V1"):
+        cur.execute(
+            "SELECT FIELDID, DESCRIPTION FROM FIELD_V1 WHERE REFTYPE = 'Transaction' ORDER BY FIELDID LIMIT 5"
+        )
+        for idx, fr in enumerate(cur.fetchall()):
+            cid = 16 + idx
+            desc = str(fr["DESCRIPTION"] or "").strip()
+            if desc and cid in col_by_id:
+                col_by_id[cid]["label"] = desc
+                udfc_ids.append(cid)
+
+    # Default MMEX column list for this view (JournalList::setColumnsInfo)
+    default_order: List[int] = [0, 22, 1, 2]
+    if use_trans_datetime:
+        default_order.append(3)
+    default_order.append(4)
+    if not is_account:
+        default_order.append(5)
+    default_order.extend([6, 7, 8, 9, 10, 11])
+    if is_account:
+        default_order.append(12)
+        if has_credit:
+            default_order.append(13)
+    default_order.append(14)
+    default_order.extend(udfc_ids)
+    default_order.append(21)
+
+    # Default hidden columns in MMEX Desktop if no saved pref exists (hide SN, ID, Tags, Last Updated)
+    default_hidden = {1, 9, 21, 22}
+
+    key = f"LIST_{setting_name}"
+    raw_pref = read_ini_setting(key)
+    if raw_pref is None and _table_exists(cur, "SETTING_V1"):
+        cur.execute("SELECT SETTINGVALUE FROM SETTING_V1 WHERE SETTINGNAME = ? LIMIT 1", (key,))
+        srow = cur.fetchone()
+        if srow and srow["SETTINGVALUE"]:
+            raw_pref = str(srow["SETTINGVALUE"])
+
+    col_order = list(default_order)
+    hidden_ids = set(default_hidden)
+    width_by_id: Dict[int, int] = {cid: c["default_width"] for cid, c in col_by_id.items()}
+    sort_col_ids = [2, 1]
+    sort_asc = [True, True]
+
+    if raw_pref:
+        try:
+            doc = json.loads(raw_pref)
+            if isinstance(doc, dict):
+                raw_vo = doc.get("col_id_vo")
+                if isinstance(raw_vo, list) and raw_vo:
+                    allowed = set(default_order)
+                    parsed_vo = [int(x) for x in raw_vo if isinstance(x, (int, float)) and int(x) in allowed]
+                    for cid in default_order:
+                        if cid not in parsed_vo:
+                            parsed_vo.append(cid)
+                    if parsed_vo:
+                        col_order = parsed_vo
+                raw_hidden = doc.get("col_hidden_id")
+                if isinstance(raw_hidden, list):
+                    hidden_ids = {int(x) for x in raw_hidden if isinstance(x, (int, float))}
+                raw_widths = doc.get("col_width_id")
+                if isinstance(raw_widths, list):
+                    for cid, w in enumerate(raw_widths):
+                        if isinstance(w, (int, float)) and int(w) > 0 and cid in width_by_id:
+                            width_by_id[cid] = max(24, min(600, int(w)))
+                raw_sc = doc.get("sort_col_id")
+                raw_sa = doc.get("sort_asc")
+                if isinstance(raw_sc, list) and isinstance(raw_sa, list) and len(raw_sc) == len(raw_sa) and raw_sc:
+                    sort_col_ids = [int(x) for x in raw_sc[:2]]
+                    sort_asc = [bool(x) for x in raw_sa[:2]]
+                    if len(sort_col_ids) == 1:
+                        sort_col_ids.append(1)
+                        sort_asc.append(sort_asc[0])
+        except (json.JSONDecodeError, TypeError, ValueError):
+            pass
+
+    visible_columns: List[Dict[str, Any]] = []
+    for cid in col_order:
+        if cid in hidden_ids or cid not in col_by_id:
+            continue
+        c = dict(col_by_id[cid])
+        c["width"] = width_by_id.get(cid, c["default_width"])
+        visible_columns.append(c)
+
+    return {
+        "setting_name": setting_name,
+        "columns": visible_columns,
+        "sort_col_ids": sort_col_ids,
+        "sort_asc": sort_asc,
+    }

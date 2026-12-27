@@ -56,6 +56,39 @@ REPORTING_RANGE_DEFAULT: List[Tuple[str, str]] = [
     ("-2 Y", "Year before last"),
 ]
 
+CHECKING_RANGE_DEFAULT: List[Tuple[str, str]] = [
+    ("A", "All"),
+    ("A .. W", "All to week"),
+    ("A .. M", "All to month"),
+    ("A .. Y", "All to year"),
+    ("Y", "Current year"),
+    ("Y F", "Current financial year"),
+    ("Q", "Current quarter"),
+    ("M", "Current month"),
+    ("W", "Current week"),
+    ("T", "Today"),
+    ("S .. A", "From statement"),
+    ("1 S .. A", "From 1 day after statement"),
+    ("", ""),
+    ("Y .. W", "From current year to week"),
+    ("Y .. M", "From current year to month"),
+    ("M .. W", "From current month to week"),
+    ("-1 Y", "Previous year"),
+    ("-1 M", "Previous month"),
+    ("-1 W", "Previous week"),
+    ("-1 Y .. A", "From previous year"),
+    ("-1 Y .. M", "From previous year to month"),
+    ("-1 M .. A", "From previous month"),
+    ("-1 M .. W", "From previous month to week"),
+    ("-1 W .. A", "From previous week"),
+    ("-1 W .. W", "From previous to current week"),
+    ("T .. A, -1 Y", "From 1 year ago"),
+    ("T .. A, -1 Q", "From 1 quarter ago"),
+    ("T .. A, -1 M", "From 1 month ago"),
+    ("T .. A, -1 W", "From 1 week ago"),
+    ("-2 Y", "Year before last"),
+]
+
 _TOKEN_RE = re.compile(r"^\s*(?:([-+]?\d+)\s+)?([AYQMWT])\b", re.IGNORECASE)
 
 
@@ -252,20 +285,20 @@ def _parse_range_json(raw: Optional[str]) -> Optional[List[str]]:
     return None
 
 
-def _read_db_reporting_range(cur) -> Tuple[Optional[List[str]], str]:
-    ini_parsed = _parse_range_json(read_ini_setting("REPORTING_RANGE"))
+def _read_db_range_setting(cur, setting_name: str) -> Tuple[Optional[List[str]], str]:
+    ini_parsed = _parse_range_json(read_ini_setting(setting_name))
     if ini_parsed:
         return ini_parsed, "mmexini.db3"
 
     raw = None
     if _table_exists(cur, "SETTING_V1"):
-        cur.execute("SELECT SETTINGVALUE FROM SETTING_V1 WHERE SETTINGNAME = 'REPORTING_RANGE' LIMIT 1")
+        cur.execute("SELECT SETTINGVALUE FROM SETTING_V1 WHERE SETTINGNAME = ? LIMIT 1", (setting_name,))
         row = cur.fetchone()
         if row and row["SETTINGVALUE"]:
             raw = row["SETTINGVALUE"]
 
     if raw is None and _table_exists(cur, "INFOTABLE_V1"):
-        cur.execute("SELECT INFOVALUE FROM INFOTABLE_V1 WHERE INFONAME = 'REPORTING_RANGE' LIMIT 1")
+        cur.execute("SELECT INFOVALUE FROM INFOTABLE_V1 WHERE INFONAME = ? LIMIT 1", (setting_name,))
         row = cur.fetchone()
         if row and row["INFOVALUE"]:
             raw = row["INFOVALUE"]
@@ -276,8 +309,40 @@ def _read_db_reporting_range(cur) -> Tuple[Optional[List[str]], str]:
     return None, "default"
 
 
-def load_date_ranges(conn) -> Dict[str, Any]:
-    """Load MMEX reporting date ranges from mmexini.db3, DB (SETTING_V1/INFOTABLE_V1), or defaults."""
+def _evaluate_range_with_statement(
+    label: str,
+    today: date,
+    fy_month: int,
+    fy_day: int,
+    cal_day: int,
+    first_weekday: int,
+    statement_date: Optional[date] = None,
+) -> Tuple[str, str]:
+    """Evaluate range label, handling 'S .. A' and '1 S .. A' statement date anchors."""
+    norm = re.sub(r"\s+", " ", label.strip().upper())
+    if statement_date is not None:
+        if norm == "S .. A":
+            return statement_date.isoformat(), ""
+        if norm == "1 S .. A":
+            return (statement_date + timedelta(days=1)).isoformat(), ""
+    elif "S" in norm:
+        return "", ""
+    return evaluate_range_label(
+        label,
+        today=today,
+        fy_month=fy_month,
+        fy_day=fy_day,
+        cal_day=cal_day,
+        first_weekday=first_weekday,
+    )
+
+
+def _build_ranges_response(
+    conn,
+    setting_name: str,
+    defaults: List[Tuple[str, str]],
+    statement_date: Optional[date] = None,
+) -> Dict[str, Any]:
     settings = load_db_settings(conn)
     fy_day = settings["financial_year"]["day"]
     fy_month = settings["financial_year"]["month"]
@@ -285,7 +350,7 @@ def load_date_ranges(conn) -> Dict[str, Any]:
     first_weekday = settings["reporting_first_weekday_idx"]
 
     cur = conn.cursor()
-    db_entries, source = _read_db_reporting_range(cur)
+    db_entries, source = _read_db_range_setting(cur, setting_name)
 
     pairs: List[Tuple[str, str]] = []
     if db_entries:
@@ -298,7 +363,7 @@ def load_date_ranges(conn) -> Dict[str, Any]:
                     pairs.append(parsed)
     if not pairs:
         source = "default"
-        pairs = _get_default_ranges()
+        pairs = defaults
 
     today = date.today()
     group = "primary"
@@ -307,13 +372,14 @@ def load_date_ranges(conn) -> Dict[str, Any]:
         if not label:
             group = "more"
             continue
-        start_iso, end_iso = evaluate_range_label(
+        start_iso, end_iso = _evaluate_range_with_statement(
             label,
             today=today,
             fy_month=fy_month,
             fy_day=fy_day,
             cal_day=cal_day,
             first_weekday=first_weekday,
+            statement_date=statement_date,
         )
         ranges.append(
             {
@@ -334,3 +400,19 @@ def load_date_ranges(conn) -> Dict[str, Any]:
         "date_format": settings["date_format"],
         "ranges": ranges,
     }
+
+
+def load_date_ranges(conn) -> Dict[str, Any]:
+    """Load MMEX reporting date ranges from mmexini.db3, DB (SETTING_V1/INFOTABLE_V1), or defaults."""
+    return _build_ranges_response(conn, "REPORTING_RANGE", _get_default_ranges())
+
+
+def load_checking_date_ranges(conn, statement_date_str: Optional[str] = None) -> Dict[str, Any]:
+    """Load MMEX checking date ranges from mmexini.db3, DB, or CHECKING_RANGE_DEFAULT."""
+    stmt_d: Optional[date] = None
+    if statement_date_str and re.fullmatch(r"\d{4}-\d{2}-\d{2}", statement_date_str.strip()):
+        try:
+            stmt_d = date.fromisoformat(statement_date_str.strip())
+        except ValueError:
+            stmt_d = None
+    return _build_ranges_response(conn, "CHECKING_RANGE", CHECKING_RANGE_DEFAULT, statement_date=stmt_d)

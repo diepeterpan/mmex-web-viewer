@@ -1,0 +1,845 @@
+import json
+import re
+from collections import defaultdict
+from datetime import date
+from typing import Any, Dict, List, Optional, Tuple
+
+from app.date_ranges import load_checking_date_ranges
+from app.html_builder import format_currency
+from app.native_reports import _collect_category_subtree, _load_category_fullnames
+from app.settings import format_mmex_date, load_db_settings, load_journal_list_prefs
+
+
+_STATUS_ICONS = {
+    "": "/static/icons/UNRECONCILED.svg",
+    "R": "/static/icons/RECONCILED.svg",
+    "V": "/static/icons/VOID_STAT.svg",
+    "F": "/static/icons/FOLLOW_UP.svg",
+    "D": "/static/icons/DUPLICATE_STAT.svg",
+}
+
+_STATUS_LABELS = {
+    "": "Unreconciled",
+    "R": "Reconciled",
+    "V": "Void",
+    "F": "Follow up",
+    "D": "Duplicate",
+}
+
+
+def _table_exists(cur, table_name: str) -> bool:
+    cur.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name = ?",
+        (table_name,),
+    )
+    return cur.fetchone() is not None
+
+
+def _parse_rgb(color_str: str) -> Optional[Tuple[int, int, int]]:
+    s = (color_str or "").strip()
+    if re.fullmatch(r"#[0-9a-fA-F]{6}", s):
+        return int(s[1:3], 16), int(s[3:5], 16), int(s[5:7], 16)
+    m = re.fullmatch(r"rgb\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\)", s, re.IGNORECASE)
+    if m:
+        return int(m.group(1)), int(m.group(2)), int(m.group(3))
+    return None
+
+
+def best_font_color(bg_color: str) -> str:
+    """Mirror mmUserColor::bestFontColor() luminance threshold."""
+    rgb = _parse_rgb(bg_color)
+    if not rgb:
+        return "#1e293b"
+    r, g, b = rgb
+    k = r * 299 + g * 587 + b * 114
+    return "#000000" if k > 149000 else "#ffffff"
+
+
+def _extract_check_filter_defaults(infotable: Dict[str, str], account_group_id: int) -> Dict[str, Any]:
+    info_upper = {k.upper(): v for k, v in (infotable or {}).items()}
+    raw = info_upper.get(f"CHECK_FILTER_DEDICATED_{account_group_id}") or info_upper.get("CHECK_FILTER_ALL")
+    if not raw:
+        return {}
+    try:
+        doc = json.loads(raw)
+        if not isinstance(doc, dict):
+            return {}
+        fid = doc.get("FILTER_ID")
+        if fid == 1:
+            res: Dict[str, Any] = {"filter_mode": "picker"}
+            b = str(doc.get("FILTER_DATE_BEGIN") or "").strip()
+            e = str(doc.get("FILTER_DATE_END") or "").strip()
+            if re.fullmatch(r"\d{4}-\d{2}-\d{2}", b):
+                res["begin_date"] = b
+            if re.fullmatch(r"\d{4}-\d{2}-\d{2}", e):
+                res["end_date"] = e
+            return res
+        fdate = str(doc.get("FILTER_DATE") or "").strip()
+        if fdate:
+            return {"filter_mode": "range", "filter_date": fdate}
+    except (json.JSONDecodeError, TypeError):
+        pass
+    return {}
+
+
+def get_bank_accounts_payload(conn) -> Dict[str, Any]:
+    """Return Bank Accounts (Checking) tree items, icons, and filter lookups."""
+    settings = load_db_settings(conn)
+    cur = conn.cursor()
+    view_mode = (settings.get("view_accounts") or "All").strip().lower()
+    infotable = settings.get("infotable") or {}
+
+    accounts: List[Dict[str, Any]] = []
+    if _table_exists(cur, "ACCOUNTLIST_V1"):
+        cur.execute(
+            """
+            SELECT ACCOUNTID, ACCOUNTNAME, STATUS, CURRENCYID, CREDITLIMIT, FAVORITEACCT, STATEMENTDATE
+            FROM ACCOUNTLIST_V1
+            WHERE ACCOUNTTYPE = 'Checking'
+            ORDER BY ACCOUNTNAME COLLATE NOCASE
+            """
+        )
+        for r in cur.fetchall():
+            status = str(r["STATUS"] or "Open")
+            fav = str(r["FAVORITEACCT"] or "").strip().upper() == "TRUE"
+            if view_mode == "open" and status != "Open":
+                continue
+            if view_mode == "closed" and status != "Closed":
+                continue
+            if view_mode == "favorites" and not fav:
+                continue
+            aid = int(r["ACCOUNTID"])
+            accounts.append(
+                {
+                    "id": aid,
+                    "name": str(r["ACCOUNTNAME"] or ""),
+                    "status": status,
+                    "icon": "/static/icons/ACCOUNT_CLOSED.svg" if status == "Closed" else "/static/icons/SAVINGS_NORMAL.svg",
+                    "currency_id": int(r["CURRENCYID"] or -1),
+                    "credit_limit": float(r["CREDITLIMIT"] or 0),
+                    "favorite": fav,
+                    "statement_date": str(r["STATEMENTDATE"] or "")[:10],
+                    "saved_defaults": _extract_check_filter_defaults(infotable, aid),
+                }
+            )
+
+    payees: List[Dict[str, Any]] = []
+    if _table_exists(cur, "PAYEE_V1"):
+        cur.execute("SELECT PAYEEID, PAYEENAME FROM PAYEE_V1 ORDER BY PAYEENAME COLLATE NOCASE")
+        payees = [{"id": int(r["PAYEEID"]), "name": str(r["PAYEENAME"] or "")} for r in cur.fetchall()]
+
+    cat_fullnames = _load_category_fullnames(conn)
+    categories = sorted(
+        [{"id": cid, "name": cname} for cid, cname in cat_fullnames.items()],
+        key=lambda x: x["name"].lower(),
+    )
+
+    tags: List[Dict[str, Any]] = []
+    if _table_exists(cur, "TAG_V1"):
+        cur.execute("SELECT TAGID, TAGNAME FROM TAG_V1 WHERE IFNULL(ACTIVE, 1) = 1 ORDER BY TAGNAME COLLATE NOCASE")
+        tags = [{"id": int(r["TAGID"]), "name": str(r["TAGNAME"] or "")} for r in cur.fetchall()]
+
+    checking_ranges = load_checking_date_ranges(conn)
+
+    return {
+        "section": {
+            "id": "bank-all",
+            "name": "Bank Accounts",
+            "icon": "/static/icons/SAVINGS_NORMAL.svg",
+            "saved_defaults": _extract_check_filter_defaults(infotable, -5),
+        },
+        "accounts": accounts,
+        "lookups": {
+            "payees": payees,
+            "categories": categories,
+            "tags": tags,
+            "user_colors": settings.get("user_colors") or {},
+            "checking_ranges": checking_ranges,
+        },
+    }
+
+
+def _load_udfc_map(conn) -> Tuple[List[int], Dict[int, Dict[int, str]]]:
+    cur = conn.cursor()
+    if not _table_exists(cur, "FIELD_V1") or not _table_exists(cur, "FIELDVALUE_V1"):
+        return [], {}
+    cur.execute(
+        "SELECT FIELDID FROM FIELD_V1 WHERE REFTYPE = 'Transaction' ORDER BY FIELDID LIMIT 5"
+    )
+    field_ids = [int(r["FIELDID"]) for r in cur.fetchall()]
+    if not field_ids:
+        return [], {}
+    f_pos = {fid: idx for idx, fid in enumerate(field_ids)}
+    ph = ",".join("?" for _ in field_ids)
+    cur.execute(
+        f"SELECT REFID, FIELDID, CONTENT FROM FIELDVALUE_V1 WHERE FIELDID IN ({ph})",
+        field_ids,
+    )
+    by_trx: Dict[int, Dict[int, str]] = defaultdict(dict)
+    for r in cur.fetchall():
+        ref_id = int(r["REFID"])
+        fid = int(r["FIELDID"])
+        if fid in f_pos:
+            by_trx[ref_id][f_pos[fid]] = str(r["CONTENT"] or "")
+    return field_ids, by_trx
+
+
+def get_account_transactions(
+    conn,
+    account_target: str,
+    begin_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    status: Optional[str] = None,
+    trans_code: Optional[str] = None,
+    payee_id: Optional[int] = None,
+    category_id: Optional[int] = None,
+    include_subcategories: bool = False,
+    amount_min: Optional[float] = None,
+    amount_max: Optional[float] = None,
+    number: Optional[str] = None,
+    notes: Optional[str] = None,
+    tag_id: Optional[int] = None,
+    color_id: Optional[int] = None,
+    search: Optional[str] = None,
+    sort_col: Optional[int] = None,
+    sort_asc: Optional[bool] = None,
+    sort_col2: Optional[int] = None,
+    sort_asc2: Optional[bool] = None,
+    page: int = 1,
+    page_size: int = 200,
+) -> Optional[Dict[str, Any]]:
+    """Query read-only Checking transactions with MMEX columns, running balance, filters, sorting, and row colors."""
+    settings = load_db_settings(conn)
+    cur = conn.cursor()
+    date_fmt = settings.get("date_format", "%Y-%m-%d")
+    use_dt = bool(settings.get("use_trans_datetime", False))
+    user_colors = settings.get("user_colors") or {}
+    do_not_color_future = bool(settings.get("do_not_color_future", True))
+    do_special_reconciled = bool(settings.get("do_special_color_reconciled", False))
+    treat_date_as_sn = bool(settings.get("treat_date_as_sn", False))
+
+    if not _table_exists(cur, "ACCOUNTLIST_V1") or not _table_exists(cur, "CHECKINGACCOUNT_V1"):
+        return None
+
+    target = (account_target or "").strip()
+    is_bank_all = target.lower() == "bank-all"
+    acct_info: Optional[Dict[str, Any]] = None
+    target_ids: List[int] = []
+
+    if is_bank_all:
+        cur.execute("SELECT ACCOUNTID, INITIALBAL, CURRENCYID, CREDITLIMIT FROM ACCOUNTLIST_V1 WHERE ACCOUNTTYPE = 'Checking'")
+        all_chk = cur.fetchall()
+        target_ids = [int(r["ACCOUNTID"]) for r in all_chk]
+        setting_name = "TRANS2"
+        is_account = False
+        has_credit = False
+        acct_currency = settings["base_currency"]
+        account_title = "Bank Accounts"
+        statement_date = ""
+    else:
+        if not target.isdigit():
+            return None
+        aid = int(target)
+        cur.execute(
+            """
+            SELECT a.*, c.PFX_SYMBOL, c.SFX_SYMBOL, c.DECIMAL_POINT, c.GROUP_SEPARATOR, c.SCALE, c.CURRENCY_SYMBOL
+            FROM ACCOUNTLIST_V1 a
+            LEFT JOIN CURRENCYFORMATS_V1 c ON a.CURRENCYID = c.CURRENCYID
+            WHERE a.ACCOUNTID = ?
+            LIMIT 1
+            """,
+            (aid,),
+        )
+        arow = cur.fetchone()
+        if not arow:
+            return None
+        acct_info = dict(arow)
+        target_ids = [aid]
+        is_account = True
+        has_credit = float(acct_info.get("CREDITLIMIT") or 0) != 0.0
+        setting_name = "TRANS3" if has_credit else "TRANS1"
+        acct_currency = {
+            k: acct_info.get(k)
+            for k in ("PFX_SYMBOL", "SFX_SYMBOL", "DECIMAL_POINT", "GROUP_SEPARATOR", "SCALE", "CURRENCY_SYMBOL")
+        }
+        account_title = str(acct_info.get("ACCOUNTNAME") or "")
+        statement_date = str(acct_info.get("STATEMENTDATE") or "")[:10]
+
+    list_prefs = load_journal_list_prefs(
+        conn,
+        setting_name,
+        is_account=is_account,
+        has_credit=has_credit,
+        use_trans_datetime=use_dt,
+    )
+
+    p_sort_col = sort_col if sort_col is not None else list_prefs["sort_col_ids"][0]
+    p_sort_asc = sort_asc if sort_asc is not None else list_prefs["sort_asc"][0]
+    s_sort_col = sort_col2 if sort_col2 is not None else (list_prefs["sort_col_ids"][1] if len(list_prefs["sort_col_ids"]) > 1 else 1)
+    s_sort_asc = sort_asc2 if sort_asc2 is not None else (list_prefs["sort_asc"][1] if len(list_prefs["sort_asc"]) > 1 else p_sort_asc)
+
+    balance_valid = (p_sort_col == 22) or (p_sort_col == 2 and treat_date_as_sn) or (p_sort_col == 2 and s_sort_col == 1)
+
+    if not target_ids:
+        return {
+            "account": {"id": target, "name": account_title, "is_account": is_account, "statement_date": statement_date},
+            "summary": {"balance": format_currency(0.0, acct_currency, True), "reconciled_balance": format_currency(0.0, acct_currency, True), "difference": format_currency(0.0, acct_currency, True)},
+            "columns": list_prefs["columns"],
+            "sort": {"col1": p_sort_col, "asc1": p_sort_asc, "col2": s_sort_col, "asc2": s_sort_asc, "balance_valid": balance_valid},
+            "checking_ranges": load_checking_date_ranges(conn, statement_date),
+            "rows": [],
+            "pagination": {"page": 1, "page_size": page_size, "total_count": 0, "total_pages": 1},
+        }
+
+    # Preload lookups
+    acct_names: Dict[int, str] = {}
+    acct_currencies: Dict[int, Dict[str, Any]] = {}
+    cur.execute(
+        """
+        SELECT a.ACCOUNTID, a.ACCOUNTNAME, c.PFX_SYMBOL, c.SFX_SYMBOL, c.DECIMAL_POINT, c.GROUP_SEPARATOR, c.SCALE
+        FROM ACCOUNTLIST_V1 a
+        LEFT JOIN CURRENCYFORMATS_V1 c ON a.CURRENCYID = c.CURRENCYID
+        """
+    )
+    for r in cur.fetchall():
+        rid = int(r["ACCOUNTID"])
+        acct_names[rid] = str(r["ACCOUNTNAME"] or "")
+        acct_currencies[rid] = {k: r[k] for k in ("PFX_SYMBOL", "SFX_SYMBOL", "DECIMAL_POINT", "GROUP_SEPARATOR", "SCALE")}
+
+    cat_fullnames = _load_category_fullnames(conn)
+
+    splits_by_trx: Dict[int, List[Tuple[int, float, str]]] = defaultdict(list)
+    if _table_exists(cur, "SPLITTRANSACTIONS_V1"):
+        cur.execute("SELECT TRANSID, CATEGID, SPLITTRANSAMOUNT, COALESCE(NOTES, '') AS NOTES FROM SPLITTRANSACTIONS_V1")
+        for sr in cur.fetchall():
+            splits_by_trx[int(sr["TRANSID"])].append(
+                (int(sr["CATEGID"]) if sr["CATEGID"] is not None else -1, float(sr["SPLITTRANSAMOUNT"] or 0), str(sr["NOTES"] or ""))
+            )
+
+    tags_by_trx: Dict[int, List[Tuple[int, str]]] = defaultdict(list)
+    if _table_exists(cur, "TAGLINK_V1") and _table_exists(cur, "TAG_V1"):
+        cur.execute(
+            """
+            SELECT tl.REFID, t.TAGID, t.TAGNAME
+            FROM TAGLINK_V1 tl
+            JOIN TAG_V1 t ON tl.TAGID = t.TAGID
+            WHERE tl.REFTYPE = 'Transaction'
+            """
+        )
+        for tr in cur.fetchall():
+            tags_by_trx[int(tr["REFID"])].append((int(tr["TAGID"]), str(tr["TAGNAME"] or "")))
+
+    _, udfc_by_trx = _load_udfc_map(conn)
+
+    cur.execute("PRAGMA table_info(CHECKINGACCOUNT_V1)")
+    trx_cols = {str(col[1]).upper() for col in cur.fetchall()}
+    color_sel = "t.COLOR" if "COLOR" in trx_cols else "-1 AS COLOR"
+    lastupd_sel = "t.LASTUPDATEDTIME" if "LASTUPDATEDTIME" in trx_cols else "'' AS LASTUPDATEDTIME"
+
+    ph = ",".join("?" for _ in target_ids)
+    order_sql = "t.TRANSDATE ASC, t.TRANSID ASC" if use_dt else "substr(t.TRANSDATE, 1, 10) ASC, t.TRANSID ASC"
+    cur.execute(
+        f"""
+        SELECT
+            t.TRANSID, t.ACCOUNTID, t.TOACCOUNTID, t.PAYEEID, t.CATEGID,
+            t.TRANSCODE, t.TRANSAMOUNT, t.TOTRANSAMOUNT, t.STATUS,
+            t.TRANSACTIONNUMBER, t.NOTES, t.TRANSDATE, {color_sel}, {lastupd_sel},
+            COALESCE(p.PAYEENAME, '') AS PAYEENAME
+        FROM CHECKINGACCOUNT_V1 t
+        LEFT JOIN PAYEE_V1 p ON t.PAYEEID = p.PAYEEID
+        WHERE IFNULL(t.DELETEDTIME, '') = '' AND (t.ACCOUNTID IN ({ph}) OR t.TOACCOUNTID IN ({ph}))
+        ORDER BY {order_sql}
+        """,
+        target_ids + target_ids,
+    )
+
+    target_set = set(target_ids)
+    running_bal = float(acct_info.get("INITIALBAL") or 0.0) if acct_info else 0.0
+    reconciled_bal = running_bal
+    credit_limit = float(acct_info.get("CREDITLIMIT") or 0.0) if acct_info else 0.0
+    today_iso = date.today().isoformat()
+
+    all_rows: List[Dict[str, Any]] = []
+    sn = 0
+    for r in cur.fetchall():
+        tid = int(r["TRANSID"])
+        aid = int(r["ACCOUNTID"])
+        toid = int(r["TOACCOUNTID"]) if r["TOACCOUNTID"] is not None else -1
+        pid = int(r["PAYEEID"]) if r["PAYEEID"] is not None else -1
+        cid = int(r["CATEGID"]) if r["CATEGID"] is not None else -1
+        tcode = str(r["TRANSCODE"] or "")
+        amt = float(r["TRANSAMOUNT"] or 0)
+        to_amt = float(r["TOTRANSAMOUNT"] or amt)
+        tstatus = str(r["STATUS"] or "").strip()
+        raw_dt = str(r["TRANSDATE"] or "")
+        tdate = raw_dt[:10]
+        ttime = raw_dt[11:19] if len(raw_dt) >= 19 else ""
+        tnum = str(r["TRANSACTIONNUMBER"] or "")
+        tnotes = str(r["NOTES"] or "")
+        last_upd = str(r["LASTUPDATEDTIME"] or "")
+
+        try:
+            row_color_id = int(r["COLOR"]) if r["COLOR"] is not None else 0
+        except (ValueError, TypeError):
+            row_color_id = 0
+        if row_color_id < 0 or row_color_id > 7:
+            row_color_id = 0
+
+        # Compute account flow for single account or bank-all view
+        is_void = tstatus.upper() == "V"
+        if is_void:
+            flow = 0.0
+        elif is_account:
+            view_aid = target_ids[0]
+            if tcode == "Withdrawal":
+                flow = -amt if aid == view_aid else 0.0
+            elif tcode == "Deposit":
+                flow = amt if aid == view_aid else 0.0
+            elif tcode == "Transfer":
+                if aid == toid:
+                    flow = 0.0
+                elif aid == view_aid:
+                    flow = -amt
+                elif toid == view_aid:
+                    flow = to_amt
+                else:
+                    flow = 0.0
+            else:
+                flow = 0.0
+        else:
+            # Bank Accounts combined: transfers between two checking accounts net to 0 per flow perspective
+            if tcode == "Withdrawal" and aid in target_set:
+                flow = -amt
+            elif tcode == "Deposit" and aid in target_set:
+                flow = amt
+            elif tcode == "Transfer":
+                if aid in target_set and toid not in target_set:
+                    flow = -amt
+                elif toid in target_set and aid not in target_set:
+                    flow = to_amt
+                elif aid in target_set and toid in target_set:
+                    flow = 0.0
+                else:
+                    flow = 0.0
+            else:
+                flow = 0.0
+
+        running_bal += flow
+        if tstatus.upper() == "R":
+            reconciled_bal += flow
+        sn += 1
+
+        # Payee display (for transfers, mirror MMEX > Account / < Account)
+        if tcode == "Transfer" and toid > 0:
+            if is_account and toid == target_ids[0]:
+                payee_disp = f"< {acct_names.get(aid, '')}"
+            else:
+                payee_disp = f"> {acct_names.get(toid, '')}"
+        else:
+            payee_disp = str(r["PAYEENAME"] or "")
+
+        sp_rows = splits_by_trx.get(tid)
+        if sp_rows:
+            cat_disp = "Split Category"
+            cat_ids_set = {scid for scid, _, _ in sp_rows}
+        else:
+            cat_disp = cat_fullnames.get(cid, "") if cid > 0 else ""
+            cat_ids_set = {cid} if cid > 0 else set()
+
+        trx_tags = tags_by_trx.get(tid, [])
+        tag_names = ", ".join(tn for _, tn in trx_tags)
+        tag_ids_set = {tgid for tgid, _ in trx_tags}
+
+        withdrawal_val = -flow if flow < -1e-9 else None
+        deposit_val = flow if flow > 1e-9 else None
+        row_cur = acct_currency if is_account else acct_currencies.get(aid, acct_currency)
+
+        udfc_vals = udfc_by_trx.get(tid, {})
+        all_rows.append(
+            {
+                "id": tid,
+                "sn": sn,
+                "date_iso": tdate,
+                "date_disp": format_mmex_date(tdate, date_fmt),
+                "time": ttime,
+                "number": tnum,
+                "account_id": aid,
+                "account": acct_names.get(aid, ""),
+                "payee_id": pid,
+                "payee": payee_disp,
+                "status": tstatus,
+                "status_icon": _STATUS_ICONS.get(tstatus.upper(), _STATUS_ICONS[""]),
+                "category_ids": cat_ids_set,
+                "category": cat_disp,
+                "tag_ids": tag_ids_set,
+                "tags": tag_names,
+                "trans_code": tcode,
+                "withdrawal_val": withdrawal_val,
+                "withdrawal": format_currency(withdrawal_val, row_cur) if withdrawal_val is not None else "",
+                "deposit_val": deposit_val,
+                "deposit": format_currency(deposit_val, row_cur) if deposit_val is not None else "",
+                "balance_val": running_bal,
+                "balance": format_currency(running_bal, row_cur),
+                "credit_val": (credit_limit + running_bal) if has_credit else 0.0,
+                "credit": format_currency(credit_limit + running_bal, row_cur) if has_credit else "",
+                "notes": tnotes,
+                "updated_time": last_upd,
+                "udfc01": udfc_vals.get(0, ""),
+                "udfc02": udfc_vals.get(1, ""),
+                "udfc03": udfc_vals.get(2, ""),
+                "udfc04": udfc_vals.get(3, ""),
+                "udfc05": udfc_vals.get(4, ""),
+                "color_id": row_color_id,
+                "is_future": bool(tdate and tdate > today_iso),
+                "abs_amount": abs(flow) if not is_void else 0.0,
+                "raw_datetime": raw_dt,
+            }
+        )
+
+    # Apply filters
+    status_set = {s.strip().upper() for s in status.split(",") if s is not None} if status is not None and status != "" else None
+    if status == "NONE":
+        status_set = {""}
+    tcode_set = {c.strip() for c in trans_code.split(",") if c.strip()} if trans_code else None
+    cat_filter_set: Optional[set] = None
+    if category_id is not None and category_id > 0:
+        cat_filter_set = _collect_category_subtree(conn, category_id) if include_subcategories else {category_id}
+
+    num_q = (number or "").strip().lower()
+    notes_q = (notes or "").strip().lower()
+    search_q = (search or "").strip().lower()
+
+    filtered: List[Dict[str, Any]] = []
+    for row in all_rows:
+        if begin_date and re.fullmatch(r"\d{4}-\d{2}-\d{2}", begin_date.strip()) and row["date_iso"] < begin_date.strip():
+            continue
+        if end_date and re.fullmatch(r"\d{4}-\d{2}-\d{2}", end_date.strip()) and row["date_iso"] > end_date.strip():
+            continue
+        if status_set is not None and row["status"].upper() not in status_set:
+            continue
+        if tcode_set is not None and row["trans_code"] not in tcode_set:
+            continue
+        if payee_id is not None and payee_id > 0 and row["payee_id"] != payee_id:
+            continue
+        if cat_filter_set is not None and not (row["category_ids"] & cat_filter_set):
+            continue
+        if amount_min is not None and row["abs_amount"] < amount_min:
+            continue
+        if amount_max is not None and row["abs_amount"] > amount_max:
+            continue
+        if num_q and num_q not in row["number"].lower():
+            continue
+        if notes_q and notes_q not in row["notes"].lower():
+            continue
+        if tag_id is not None and tag_id > 0 and tag_id not in row["tag_ids"]:
+            continue
+        if color_id is not None and color_id >= 0 and row["color_id"] != color_id:
+            continue
+        if search_q:
+            haystack = " ".join([
+                str(row["id"]),
+                row["date_disp"],
+                row["number"],
+                row["account"],
+                row["payee"],
+                row["category"],
+                row["tags"],
+                row["withdrawal"],
+                row["deposit"],
+                row["notes"],
+            ]).lower()
+            if search_q not in haystack:
+                continue
+        filtered.append(row)
+
+    # Primary & Secondary sorting (JournalList.cpp:545-625)
+    def _sort_key(col_id: int):
+        def _key(r: Dict[str, Any]):
+            if col_id == 1:
+                return r["id"]
+            if col_id == 2:
+                return (r["raw_datetime"] if use_dt else r["date_iso"], r["id"])
+            if col_id == 3:
+                return r["time"]
+            if col_id == 4:
+                return r["number"].lower()
+            if col_id == 5:
+                return r["account"].lower()
+            if col_id == 6:
+                return r["payee"].lower()
+            if col_id == 7:
+                return r["status"].lower()
+            if col_id == 8:
+                return r["category"].lower()
+            if col_id == 9:
+                return r["tags"].lower()
+            if col_id == 10:
+                return (r["withdrawal_val"] is None, r["withdrawal_val"] or 0.0)
+            if col_id == 11:
+                return (r["deposit_val"] is None, r["deposit_val"] or 0.0)
+            if col_id in (12, 13):
+                return r["balance_val"]
+            if col_id == 14:
+                return r["notes"].lower()
+            if col_id == 16:
+                return r["udfc01"].lower()
+            if col_id == 17:
+                return r["udfc02"].lower()
+            if col_id == 18:
+                return r["udfc03"].lower()
+            if col_id == 19:
+                return r["udfc04"].lower()
+            if col_id == 20:
+                return r["udfc05"].lower()
+            if col_id == 21:
+                return r["updated_time"]
+            return r["sn"]
+        return _key
+
+    filtered.sort(key=_sort_key(s_sort_col), reverse=not s_sort_asc)
+    filtered.sort(key=_sort_key(p_sort_col), reverse=not p_sort_asc)
+
+    # Pagination
+    p_size = max(1, min(1000, int(page_size)))
+    total_count = len(filtered)
+    total_pages = max(1, (total_count + p_size - 1) // p_size)
+    cur_page = max(1, min(total_pages, int(page)))
+    start_idx = (cur_page - 1) * p_size
+    page_rows = filtered[start_idx:start_idx + p_size]
+
+    # Row coloring matching JournalList::OnGetItemAttr
+    out_rows: List[Dict[str, Any]] = []
+    for idx, row in enumerate(page_rows):
+        in_future = row["is_future"]
+        cid = row["color_id"]
+        bg_color = ""
+        fg_color = ""
+        bold = False
+
+        if in_future and do_not_color_future:
+            fg_color = "#4e565e"
+            bg_color = "#f8fafc" if idx % 2 else "#ffffff"
+        else:
+            not_rec = do_special_reconciled and (not in_future) and (row["status"].upper() != "R")
+            bold = not_rec
+            if 1 <= cid <= 7:
+                bg_color = user_colors.get(cid, "")
+                fg_color = best_font_color(bg_color) if bg_color else ""
+            else:
+                if in_future:
+                    fg_color = "#4e565e"
+                bg_color = "#f8fafc" if idx % 2 else "#ffffff"
+
+        out_rows.append(
+            {
+                "id": row["id"],
+                "sn": row["sn"],
+                "icon": row["status_icon"],
+                "date": row["date_disp"],
+                "time": row["time"],
+                "number": row["number"],
+                "account": row["account"],
+                "payee": row["payee"],
+                "status": row["status"],
+                "category": row["category"],
+                "tags": row["tags"],
+                "withdrawal": row["withdrawal"],
+                "deposit": row["deposit"],
+                "balance": row["balance"] if balance_valid else "",
+                "credit": row["credit"] if balance_valid else "",
+                "notes": row["notes"],
+                "updated_time": row["updated_time"],
+                "udfc01": row["udfc01"],
+                "udfc02": row["udfc02"],
+                "udfc03": row["udfc03"],
+                "udfc04": row["udfc04"],
+                "udfc05": row["udfc05"],
+                "style": {
+                    "bg_color": bg_color,
+                    "fg_color": fg_color,
+                    "bold": bold,
+                    "color_id": cid,
+                },
+            }
+        )
+
+    diff_bal = running_bal - reconciled_bal
+    return {
+        "account": {
+            "id": target,
+            "name": account_title,
+            "is_account": is_account,
+            "statement_date": statement_date,
+            "has_credit": has_credit,
+            "credit_limit": format_currency(credit_limit, acct_currency, True) if has_credit else None,
+        },
+        "summary": {
+            "balance": format_currency(running_bal, acct_currency, True),
+            "reconciled_balance": format_currency(reconciled_bal, acct_currency, True),
+            "difference": format_currency(diff_bal, acct_currency, True),
+        },
+        "columns": list_prefs["columns"],
+        "sort": {
+            "col1": p_sort_col,
+            "asc1": p_sort_asc,
+            "col2": s_sort_col,
+            "asc2": s_sort_asc,
+            "balance_valid": balance_valid,
+        },
+        "checking_ranges": load_checking_date_ranges(conn, statement_date),
+        "rows": out_rows,
+        "pagination": {
+            "page": cur_page,
+            "page_size": p_size,
+            "total_count": total_count,
+            "total_pages": total_pages,
+        },
+    }
+
+
+def get_transaction_detail(conn, trans_id: int) -> Optional[Dict[str, Any]]:
+    """Return full read-only transaction detail payload for the View Transaction modal."""
+    settings = load_db_settings(conn)
+    cur = conn.cursor()
+    date_fmt = settings.get("date_format", "%Y-%m-%d")
+    user_colors = settings.get("user_colors") or {}
+    cat_fullnames = _load_category_fullnames(conn)
+
+    if not _table_exists(cur, "CHECKINGACCOUNT_V1"):
+        return None
+
+    cur.execute("PRAGMA table_info(CHECKINGACCOUNT_V1)")
+    trx_cols = {str(col[1]).upper() for col in cur.fetchall()}
+    color_sel = "t.COLOR" if "COLOR" in trx_cols else "-1 AS COLOR"
+
+    cur.execute(
+        f"""
+        SELECT
+            t.TRANSID, t.ACCOUNTID, t.TOACCOUNTID, t.PAYEEID, t.CATEGID,
+            t.TRANSCODE, t.TRANSAMOUNT, t.TOTRANSAMOUNT, t.STATUS,
+            t.TRANSACTIONNUMBER, t.NOTES, t.TRANSDATE, {color_sel},
+            a.ACCOUNTNAME, a.CURRENCYID,
+            ta.ACCOUNTNAME AS TOACCOUNTNAME,
+            COALESCE(p.PAYEENAME, '') AS PAYEENAME,
+            c.PFX_SYMBOL, c.SFX_SYMBOL, c.DECIMAL_POINT, c.GROUP_SEPARATOR, c.SCALE, c.CURRENCY_SYMBOL,
+            tc.PFX_SYMBOL AS T_PFX, tc.SFX_SYMBOL AS T_SFX, tc.DECIMAL_POINT AS T_DEC,
+            tc.GROUP_SEPARATOR AS T_GRP, tc.SCALE AS T_SCALE
+        FROM CHECKINGACCOUNT_V1 t
+        LEFT JOIN ACCOUNTLIST_V1 a ON t.ACCOUNTID = a.ACCOUNTID
+        LEFT JOIN ACCOUNTLIST_V1 ta ON t.TOACCOUNTID = ta.ACCOUNTID
+        LEFT JOIN CURRENCYFORMATS_V1 tc ON ta.CURRENCYID = tc.CURRENCYID
+        LEFT JOIN PAYEE_V1 p ON t.PAYEEID = p.PAYEEID
+        LEFT JOIN CURRENCYFORMATS_V1 c ON a.CURRENCYID = c.CURRENCYID
+        WHERE t.TRANSID = ?
+        LIMIT 1
+        """,
+        (trans_id,),
+    )
+    r = cur.fetchone()
+    if not r:
+        return None
+
+    raw_dt = str(r["TRANSDATE"] or "")
+    tdate = raw_dt[:10]
+    ttime = raw_dt[11:19] if len(raw_dt) >= 19 else ""
+    tcode = str(r["TRANSCODE"] or "")
+    tstatus = str(r["STATUS"] or "").strip()
+    amt = float(r["TRANSAMOUNT"] or 0)
+    to_amt = float(r["TOTRANSAMOUNT"] or amt)
+    cid = int(r["CATEGID"]) if r["CATEGID"] is not None else -1
+
+    row_cur = {k: r[k] for k in ("PFX_SYMBOL", "SFX_SYMBOL", "DECIMAL_POINT", "GROUP_SEPARATOR", "SCALE")}
+    to_cur = {
+        "PFX_SYMBOL": r["T_PFX"],
+        "SFX_SYMBOL": r["T_SFX"],
+        "DECIMAL_POINT": r["T_DEC"],
+        "GROUP_SEPARATOR": r["T_GRP"],
+        "SCALE": r["T_SCALE"],
+    }
+
+    splits: List[Dict[str, Any]] = []
+    if _table_exists(cur, "SPLITTRANSACTIONS_V1"):
+        cur.execute(
+            "SELECT CATEGID, SPLITTRANSAMOUNT, COALESCE(NOTES, '') AS NOTES FROM SPLITTRANSACTIONS_V1 WHERE TRANSID = ?",
+            (trans_id,),
+        )
+        for sr in cur.fetchall():
+            scid = int(sr["CATEGID"]) if sr["CATEGID"] is not None else -1
+            samt = float(sr["SPLITTRANSAMOUNT"] or 0)
+            splits.append(
+                {
+                    "category": cat_fullnames.get(scid, "Uncategorized"),
+                    "amount": format_currency(samt, row_cur, with_symbol=True),
+                    "notes": str(sr["NOTES"] or ""),
+                }
+            )
+
+    tags: List[str] = []
+    if _table_exists(cur, "TAGLINK_V1") and _table_exists(cur, "TAG_V1"):
+        cur.execute(
+            """
+            SELECT t.TAGNAME
+            FROM TAGLINK_V1 tl
+            JOIN TAG_V1 t ON tl.TAGID = t.TAGID
+            WHERE tl.REFTYPE = 'Transaction' AND tl.REFID = ?
+            ORDER BY t.TAGNAME COLLATE NOCASE
+            """,
+            (trans_id,),
+        )
+        tags = [str(tr["TAGNAME"] or "") for tr in cur.fetchall()]
+
+    attachments: List[str] = []
+    if _table_exists(cur, "ATTACHMENT_V1"):
+        cur.execute(
+            "SELECT FILENAME, DESCRIPTION FROM ATTACHMENT_V1 WHERE REFTYPE = 'Transaction' AND REFID = ?",
+            (trans_id,),
+        )
+        attachments = [str(ar["DESCRIPTION"] or ar["FILENAME"] or "") for ar in cur.fetchall()]
+
+    custom_fields: List[Dict[str, str]] = []
+    if _table_exists(cur, "FIELD_V1") and _table_exists(cur, "FIELDVALUE_V1"):
+        cur.execute(
+            """
+            SELECT f.DESCRIPTION, fv.CONTENT
+            FROM FIELDVALUE_V1 fv
+            JOIN FIELD_V1 f ON f.FIELDID = fv.FIELDID
+            WHERE f.REFTYPE = 'Transaction' AND fv.REFID = ?
+            ORDER BY f.FIELDID
+            """,
+            (trans_id,),
+        )
+        custom_fields = [
+            {"name": str(fr["DESCRIPTION"] or ""), "value": str(fr["CONTENT"] or "")}
+            for fr in cur.fetchall()
+        ]
+
+    try:
+        color_id = int(r["COLOR"]) if r["COLOR"] is not None else 0
+    except (ValueError, TypeError):
+        color_id = 0
+    color_hex = user_colors.get(color_id, "") if 1 <= color_id <= 7 else ""
+
+    return {
+        "id": trans_id,
+        "date": format_mmex_date(tdate, date_fmt),
+        "time": ttime,
+        "status": tstatus,
+        "status_label": _STATUS_LABELS.get(tstatus.upper(), tstatus or "Unreconciled"),
+        "type": tcode,
+        "account_name": str(r["ACCOUNTNAME"] or ""),
+        "to_account_name": str(r["TOACCOUNTNAME"] or ""),
+        "currency_symbol": str(r["CURRENCY_SYMBOL"] or ""),
+        "amount": format_currency(amt, row_cur, with_symbol=True),
+        "to_amount": format_currency(to_amt, to_cur if r["T_SCALE"] else row_cur, with_symbol=True) if tcode == "Transfer" else "",
+        "fx_rate": f"{(to_amt / amt):.4f}" if (tcode == "Transfer" and amt > 0 and abs(to_amt - amt) > 1e-9) else "",
+        "payee_name": str(r["PAYEENAME"] or ""),
+        "category_name": "Split Category" if splits else (cat_fullnames.get(cid, "") if cid > 0 else ""),
+        "splits": splits,
+        "number": str(r["TRANSACTIONNUMBER"] or ""),
+        "notes": str(r["NOTES"] or ""),
+        "color_id": color_id,
+        "color_hex": color_hex,
+        "tags": tags,
+        "attachments": attachments,
+        "custom_fields": custom_fields,
+    }

@@ -139,6 +139,66 @@
     }
     .date-source-badge { font-size: 11px; color: #475569; margin-left: auto; background: #e2e8f0; padding: 3px 8px; border-radius: 12px; }
     iframe { flex: 1; width: 100%; border: none; background: #fff; }
+    /* Read-Only Account Transactions Viewer */
+    #account-view { display: none; flex: 1; flex-direction: column; min-height: 0; background: #fff; }
+    .acct-header { padding: 10px 14px 6px; border-bottom: 1px solid #e2e8f0; background: #fff; }
+    .acct-header h3 { font-size: 16px; color: #0f172a; margin-bottom: 3px; }
+    .acct-balances { display: flex; flex-wrap: wrap; gap: 14px; font-size: 12px; color: #475569; }
+    .acct-balances strong { color: #0f172a; font-variant-numeric: tabular-nums; }
+    .acct-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px; background: #f8fafc; border-bottom: 1px solid #e2e8f0; font-size: 13px; }
+    .acct-toolbar label { display: flex; align-items: center; gap: 5px; color: #475569; font-weight: 500; }
+    .acct-toolbar input[type="date"], .acct-toolbar input[type="search"] { padding: 5px 8px; border: 1px solid #cbd5e1; border-radius: 6px; background: #fff; color: #1e293b; font-size: 13px; font-family: inherit; }
+    .acct-toolbar input[type="search"] { min-width: 170px; }
+    .acct-icon-btn { display: inline-flex; align-items: center; gap: 5px; padding: 5px 10px; font-size: 13px; background: #fff; color: #1e293b; border: 1px solid #cbd5e1; border-radius: 6px; }
+    .acct-icon-btn:hover { background: #f1f5f9; }
+    .acct-icon-btn img { width: 15px; height: 15px; }
+    .acct-sort-badge { font-size: 12px; color: #334155; background: #e2e8f0; padding: 4px 9px; border-radius: 6px; white-space: nowrap; }
+    .acct-grid-wrap { flex: 1; overflow: auto; position: relative; }
+    .acct-table { border-collapse: collapse; table-layout: fixed; width: max-content; min-width: 100%; font-size: 13px; }
+    .acct-table thead th {
+      position: sticky; top: 0; z-index: 2; background: #d9e8e1; color: #0f172a;
+      border: 1px solid #cbd5e1; padding: 6px 8px; font-weight: 600; text-align: left;
+      user-select: none; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .acct-table thead th.align-right { text-align: right; }
+    .acct-table thead th.align-center { text-align: center; }
+    .col-resizer { position: absolute; top: 0; right: 0; width: 6px; height: 100%; cursor: col-resize; z-index: 3; }
+    .col-resizer:hover, .col-resizer.resizing { background: rgba(46,125,50,0.35); }
+    .acct-table tbody tr { cursor: pointer; }
+    .acct-table tbody td {
+      border: 1px solid #e2e8f0; padding: 5px 8px; white-space: nowrap;
+      overflow: hidden; text-overflow: ellipsis; vertical-align: middle;
+    }
+    .acct-table tbody td.align-right { text-align: right; font-variant-numeric: tabular-nums; }
+    .acct-table tbody td.align-center { text-align: center; }
+    .acct-table tbody tr.acct-row-selected td { outline: 2px solid #2e7d32; outline-offset: -2px; background-color: #dcfce7 !important; color: #0f172a !important; }
+    .status-cell-icon { width: 16px; height: 16px; vertical-align: middle; }
+    .acct-footer { display: flex; align-items: center; justify-content: space-between; padding: 7px 14px; background: #f8fafc; border-top: 1px solid #e2e8f0; font-size: 12px; color: #475569; }
+    .acct-pager { display: flex; align-items: center; gap: 6px; }
+    .mmex-modal-backdrop {
+      display: none; position: fixed; inset: 0; z-index: 100;
+      background: rgba(15, 23, 42, 0.48); align-items: center; justify-content: center; padding: 16px;
+    }
+    .mmex-modal-backdrop.open { display: flex; }
+    .mmex-modal {
+      background: #fff; border-radius: 10px; box-shadow: 0 16px 40px rgba(0,0,0,0.22);
+      width: 100%; max-width: 640px; max-height: 90vh; display: flex; flex-direction: column; overflow: hidden;
+    }
+    .mmex-modal-head { display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; background: #0f172a; color: #fff; border-bottom: 3px solid var(--mmex-green); }
+    .mmex-modal-head h3 { font-size: 15px; }
+    .mmex-modal-body { padding: 14px 16px; overflow-y: auto; font-size: 13px; }
+    .mmex-modal-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 10px 16px; background: #f8fafc; border-top: 1px solid #e2e8f0; }
+    .filter-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px 14px; }
+    .filter-field label { display: block; font-size: 12px; font-weight: 600; color: #334155; margin-bottom: 4px; }
+    .filter-field input, .filter-field select { width: 100%; padding: 6px 8px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 13px; font-family: inherit; }
+    .filter-checks { display: flex; flex-wrap: wrap; gap: 8px; font-size: 12px; }
+    .filter-checks label { display: inline-flex; align-items: center; gap: 4px; font-weight: 400; margin: 0; }
+    .trx-detail-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px 16px; }
+    .trx-detail-item label { display: block; font-size: 11px; color: #64748b; text-transform: uppercase; letter-spacing: 0.03em; margin-bottom: 2px; }
+    .trx-detail-item div { font-weight: 600; color: #0f172a; word-break: break-word; }
+    .trx-splits-table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 12px; }
+    .trx-splits-table th, .trx-splits-table td { border: 1px solid #e2e8f0; padding: 5px 8px; text-align: left; }
+    .trx-splits-table th { background: #d9e8e1; }
     @media (max-width: 768px) {
       aside { position: fixed; top: 49px; bottom: 0; left: 0; z-index: 20; transform: translateX(-100%); transition: transform 0.2s; box-shadow: 4px 0 16px rgba(0,0,0,0.1); }
       aside.open { transform: translateX(0); }
@@ -200,7 +260,7 @@
   <div id="app-view">
     <aside id="sidebar"></aside>
     <main>
-      <div class="date-toolbar">
+      <div id="report-toolbar" class="date-toolbar">
         <label id="ctrl-date-preset">
           Period:
           <div class="period-dropdown" id="period-dropdown">
@@ -254,7 +314,147 @@
         <span id="date-source" class="date-source-badge"></span>
       </div>
       <iframe id="report-frame" sandbox="allow-scripts"></iframe>
+      <div id="account-view">
+        <div class="acct-header">
+          <h3 id="acct-view-title">Bank Accounts</h3>
+          <div class="acct-balances" id="acct-view-balances"></div>
+        </div>
+        <div class="acct-toolbar">
+          <label>
+            Period:
+            <div class="period-dropdown" id="acct-period-dropdown">
+              <button type="button" id="acct-period-btn" class="period-btn" onclick="toggleAcctPeriodMenu(event)">
+                <img src="/static/icons/TRANSFILTER.svg" alt="">
+                <span id="acct-period-label" class="period-btn-label">All</span>
+                <span style="font-size:10px;color:#64748b;">▾</span>
+              </button>
+              <div id="acct-period-menu" class="period-menu"></div>
+            </div>
+          </label>
+          <label>From: <input type="date" id="acct-begin-date" onchange="onAcctDateChange()"></label>
+          <label>To: <input type="date" id="acct-end-date" onchange="onAcctDateChange()"></label>
+          <button type="button" id="acct-filter-btn" class="acct-icon-btn" onclick="openAccountFilterModal()">
+            <img id="acct-filter-icon" src="/static/icons/TRANSFILTER.svg" alt=""> Filter…
+          </button>
+          <button type="button" id="acct-reset-btn" class="acct-icon-btn" title="Reset filter" onclick="resetAccountFilter()">
+            <img src="/static/icons/CLEAR.svg" alt="">
+          </button>
+          <input type="search" id="acct-search-input" placeholder="Search transactions..." oninput="onAcctSearchInput()">
+          <span id="acct-sort-badge" class="acct-sort-badge">Sorted by: Date ▲ / ID ▲</span>
+          <button type="button" id="acct-view-trx-btn" class="acct-icon-btn" disabled onclick="viewSelectedTransaction()">View</button>
+        </div>
+        <div class="acct-grid-wrap">
+          <table class="acct-table" id="acct-table">
+            <thead id="acct-thead"></thead>
+            <tbody id="acct-tbody"></tbody>
+          </table>
+        </div>
+        <div class="acct-footer">
+          <span id="acct-page-info">0 transactions</span>
+          <div class="acct-pager">
+            <button type="button" id="acct-prev-btn" class="btn-tree-toggle" onclick="changeAccountPage(-1)">◀ Prev</button>
+            <span id="acct-page-num">1 / 1</span>
+            <button type="button" id="acct-next-btn" class="btn-tree-toggle" onclick="changeAccountPage(1)">Next ▶</button>
+          </div>
+        </div>
+      </div>
     </main>
+  </div>
+
+  <!-- Advanced Transaction Filter Modal -->
+  <div id="acct-filter-modal" class="mmex-modal-backdrop" onclick="if (event.target === this) closeAccountFilterModal()">
+    <div class="mmex-modal">
+      <div class="mmex-modal-head">
+        <h3>Transaction Filter</h3>
+        <button type="button" class="btn-ghost btn-sm" onclick="closeAccountFilterModal()">✕</button>
+      </div>
+      <div class="mmex-modal-body">
+        <div class="filter-grid">
+          <div class="filter-field">
+            <label>Status</label>
+            <div class="filter-checks" id="f-status-checks">
+              <label><input type="checkbox" value="NONE"> Unreconciled</label>
+              <label><input type="checkbox" value="R"> Reconciled</label>
+              <label><input type="checkbox" value="V"> Void</label>
+              <label><input type="checkbox" value="F"> Follow up</label>
+              <label><input type="checkbox" value="D"> Duplicate</label>
+            </div>
+          </div>
+          <div class="filter-field">
+            <label>Type</label>
+            <div class="filter-checks" id="f-type-checks">
+              <label><input type="checkbox" value="Withdrawal"> Withdrawal</label>
+              <label><input type="checkbox" value="Deposit"> Deposit</label>
+              <label><input type="checkbox" value="Transfer"> Transfer</label>
+            </div>
+          </div>
+          <div class="filter-field">
+            <label for="f-payee">Payee</label>
+            <select id="f-payee"><option value="">All Payees</option></select>
+          </div>
+          <div class="filter-field">
+            <label for="f-category">Category</label>
+            <select id="f-category"><option value="">All Categories</option></select>
+            <label style="margin-top:4px;font-weight:400;display:inline-flex;align-items:center;gap:4px;">
+              <input type="checkbox" id="f-subcats"> Include subcategories
+            </label>
+          </div>
+          <div class="filter-field">
+            <label for="f-amt-min">Amount Min</label>
+            <input type="number" step="0.01" id="f-amt-min" placeholder="Any">
+          </div>
+          <div class="filter-field">
+            <label for="f-amt-max">Amount Max</label>
+            <input type="number" step="0.01" id="f-amt-max" placeholder="Any">
+          </div>
+          <div class="filter-field">
+            <label for="f-number">Number</label>
+            <input type="text" id="f-number" placeholder="Contains...">
+          </div>
+          <div class="filter-field">
+            <label for="f-notes">Notes</label>
+            <input type="text" id="f-notes" placeholder="Contains...">
+          </div>
+          <div class="filter-field">
+            <label for="f-tag">Tag</label>
+            <select id="f-tag"><option value="">All Tags</option></select>
+          </div>
+          <div class="filter-field">
+            <label for="f-color">Color</label>
+            <select id="f-color">
+              <option value="">All Colors</option>
+              <option value="0">Default (None)</option>
+              <option value="1">Color 1</option>
+              <option value="2">Color 2</option>
+              <option value="3">Color 3</option>
+              <option value="4">Color 4</option>
+              <option value="5">Color 5</option>
+              <option value="6">Color 6</option>
+              <option value="7">Color 7</option>
+            </select>
+          </div>
+        </div>
+      </div>
+      <div class="mmex-modal-foot">
+        <button type="button" class="btn-tree-toggle" onclick="resetAccountFilter(); closeAccountFilterModal();">Reset</button>
+        <button type="button" class="btn-tree-toggle" onclick="closeAccountFilterModal()">Cancel</button>
+        <button type="button" class="btn-open" onclick="applyAccountFilter()">Apply</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Read-Only View Transaction Modal -->
+  <div id="trx-view-modal" class="mmex-modal-backdrop" onclick="if (event.target === this) closeTrxModal()">
+    <div class="mmex-modal">
+      <div class="mmex-modal-head">
+        <h3 id="trx-modal-title">View Transaction</h3>
+        <button type="button" class="btn-ghost btn-sm" onclick="closeTrxModal()">✕</button>
+      </div>
+      <div class="mmex-modal-body" id="trx-modal-body"></div>
+      <div class="mmex-modal-foot">
+        <button type="button" class="btn-tree-toggle" onclick="closeTrxModal()">Cancel</button>
+      </div>
+    </div>
   </div>
 
   <script>
@@ -364,7 +564,20 @@
       return qs ? `${baseUrl}?${qs}` : baseUrl;
     }
 
+    function showReportPane() {
+      document.getElementById('account-view').style.display = 'none';
+      document.getElementById('report-toolbar').style.display = 'flex';
+      document.getElementById('report-frame').style.display = 'block';
+    }
+
+    function showAccountPane() {
+      document.getElementById('report-toolbar').style.display = 'none';
+      document.getElementById('report-frame').style.display = 'none';
+      document.getElementById('account-view').style.display = 'flex';
+    }
+
     function refreshActiveReport() {
+      showReportPane();
       updatePeriodBadge();
       if (!activeReportBaseUrl) return;
       const frame = document.getElementById('report-frame');
@@ -389,9 +602,16 @@
     document.addEventListener('click', (e) => {
       const dd = document.getElementById('period-dropdown');
       if (dd && !dd.contains(e.target)) closePeriodMenu();
+      const add = document.getElementById('acct-period-dropdown');
+      if (add && !add.contains(e.target)) closeAcctPeriodMenu();
     });
     document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') closePeriodMenu();
+      if (e.key === 'Escape') {
+        closePeriodMenu();
+        closeAcctPeriodMenu();
+        closeAccountFilterModal();
+        closeTrxModal();
+      }
     });
 
     function saveActiveReportPrefs() {
@@ -1038,7 +1258,7 @@
       searchInput.type = 'search';
       searchInput.id = 'report-search';
       searchInput.className = 'sidebar-search';
-      searchInput.placeholder = 'Filter reports...';
+      searchInput.placeholder = 'Filter accounts & reports...';
       searchInput.oninput = () => filterSidebar(searchInput.value);
       const toggleBtn = document.createElement('button');
       toggleBtn.id = 'toggle-all-btn';
@@ -1048,6 +1268,55 @@
       controls.appendChild(searchInput);
       controls.appendChild(toggleBtn);
       sidebar.appendChild(controls);
+
+      // 0. Bank Accounts (Checking) section above Reports (mirrors MMEX Desktop)
+      try {
+        const bankRes = await fetch('/api/bank-accounts');
+        if (bankRes.ok) {
+          const bankData = await bankRes.json();
+          initAccountLookups(bankData.lookups || {});
+          const bankAccts = bankData.accounts || [];
+          const sec = bankData.section || { id: 'bank-all', name: 'Bank Accounts', icon: '/static/icons/SAVINGS_NORMAL.svg', saved_defaults: {} };
+          if (bankAccts.length > 0) {
+            const { det: bankRoot, childrenBox: bankBody } = createRootDetails(
+              sec.name,
+              sec.icon,
+              bankAccts.length
+            );
+            const sum = bankRoot.querySelector('summary');
+            const labelSpan = sum.querySelectorAll('span')[1];
+            if (labelSpan) {
+              labelSpan.className = 'summary-link';
+              labelSpan.title = `View ${sec.name}`;
+              labelSpan.onclick = (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                document.querySelectorAll('.nav-item, .summary-link').forEach(b => b.classList.remove('active'));
+                labelSpan.classList.add('active');
+                selectAccountView('bank-all', sec.saved_defaults || {});
+                document.getElementById('sidebar').classList.remove('open');
+              };
+            }
+            bankAccts.forEach(acc => {
+              const btn = document.createElement('button');
+              btn.className = 'nav-item';
+              btn.dataset.search = `${sec.name} ${acc.name}`.toLowerCase();
+              btn.appendChild(createIconImg(acc.icon));
+              const sp = document.createElement('span');
+              sp.textContent = acc.name;
+              btn.appendChild(sp);
+              btn.onclick = () => {
+                document.querySelectorAll('.nav-item, .summary-link').forEach(b => b.classList.remove('active'));
+                btn.classList.add('active');
+                selectAccountView(String(acc.id), acc.saved_defaults || {});
+                document.getElementById('sidebar').classList.remove('open');
+              };
+              bankBody.appendChild(btn);
+            });
+            sidebar.appendChild(bankRoot);
+          }
+        }
+      } catch (err) {}
 
       // 1. Reports (Exact MMEX v1.9.5 Native Tree, collapsed by default)
       const nativeTree = data.native_tree || [];
@@ -1199,6 +1468,519 @@
         rootDet.style.display = rootHasMatch ? 'block' : 'none';
         rootDet.open = q ? rootHasMatch : allExpanded;
       });
+    }
+
+    // ===== Read-Only Account Transactions Viewer =====
+    let acctState = {
+      target: null,
+      page: 1,
+      pageSize: 200,
+      totalPages: 1,
+      sortCol: null,
+      sortAsc: null,
+      sortCol2: null,
+      sortAsc2: null,
+      selectedId: null,
+      settingName: 'TRANS1',
+      searchTimer: null,
+      rangesById: {},
+      rangesByName: {},
+      activePresetId: '',
+      filters: {
+        status: '',
+        trans_code: '',
+        payee_id: '',
+        category_id: '',
+        include_subcategories: false,
+        amount_min: '',
+        amount_max: '',
+        number: '',
+        notes: '',
+        tag_id: '',
+        color_id: '',
+      },
+    };
+
+    function initAccountLookups(lookups) {
+      const payeeSel = document.getElementById('f-payee');
+      const catSel = document.getElementById('f-category');
+      const tagSel = document.getElementById('f-tag');
+      if (payeeSel) {
+        payeeSel.innerHTML = '<option value="">All Payees</option>';
+        (lookups.payees || []).forEach(p => {
+          const o = document.createElement('option');
+          o.value = String(p.id);
+          o.textContent = p.name;
+          payeeSel.appendChild(o);
+        });
+      }
+      if (catSel) {
+        catSel.innerHTML = '<option value="">All Categories</option>';
+        (lookups.categories || []).forEach(c => {
+          const o = document.createElement('option');
+          o.value = String(c.id);
+          o.textContent = c.name;
+          catSel.appendChild(o);
+        });
+      }
+      if (tagSel) {
+        tagSel.innerHTML = '<option value="">All Tags</option>';
+        (lookups.tags || []).forEach(t => {
+          const o = document.createElement('option');
+          o.value = String(t.id);
+          o.textContent = t.name;
+          tagSel.appendChild(o);
+        });
+      }
+      populateAcctPeriodMenu(lookups.checking_ranges || {});
+    }
+
+    function populateAcctPeriodMenu(data) {
+      const menu = document.getElementById('acct-period-menu');
+      if (!menu) return;
+      menu.innerHTML = '';
+      acctState.rangesById = {};
+      acctState.rangesByName = {};
+      const primary = [];
+      const more = [];
+      (data.ranges || []).forEach(r => {
+        acctState.rangesById[r.id] = r;
+        if (r.name) acctState.rangesByName[r.name.toLowerCase()] = r;
+        if (r.group === 'more') more.push(r);
+        else primary.push(r);
+      });
+      const makeItem = (r) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'period-item';
+        btn.dataset.rangeId = r.id;
+        btn.textContent = r.name;
+        btn.onclick = (e) => {
+          e.stopPropagation();
+          selectAcctPeriodRange(r.id);
+        };
+        return btn;
+      };
+      primary.forEach(r => menu.appendChild(makeItem(r)));
+      if (more.length > 0) {
+        const sep = document.createElement('hr');
+        sep.className = 'period-sep';
+        menu.appendChild(sep);
+        const wrap = document.createElement('div');
+        wrap.className = 'period-submenu-wrap';
+        const trigger = document.createElement('button');
+        trigger.type = 'button';
+        trigger.className = 'period-item';
+        trigger.innerHTML = '<span>More date ranges…</span><span style="font-size:10px;color:#64748b;">▸</span>';
+        trigger.onclick = (e) => { e.stopPropagation(); wrap.classList.toggle('open'); };
+        const sub = document.createElement('div');
+        sub.className = 'period-submenu';
+        more.forEach(r => sub.appendChild(makeItem(r)));
+        wrap.appendChild(trigger);
+        wrap.appendChild(sub);
+        menu.appendChild(wrap);
+      }
+    }
+
+    function toggleAcctPeriodMenu(e) {
+      if (e) e.stopPropagation();
+      const m = document.getElementById('acct-period-menu');
+      if (m) m.classList.toggle('open');
+    }
+
+    function closeAcctPeriodMenu() {
+      const m = document.getElementById('acct-period-menu');
+      if (m) m.classList.remove('open');
+      document.querySelectorAll('#acct-period-menu .period-submenu-wrap.open').forEach(el => el.classList.remove('open'));
+    }
+
+    function selectAcctPeriodRange(rangeId, reload = true) {
+      const r = acctState.rangesById[rangeId];
+      if (!r) return;
+      acctState.activePresetId = rangeId;
+      document.getElementById('acct-period-label').textContent = r.name;
+      document.getElementById('acct-begin-date').value = r.start_date || '';
+      document.getElementById('acct-end-date').value = r.end_date || '';
+      document.querySelectorAll('#acct-period-menu .period-item').forEach(el => {
+        el.classList.toggle('active', el.dataset.rangeId === rangeId);
+      });
+      closeAcctPeriodMenu();
+      if (reload) {
+        acctState.page = 1;
+        loadAccountTransactions();
+      }
+    }
+
+    function onAcctDateChange() {
+      acctState.activePresetId = '';
+      document.getElementById('acct-period-label').textContent = 'Custom';
+      document.querySelectorAll('#acct-period-menu .period-item').forEach(el => el.classList.remove('active'));
+      acctState.page = 1;
+      loadAccountTransactions();
+    }
+
+    function onAcctSearchInput() {
+      clearTimeout(acctState.searchTimer);
+      acctState.searchTimer = setTimeout(() => {
+        acctState.page = 1;
+        loadAccountTransactions();
+      }, 220);
+    }
+
+    function hasActiveModalFilters() {
+      const f = acctState.filters;
+      return Boolean(
+        f.status || f.trans_code || f.payee_id || f.category_id ||
+        f.amount_min !== '' || f.amount_max !== '' || f.number || f.notes || f.tag_id || f.color_id !== ''
+      );
+    }
+
+    function updateFilterIcon() {
+      const icon = document.getElementById('acct-filter-icon');
+      if (icon) {
+        icon.src = hasActiveModalFilters() ? '/static/icons/TRANSFILTER_ACTIVE.svg' : '/static/icons/TRANSFILTER.svg';
+      }
+    }
+
+    function openAccountFilterModal() {
+      const f = acctState.filters;
+      const stSet = new Set((f.status || '').split(',').filter(Boolean));
+      document.querySelectorAll('#f-status-checks input[type="checkbox"]').forEach(cb => { cb.checked = stSet.has(cb.value); });
+      const tySet = new Set((f.trans_code || '').split(',').filter(Boolean));
+      document.querySelectorAll('#f-type-checks input[type="checkbox"]').forEach(cb => { cb.checked = tySet.has(cb.value); });
+      document.getElementById('f-payee').value = f.payee_id;
+      document.getElementById('f-category').value = f.category_id;
+      document.getElementById('f-subcats').checked = !!f.include_subcategories;
+      document.getElementById('f-amt-min').value = f.amount_min;
+      document.getElementById('f-amt-max').value = f.amount_max;
+      document.getElementById('f-number').value = f.number;
+      document.getElementById('f-notes').value = f.notes;
+      document.getElementById('f-tag').value = f.tag_id;
+      document.getElementById('f-color').value = f.color_id;
+      document.getElementById('acct-filter-modal').classList.add('open');
+    }
+
+    function closeAccountFilterModal() {
+      document.getElementById('acct-filter-modal').classList.remove('open');
+    }
+
+    function applyAccountFilter() {
+      const statuses = Array.from(document.querySelectorAll('#f-status-checks input:checked')).map(c => c.value);
+      const types = Array.from(document.querySelectorAll('#f-type-checks input:checked')).map(c => c.value);
+      acctState.filters = {
+        status: statuses.join(','),
+        trans_code: types.join(','),
+        payee_id: document.getElementById('f-payee').value,
+        category_id: document.getElementById('f-category').value,
+        include_subcategories: document.getElementById('f-subcats').checked,
+        amount_min: document.getElementById('f-amt-min').value,
+        amount_max: document.getElementById('f-amt-max').value,
+        number: document.getElementById('f-number').value,
+        notes: document.getElementById('f-notes').value,
+        tag_id: document.getElementById('f-tag').value,
+        color_id: document.getElementById('f-color').value,
+      };
+      updateFilterIcon();
+      closeAccountFilterModal();
+      acctState.page = 1;
+      loadAccountTransactions();
+    }
+
+    function resetAccountFilter() {
+      acctState.filters = {
+        status: '', trans_code: '', payee_id: '', category_id: '', include_subcategories: false,
+        amount_min: '', amount_max: '', number: '', notes: '', tag_id: '', color_id: '',
+      };
+      document.getElementById('acct-search-input').value = '';
+      const firstId = Object.keys(acctState.rangesById)[0];
+      if (firstId) selectAcctPeriodRange(firstId, false);
+      else {
+        document.getElementById('acct-begin-date').value = '';
+        document.getElementById('acct-end-date').value = '';
+        document.getElementById('acct-period-label').textContent = 'All';
+      }
+      updateFilterIcon();
+      acctState.page = 1;
+      loadAccountTransactions();
+    }
+
+    async function selectAccountView(target, savedDefaults) {
+      showAccountPane();
+      acctState.target = target;
+      acctState.page = 1;
+      acctState.sortCol = null;
+      acctState.sortAsc = null;
+      acctState.sortCol2 = null;
+      acctState.sortAsc2 = null;
+      acctState.selectedId = null;
+      document.getElementById('acct-view-trx-btn').disabled = true;
+      acctState.filters = {
+        status: '', trans_code: '', payee_id: '', category_id: '', include_subcategories: false,
+        amount_min: '', amount_max: '', number: '', notes: '', tag_id: '', color_id: '',
+      };
+      document.getElementById('acct-search-input').value = '';
+      updateFilterIcon();
+
+      // Apply DB saved filter defaults if present (CHECK_FILTER_DEDICATED_<id>)
+      const sd = savedDefaults || {};
+      if (sd.filter_mode === 'picker') {
+        document.getElementById('acct-begin-date').value = sd.begin_date || '';
+        document.getElementById('acct-end-date').value = sd.end_date || '';
+        document.getElementById('acct-period-label').textContent = 'Custom';
+      } else if (sd.filter_date && acctState.rangesByName[sd.filter_date.toLowerCase()]) {
+        selectAcctPeriodRange(acctState.rangesByName[sd.filter_date.toLowerCase()].id, false);
+      } else {
+        const firstId = Object.keys(acctState.rangesById)[0];
+        if (firstId) selectAcctPeriodRange(firstId, false);
+      }
+      await loadAccountTransactions();
+    }
+
+    function changeAccountPage(delta) {
+      const next = acctState.page + delta;
+      if (next < 1 || next > acctState.totalPages) return;
+      acctState.page = next;
+      loadAccountTransactions();
+    }
+
+    function sortAccountBy(colId) {
+      if (acctState.sortCol === colId) {
+        acctState.sortAsc = !acctState.sortAsc;
+      } else {
+        acctState.sortCol2 = acctState.sortCol;
+        acctState.sortAsc2 = acctState.sortAsc;
+        acctState.sortCol = colId;
+        acctState.sortAsc = true;
+      }
+      acctState.page = 1;
+      loadAccountTransactions();
+    }
+
+    function getStoredColWidths(settingName) {
+      try {
+        const raw = localStorage.getItem(`mmex_col_widths:${activeDbFilename}:${settingName}`);
+        return raw ? JSON.parse(raw) : {};
+      } catch (err) {
+        return {};
+      }
+    }
+
+    function saveStoredColWidth(settingName, colKey, width) {
+      try {
+        const map = getStoredColWidths(settingName);
+        map[colKey] = width;
+        localStorage.setItem(`mmex_col_widths:${activeDbFilename}:${settingName}`, JSON.stringify(map));
+      } catch (err) {}
+    }
+
+    async function loadAccountTransactions() {
+      if (!acctState.target) return;
+      const params = new URLSearchParams();
+      const b = document.getElementById('acct-begin-date').value;
+      const e = document.getElementById('acct-end-date').value;
+      if (b) params.set('begin_date', b);
+      if (e) params.set('end_date', e);
+      const q = document.getElementById('acct-search-input').value.trim();
+      if (q) params.set('search', q);
+      const f = acctState.filters;
+      if (f.status) params.set('status', f.status);
+      if (f.trans_code) params.set('trans_code', f.trans_code);
+      if (f.payee_id) params.set('payee_id', f.payee_id);
+      if (f.category_id) {
+        params.set('category_id', f.category_id);
+        if (f.include_subcategories) params.set('include_subcategories', 'true');
+      }
+      if (f.amount_min !== '') params.set('amount_min', f.amount_min);
+      if (f.amount_max !== '') params.set('amount_max', f.amount_max);
+      if (f.number) params.set('number', f.number);
+      if (f.notes) params.set('notes', f.notes);
+      if (f.tag_id) params.set('tag_id', f.tag_id);
+      if (f.color_id !== '') params.set('color_id', f.color_id);
+      if (acctState.sortCol !== null) params.set('sort_col', String(acctState.sortCol));
+      if (acctState.sortAsc !== null) params.set('sort_asc', String(acctState.sortAsc));
+      if (acctState.sortCol2 !== null) params.set('sort_col2', String(acctState.sortCol2));
+      if (acctState.sortAsc2 !== null) params.set('sort_asc2', String(acctState.sortAsc2));
+      params.set('page', String(acctState.page));
+      params.set('page_size', String(acctState.pageSize));
+
+      const res = await fetch(`/api/accounts/${encodeURIComponent(acctState.target)}/transactions?${params.toString()}`);
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data.checking_ranges && data.account && data.account.statement_date) {
+        populateAcctPeriodMenu(data.checking_ranges);
+      }
+      renderAccountGrid(data);
+    }
+
+    function renderAccountGrid(data) {
+      const acct = data.account || {};
+      const sum = data.summary || {};
+      const sort = data.sort || {};
+      const pag = data.pagination || {};
+      const cols = data.columns || [];
+
+      acctState.sortCol = sort.col1;
+      acctState.sortAsc = sort.asc1;
+      acctState.sortCol2 = sort.col2;
+      acctState.sortAsc2 = sort.asc2;
+      acctState.totalPages = pag.total_pages || 1;
+      acctState.settingName = acct.has_credit ? 'TRANS3' : (acct.is_account ? 'TRANS1' : 'TRANS2');
+
+      document.getElementById('acct-view-title').textContent = acct.name || 'Bank Accounts';
+      const balBox = document.getElementById('acct-view-balances');
+      balBox.innerHTML =
+        `<span>Account Balance: <strong>${escapeHtml(sum.balance || '')}</strong></span>` +
+        `<span>Reconciled Balance: <strong>${escapeHtml(sum.reconciled_balance || '')}</strong></span>` +
+        `<span>Difference: <strong>${escapeHtml(sum.difference || '')}</strong></span>` +
+        (acct.credit_limit ? `<span>Credit Limit: <strong>${escapeHtml(acct.credit_limit)}</strong></span>` : '');
+
+      const colLabel = (cid) => {
+        const found = cols.find(c => c.id === cid);
+        if (found) return found.label || 'Icon';
+        return cid === 1 ? 'ID' : (cid === 2 ? 'Date' : 'SN');
+      };
+      document.getElementById('acct-sort-badge').textContent =
+        `Sorted by: ${colLabel(sort.col1)} ${sort.asc1 ? '▲' : '▼'} / ${colLabel(sort.col2)} ${sort.asc2 ? '▲' : '▼'}`;
+
+      const storedWidths = getStoredColWidths(acctState.settingName);
+      const thead = document.getElementById('acct-thead');
+      thead.innerHTML = '';
+      const htr = document.createElement('tr');
+      cols.forEach(c => {
+        const th = document.createElement('th');
+        const w = storedWidths[c.key] || c.width || 90;
+        th.style.width = `${w}px`;
+        th.className = c.align === 'right' ? 'align-right' : (c.align === 'center' ? 'align-center' : '');
+        const arrow = (c.id === sort.col1) ? (sort.asc1 ? ' ▲' : ' ▼') : '';
+        th.textContent = (c.label || '') + arrow;
+        if (c.sortable) {
+          th.onclick = () => sortAccountBy(c.id);
+        } else {
+          th.style.cursor = 'default';
+        }
+        const resizer = document.createElement('div');
+        resizer.className = 'col-resizer';
+        resizer.onclick = (ev) => ev.stopPropagation();
+        resizer.onmousedown = (ev) => startColResize(ev, th, c.key, acctState.settingName);
+        th.appendChild(resizer);
+        htr.appendChild(th);
+      });
+      thead.appendChild(htr);
+
+      const tbody = document.getElementById('acct-tbody');
+      tbody.innerHTML = '';
+      (data.rows || []).forEach(row => {
+        const tr = document.createElement('tr');
+        tr.dataset.trxId = String(row.id);
+        if (acctState.selectedId === row.id) tr.classList.add('acct-row-selected');
+        const st = row.style || {};
+        if (st.bg_color) tr.style.backgroundColor = st.bg_color;
+        if (st.fg_color) tr.style.color = st.fg_color;
+        if (st.bold) tr.style.fontWeight = '700';
+
+        tr.onclick = () => {
+          acctState.selectedId = row.id;
+          document.getElementById('acct-view-trx-btn').disabled = false;
+          tbody.querySelectorAll('tr.acct-row-selected').forEach(el => el.classList.remove('acct-row-selected'));
+          tr.classList.add('acct-row-selected');
+        };
+        tr.ondblclick = () => openTrxModal(row.id);
+
+        cols.forEach(c => {
+          const td = document.createElement('td');
+          td.className = c.align === 'right' ? 'align-right' : (c.align === 'center' ? 'align-center' : '');
+          if (c.key === 'icon') {
+            const img = document.createElement('img');
+            img.src = row.icon;
+            img.className = 'status-cell-icon';
+            img.alt = row.status || '';
+            td.appendChild(img);
+          } else {
+            const val = row[c.key] != null ? String(row[c.key]) : '';
+            td.textContent = val;
+            td.title = val;
+          }
+          tr.appendChild(td);
+        });
+        tbody.appendChild(tr);
+      });
+
+      const total = pag.total_count || 0;
+      const startN = total === 0 ? 0 : ((pag.page - 1) * pag.page_size + 1);
+      const endN = Math.min(total, pag.page * pag.page_size);
+      document.getElementById('acct-page-info').textContent = `Showing ${startN}–${endN} of ${total} transactions`;
+      document.getElementById('acct-page-num').textContent = `${pag.page || 1} / ${pag.total_pages || 1}`;
+      document.getElementById('acct-prev-btn').disabled = (pag.page || 1) <= 1;
+      document.getElementById('acct-next-btn').disabled = (pag.page || 1) >= (pag.total_pages || 1);
+    }
+
+    function startColResize(e, th, colKey, settingName) {
+      e.preventDefault();
+      e.stopPropagation();
+      const startX = e.clientX;
+      const startW = th.getBoundingClientRect().width;
+      const resizer = e.target;
+      resizer.classList.add('resizing');
+      const onMove = (mv) => {
+        const nextW = Math.max(28, Math.round(startW + (mv.clientX - startX)));
+        th.style.width = `${nextW}px`;
+      };
+      const onUp = () => {
+        resizer.classList.remove('resizing');
+        document.removeEventListener('mousemove', onMove);
+        document.removeEventListener('mouseup', onUp);
+        const finalW = Math.max(28, Math.round(th.getBoundingClientRect().width));
+        saveStoredColWidth(settingName, colKey, finalW);
+      };
+      document.addEventListener('mousemove', onMove);
+      document.addEventListener('mouseup', onUp);
+    }
+
+    function viewSelectedTransaction() {
+      if (acctState.selectedId) openTrxModal(acctState.selectedId);
+    }
+
+    async function openTrxModal(trxId) {
+      const res = await fetch(`/api/transactions/${trxId}`);
+      if (!res.ok) return;
+      const d = await res.json();
+      document.getElementById('trx-modal-title').textContent = `View Transaction #${d.id} (Read-Only)`;
+      const body = document.getElementById('trx-modal-body');
+      const colorBadge = d.color_hex
+        ? `<span style="display:inline-block;width:14px;height:14px;border-radius:3px;vertical-align:middle;background:${escapeHtml(d.color_hex)};margin-right:6px;"></span>Color ${d.color_id}`
+        : 'Default';
+      let htmlStr = `<div class="trx-detail-grid">
+        <div class="trx-detail-item"><label>Date</label><div>${escapeHtml(d.date)}${d.time ? ' ' + escapeHtml(d.time) : ''}</div></div>
+        <div class="trx-detail-item"><label>Status</label><div>${escapeHtml(d.status_label)}</div></div>
+        <div class="trx-detail-item"><label>Type</label><div>${escapeHtml(d.type)}</div></div>
+        <div class="trx-detail-item"><label>Account</label><div>${escapeHtml(d.account_name)}</div></div>
+        ${d.to_account_name ? `<div class="trx-detail-item"><label>To Account</label><div>${escapeHtml(d.to_account_name)}</div></div>` : ''}
+        <div class="trx-detail-item"><label>Payee</label><div>${escapeHtml(d.payee_name || '—')}</div></div>
+        <div class="trx-detail-item"><label>Category</label><div>${escapeHtml(d.category_name || '—')}</div></div>
+        <div class="trx-detail-item"><label>Amount</label><div>${escapeHtml(d.amount)}${d.to_amount ? ' → ' + escapeHtml(d.to_amount) : ''}</div></div>
+        ${d.fx_rate ? `<div class="trx-detail-item"><label>FX Rate</label><div>${escapeHtml(d.fx_rate)}</div></div>` : ''}
+        <div class="trx-detail-item"><label>Number</label><div>${escapeHtml(d.number || '—')}</div></div>
+        <div class="trx-detail-item"><label>Color</label><div>${colorBadge}</div></div>
+        <div class="trx-detail-item"><label>Tags</label><div>${escapeHtml((d.tags || []).join(', ') || '—')}</div></div>
+        <div class="trx-detail-item"><label>Attachments</label><div>${escapeHtml((d.attachments || []).join(', ') || '—')}</div></div>
+        <div class="trx-detail-item" style="grid-column:1 / -1;"><label>Notes</label><div>${escapeHtml(d.notes || '—')}</div></div>
+      </div>`;
+      if (d.custom_fields && d.custom_fields.length) {
+        htmlStr += '<div class="trx-detail-grid" style="margin-top:10px;">' +
+          d.custom_fields.map(cf => `<div class="trx-detail-item"><label>${escapeHtml(cf.name)}</label><div>${escapeHtml(cf.value || '—')}</div></div>`).join('') +
+          '</div>';
+      }
+      if (d.splits && d.splits.length) {
+        htmlStr += '<table class="trx-splits-table"><thead><tr><th>Split Category</th><th style="text-align:right;">Amount</th><th>Notes</th></tr></thead><tbody>' +
+          d.splits.map(sp => `<tr><td>${escapeHtml(sp.category)}</td><td style="text-align:right;">${escapeHtml(sp.amount)}</td><td>${escapeHtml(sp.notes)}</td></tr>`).join('') +
+          '</tbody></table>';
+      }
+      body.innerHTML = htmlStr;
+      document.getElementById('trx-view-modal').classList.add('open');
+    }
+
+    function closeTrxModal() {
+      document.getElementById('trx-view-modal').classList.remove('open');
     }
 
     async function logout() {

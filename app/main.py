@@ -12,6 +12,11 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 
+from app.account_viewer import (
+    get_account_transactions,
+    get_bank_accounts_payload,
+    get_transaction_detail,
+)
 from app.date_ranges import load_date_ranges
 from app.db import (
     INI_FILENAME,
@@ -403,6 +408,79 @@ def get_date_ranges(request: Request):
     password = _get_password(request)
     with open_mmb_readonly(password) as conn:
         return load_date_ranges(conn)
+
+
+@app.get("/api/bank-accounts")
+def list_bank_accounts(request: Request):
+    password = _get_password(request)
+    with open_mmb_readonly(password) as conn:
+        return get_bank_accounts_payload(conn)
+
+
+@app.get("/api/accounts/{account_target}/transactions")
+def list_account_transactions(
+    account_target: str,
+    request: Request,
+    begin_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    status: Optional[str] = None,
+    trans_code: Optional[str] = None,
+    payee_id: Optional[int] = None,
+    category_id: Optional[int] = None,
+    include_subcategories: bool = False,
+    amount_min: Optional[float] = None,
+    amount_max: Optional[float] = None,
+    number: Optional[str] = None,
+    notes: Optional[str] = None,
+    tag_id: Optional[int] = None,
+    color_id: Optional[int] = None,
+    search: Optional[str] = None,
+    sort_col: Optional[int] = None,
+    sort_asc: Optional[bool] = None,
+    sort_col2: Optional[int] = None,
+    sort_asc2: Optional[bool] = None,
+    page: int = 1,
+    page_size: int = 200,
+):
+    password = _get_password(request)
+    with open_mmb_readonly(password) as conn:
+        data = get_account_transactions(
+            conn,
+            account_target=account_target,
+            begin_date=begin_date,
+            end_date=end_date,
+            status=status,
+            trans_code=trans_code,
+            payee_id=payee_id,
+            category_id=category_id,
+            include_subcategories=include_subcategories,
+            amount_min=amount_min,
+            amount_max=amount_max,
+            number=number,
+            notes=notes,
+            tag_id=tag_id,
+            color_id=color_id,
+            search=search,
+            sort_col=sort_col,
+            sort_asc=sort_asc,
+            sort_col2=sort_col2,
+            sort_asc2=sort_asc2,
+            page=page,
+            page_size=page_size,
+        )
+        if data is None:
+            raise HTTPException(status_code=404, detail="Account not found")
+        return data
+
+
+@app.get("/api/transactions/{trans_id}")
+def read_transaction_detail(trans_id: int, request: Request):
+    password = _get_password(request)
+    with open_mmb_readonly(password) as conn:
+        detail = get_transaction_detail(conn, trans_id)
+        if detail is None:
+            raise HTTPException(status_code=404, detail="Transaction not found")
+        return detail
 
 
 @app.get("/api/reports")

@@ -1256,3 +1256,123 @@ def test_transaction_details_void_color_currency_and_header():
     pay = render_native_report(conn, "payees", begin_date="2026-03-01", end_date="2027-02-28", chart="hide")
     assert "-83.85" in pay
     assert "999" not in pay
+
+
+def test_bank_account_viewer_columns_filters_sorting_coloring_and_modal(tmp_path, monkeypatch):
+    import json
+    from sqlcipher3 import dbapi2 as sqlcipher
+    from app.db import reset_active_mmb_path
+
+    # 1. Synced MMEX icons exist
+    static_dir = Path(__file__).resolve().parent.parent / "app" / "static" / "icons"
+    for icon in ("SAVINGS_NORMAL.svg", "RECONCILED.svg", "VOID_STAT.svg", "CLEAR.svg", "TRANSFILTER_ACTIVE.svg"):
+        assert (static_dir / icon).is_file()
+
+    # 2. Build encrypted MMB with Checking + Credit Card + Savings/Term + splits + tags + custom fields + colors
+    reset_active_mmb_path()
+    mmb_path = tmp_path / "acct_viewer.mmb"
+    create_sample_db(str(mmb_path), "pass123", compat=4, force=True)
+    conn = sqlcipher.connect(str(mmb_path))
+    conn.execute("PRAGMA key = 'pass123';")
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS TAG_V1 (TAGID INT PRIMARY KEY, TAGNAME TEXT, ACTIVE INT);
+        CREATE TABLE IF NOT EXISTS TAGLINK_V1 (TAGLINKID INT PRIMARY KEY, REFTYPE TEXT, REFID INT, TAGID INT);
+        CREATE TABLE IF NOT EXISTS FIELD_V1 (FIELDID INT PRIMARY KEY, REFTYPE TEXT, DESCRIPTION TEXT, TYPE TEXT, PROPERTIES TEXT);
+        CREATE TABLE IF NOT EXISTS FIELDVALUE_V1 (FIELDVALUEID INT PRIMARY KEY, FIELDID INT, REFID INT, CONTENT TEXT);
+        CREATE TABLE IF NOT EXISTS ATTACHMENT_V1 (ATTACHMENTID INT PRIMARY KEY, REFTYPE TEXT, REFID INT, DESCRIPTION TEXT, FILENAME TEXT);
+        INSERT INTO INFOTABLE_V1 (INFOID, INFONAME, INFOVALUE) VALUES (99, 'USER_COLOR1', '255, 200, 100');
+        INSERT INTO TAG_V1 VALUES (1, 'Tax', 1);
+        INSERT INTO FIELD_V1 VALUES (1, 'Transaction', 'InvoiceRef', 'String', '{}');
+        """
+    )
+    # Add a Void transaction, a Color=1 transaction, and a future transaction on Main Checking (id=1)
+    conn.execute(
+        "INSERT INTO CHECKINGACCOUNT_V1 (TRANSID, ACCOUNTID, TOACCOUNTID, PAYEEID, TRANSCODE, TRANSAMOUNT, TOTRANSAMOUNT, STATUS, CATEGID, TRANSDATE, TRANSACTIONNUMBER, NOTES, COLOR, DELETEDTIME) "
+        "VALUES (901, 1, -1, 1, 'Withdrawal', 500.0, 500.0, 'V', 4, '2026-06-01', 'VOID-1', 'Voided', 0, '')"
+    )
+    conn.execute(
+        "INSERT INTO CHECKINGACCOUNT_V1 (TRANSID, ACCOUNTID, TOACCOUNTID, PAYEEID, TRANSCODE, TRANSAMOUNT, TOTRANSAMOUNT, STATUS, CATEGID, TRANSDATE, TRANSACTIONNUMBER, NOTES, COLOR, DELETEDTIME) "
+        "VALUES (902, 1, -1, 1, 'Withdrawal', 75.0, 75.0, '', 4, '2026-06-02', 'INV-902', 'Colored note', 1, '')"
+    )
+    conn.execute(
+        "INSERT INTO CHECKINGACCOUNT_V1 (TRANSID, ACCOUNTID, TOACCOUNTID, PAYEEID, TRANSCODE, TRANSAMOUNT, TOTRANSAMOUNT, STATUS, CATEGID, TRANSDATE, TRANSACTIONNUMBER, NOTES, COLOR, DELETEDTIME) "
+        "VALUES (903, 1, -1, 1, 'Deposit', 25.0, 25.0, '', 2, '2099-01-01', 'FUT-1', 'Future entry', 0, '')"
+    )
+    conn.execute("INSERT INTO TAGLINK_V1 VALUES (1, 'Transaction', 902, 1)")
+    conn.execute("INSERT INTO FIELDVALUE_V1 VALUES (1, 1, 902, 'INV-XYZ')")
+    conn.execute("INSERT INTO ATTACHMENT_V1 VALUES (1, 'Transaction', 902, 'Receipt', 'rec.pdf')")
+    conn.commit()
+    conn.close()
+
+    # Companion mmexini.db3 with custom LIST_TRANS1 (hide ID=1, show Notes=14, sort by Date DESC) & DO_SPECIAL_COLOR_RECONCILED=1
+    ini_path = tmp_path / "mmexini.db3"
+    create_sample_ini_db(str(ini_path), force=True)
+    import sqlite3 as _sq
+    ic = _sq.connect(str(ini_path))
+    list_pref = json.dumps({
+        "version": 1,
+        "col_id_vo": [0, 2, 4, 6, 7, 8, 10, 11, 12, 14, 16],
+        "col_width_id": [28, 70, 95, 70, 80, 120, 160, 55, 160, 140, 105, 105, 115, 100, 240, 120, 130],
+        "col_hidden_id": [1, 9, 21, 22],
+        "sort_col_id": [2, 1],
+        "sort_asc": [False, False],
+    })
+    ic.execute("INSERT INTO SETTING_V1 (SETTINGNAME, SETTINGVALUE) VALUES ('LIST_TRANS1', ?)", (list_pref,))
+    ic.execute("INSERT INTO SETTING_V1 (SETTINGNAME, SETTINGVALUE) VALUES ('DO_SPECIAL_COLOR_RECONCILED', '1')")
+    ic.commit()
+    ic.close()
+
+    monkeypatch.setenv("MMB_PATH", str(mmb_path))
+    monkeypatch.setenv("MMEX_INI_PATH", str(ini_path))
+    SESSIONS.clear()
+
+    client = TestClient(app)
+    assert client.post("/api/login", json={"password": "pass123"}).status_code == 200
+
+    # 3. /api/bank-accounts returns Checking accounts only + lookups + CHECKING_RANGE
+    ba = client.get("/api/bank-accounts").json()
+    assert ba["section"]["name"] == "Bank Accounts"
+    acct_names = [a["name"] for a in ba["accounts"]]
+    assert "Main Checking" in acct_names
+    assert "Everyday Rewards & Cashback" not in acct_names  # Credit Card excluded from Bank Accounts
+    assert len(ba["lookups"]["checking_ranges"]["ranges"]) > 5
+
+    main_id = next(a["id"] for a in ba["accounts"] if a["name"] == "Main Checking")
+
+    # 4. /api/accounts/{id}/transactions respects LIST_TRANS1, DESC sort, coloring, Void=0.00, and custom fields
+    res = client.get(f"/api/accounts/{main_id}/transactions").json()
+    col_keys = [c["key"] for c in res["columns"]]
+    assert "id" not in col_keys
+    assert "udfc01" in col_keys
+    assert res["sort"]["col1"] == 2 and res["sort"]["asc1"] is False
+    assert res["rows"][0]["id"] == 903  # 2099-01-01 first on Date DESC
+
+    row_902 = next(r for r in res["rows"] if r["id"] == 902)
+    assert row_902["style"]["bg_color"] == "rgb(255, 200, 100)"
+    assert row_902["style"]["fg_color"] == "#000000"  # luminance > 149000
+    assert row_902["style"]["bold"] is True  # unreconciled & DO_SPECIAL_COLOR_RECONCILED=1
+    assert row_902["udfc01"] == "INV-XYZ"
+
+    row_901 = next(r for r in res["rows"] if r["id"] == 901)
+    assert row_901["status"] == "V"
+    assert row_901["withdrawal"] == "" and row_901["deposit"] == ""  # Void has 0 flow
+
+    # 5. Filters & Search & Bank-All view
+    f_search = client.get(f"/api/accounts/{main_id}/transactions?search=INV-902").json()
+    assert [r["id"] for r in f_search["rows"]] == [902]
+
+    f_tag = client.get(f"/api/accounts/{main_id}/transactions?tag_id=1&color_id=1").json()
+    assert [r["id"] for r in f_tag["rows"]] == [902]
+
+    bank_all = client.get("/api/accounts/bank-all/transactions").json()
+    assert bank_all["account"]["is_account"] is False
+    assert any(c["key"] == "account" for c in bank_all["columns"])
+
+    # 6. Read-only Transaction Detail Modal API
+    det = client.get("/api/transactions/902").json()
+    assert det["id"] == 902
+    assert det["tags"] == ["Tax"]
+    assert det["attachments"] == ["Receipt"]
+    assert det["custom_fields"] == [{"name": "InvoiceRef", "value": "INV-XYZ"}]
+    assert client.get("/api/transactions/999999").status_code == 404
