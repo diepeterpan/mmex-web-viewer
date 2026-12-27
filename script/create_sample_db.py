@@ -207,17 +207,19 @@ def create_sample_db(output_path: str, password: str, compat: int = 4, force: bo
 
         # Accounts (3 Open + 1 Closed)
         accounts = [
-            (1, "Main Checking", "Checking", "CHK-1001", "Open", 2500.00, "TRUE", 1),
-            (2, "High-Yield Savings", "Checking", "SAV-2001", "Open", 10000.00, "TRUE", 1),
-            (3, "Everyday Rewards & Cashback", "Credit Card", "CC-3001", "Open", -350.00, "FALSE", 1),
-            (4, "Old Checking", "Checking", "CHK-0001", "Closed", 999.00, "FALSE", 1),
+            (1, "Main Checking", "Checking", "CHK-1001", "Open", 2500.00, "TRUE", 1, 0.0),
+            (2, "High-Yield Savings", "Checking", "SAV-2001", "Open", 10000.00, "TRUE", 1, 0.0),
+            (3, "Everyday Rewards & Cashback", "Credit Card", "CC-3001", "Open", -350.00, "FALSE", 1, 5000.00),
+            (4, "Old Checking", "Checking", "CHK-0001", "Closed", 999.00, "FALSE", 1, 0.0),
+            (5, "Petty Cash", "Cash", "CASH-01", "Open", 250.00, "FALSE", 1, 0.0),
+            (6, "12-Month Fixed Term", "Term", "TERM-01", "Open", 15000.00, "FALSE", 1, 0.0),
         ]
         cur.executemany(
             """
             INSERT INTO ACCOUNTLIST_V1 (
                 ACCOUNTID, ACCOUNTNAME, ACCOUNTTYPE, ACCOUNTNUM, STATUS,
-                INITIALBAL, INITIALDATE, FAVORITEACCT, CURRENCYID
-            ) VALUES (?, ?, ?, ?, ?, ?, '2024-01-01', ?, ?)
+                INITIALBAL, INITIALDATE, FAVORITEACCT, CURRENCYID, CREDITLIMIT
+            ) VALUES (?, ?, ?, ?, ?, ?, '2024-01-01', ?, ?, ?)
             """,
             accounts,
         )
@@ -288,6 +290,10 @@ def create_sample_db(output_path: str, password: str, compat: int = 4, force: bo
         # ISO-timestamped split transaction (1 month ago) to exercise substr(TRANSDATE,1,10) & SPLITTRANSACTIONS_V1
         split_tid = tid
         txns.append((split_tid, 1, -1, 3, "Withdrawal", 95.00, "R", "Split groceries & utilities", -1, f"{_months_ago(today, 1, 12)}T14:30:00", 95.00))
+        tid += 1
+        txns.append((tid, 5, -1, 5, "Withdrawal", 18.50, "R", "Coffee & snacks", 5, f"{_months_ago(today, 0, 5)}T09:15:00", 18.50))
+        tid += 1
+        txns.append((tid, 6, -1, 1, "Deposit", 62.50, "R", "Monthly term interest", 2, f"{_months_ago(today, 0, 1)}T08:00:00", 62.50))
 
         cur.executemany(
             """

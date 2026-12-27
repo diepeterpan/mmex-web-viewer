@@ -143,8 +143,11 @@
     #account-view { display: none; flex: 1; flex-direction: column; min-height: 0; background: #fff; }
     .acct-header { padding: 10px 14px 6px; border-bottom: 1px solid #e2e8f0; background: #fff; }
     .acct-header h3 { font-size: 16px; color: #0f172a; margin-bottom: 3px; }
-    .acct-balances { display: flex; flex-wrap: wrap; gap: 14px; font-size: 12px; color: #475569; }
+    .acct-balances { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; font-size: 12px; color: #475569; }
     .acct-balances strong { color: #0f172a; font-variant-numeric: tabular-nums; }
+    .acct-credit-meter { display: inline-flex; align-items: center; gap: 6px; }
+    .acct-credit-bar { width: 84px; height: 8px; background: #e2e8f0; border-radius: 999px; overflow: hidden; border: 1px solid #cbd5e1; }
+    .acct-credit-fill { height: 100%; border-radius: 999px; transition: width 0.2s ease; }
     .acct-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px; background: #f8fafc; border-bottom: 1px solid #e2e8f0; font-size: 13px; }
     .acct-toolbar label { display: flex; align-items: center; gap: 5px; color: #475569; font-weight: 500; }
     .acct-toolbar input[type="date"], .acct-toolbar input[type="search"] { padding: 5px 8px; border: 1px solid #cbd5e1; border-radius: 6px; background: #fff; color: #1e293b; font-size: 13px; font-family: inherit; }
@@ -1298,21 +1301,26 @@
       controls.appendChild(toggleBtn);
       sidebar.appendChild(controls);
 
-      // 0. Bank Accounts (Checking) section above Reports (mirrors MMEX Desktop)
+      // 0. Account Viewer sections above Reports (Bank, Credit Card, Cash, Term — mirrors MMEX Desktop)
       try {
         const bankRes = await fetch('/api/bank-accounts');
         if (bankRes.ok) {
           const bankData = await bankRes.json();
           initAccountLookups(bankData.lookups || {});
-          const bankAccts = bankData.accounts || [];
-          const sec = bankData.section || { id: 'bank-all', name: 'Bank Accounts', icon: '/static/icons/SAVINGS_NORMAL.svg', saved_defaults: {} };
-          if (bankAccts.length > 0) {
-            const { det: bankRoot, childrenBox: bankBody } = createRootDetails(
+          const sections = Array.isArray(bankData.sections)
+            ? bankData.sections
+            : (bankData.accounts && bankData.accounts.length > 0
+                ? [{ ...(bankData.section || { id: 'bank-all', name: 'Bank Accounts', icon: '/static/icons/SAVINGS_NORMAL.svg', saved_defaults: {} }), accounts: bankData.accounts }]
+                : []);
+          sections.forEach(sec => {
+            const secAccts = sec.accounts || [];
+            if (secAccts.length === 0) return;
+            const { det: secRoot, childrenBox: secBody } = createRootDetails(
               sec.name,
               sec.icon,
-              bankAccts.length
+              secAccts.length
             );
-            const sum = bankRoot.querySelector('summary');
+            const sum = secRoot.querySelector('summary');
             const labelSpan = sum.querySelectorAll('span')[1];
             if (labelSpan) {
               labelSpan.className = 'summary-link';
@@ -1322,11 +1330,11 @@
                 e.stopPropagation();
                 document.querySelectorAll('.nav-item, .summary-link').forEach(b => b.classList.remove('active'));
                 labelSpan.classList.add('active');
-                selectAccountView('bank-all', sec.saved_defaults || {});
+                selectAccountView(sec.id, sec.saved_defaults || {});
                 document.getElementById('sidebar').classList.remove('open');
               };
             }
-            bankAccts.forEach(acc => {
+            secAccts.forEach(acc => {
               const btn = document.createElement('button');
               btn.className = 'nav-item';
               btn.dataset.search = `${sec.name} ${acc.name}`.toLowerCase();
@@ -1340,10 +1348,10 @@
                 selectAccountView(String(acc.id), acc.saved_defaults || {});
                 document.getElementById('sidebar').classList.remove('open');
               };
-              bankBody.appendChild(btn);
+              secBody.appendChild(btn);
             });
-            sidebar.appendChild(bankRoot);
-          }
+            sidebar.appendChild(secRoot);
+          });
         }
       } catch (err) {}
 
@@ -1939,13 +1947,26 @@
       acctState.columns = cols;
       acctState.allRows = data.rows || [];
 
-      document.getElementById('acct-view-title').textContent = acct.name || 'Bank Accounts';
+      document.getElementById('acct-view-title').textContent = acct.name || 'Account';
       const balBox = document.getElementById('acct-view-balances');
+      let creditHtml = '';
+      if (sum.credit_limit || acct.credit_limit) {
+        const limitTxt = sum.credit_limit || acct.credit_limit;
+        creditHtml += `<span>Credit Limit: <strong>${escapeHtml(limitTxt)}</strong></span>`;
+        if (sum.available_credit !== undefined) {
+          creditHtml += `<span>Available Credit: <strong>${escapeHtml(sum.available_credit)}</strong></span>`;
+        }
+        if (typeof sum.credit_usage_pct === 'number') {
+          const pct = Math.max(0, Math.min(100, sum.credit_usage_pct));
+          const barColor = pct >= 85 ? '#dc2626' : (pct >= 60 ? '#d97706' : '#16a34a');
+          creditHtml += `<span class="acct-credit-meter" title="Credit Used: ${pct}%"><span class="acct-credit-bar"><span class="acct-credit-fill" style="width:${pct}%;background:${barColor}"></span></span><strong>${pct}%</strong></span>`;
+        }
+      }
       balBox.innerHTML =
         `<span>Account Balance: <strong>${escapeHtml(sum.balance || '')}</strong></span>` +
         `<span>Reconciled Balance: <strong>${escapeHtml(sum.reconciled_balance || '')}</strong></span>` +
         `<span>Difference: <strong>${escapeHtml(sum.difference || '')}</strong></span>` +
-        (acct.credit_limit ? `<span>Credit Limit: <strong>${escapeHtml(acct.credit_limit)}</strong></span>` : '');
+        creditHtml;
 
       const colLabel = (cid) => {
         const found = cols.find(c => c.id === cid);

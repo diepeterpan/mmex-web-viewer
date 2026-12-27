@@ -88,7 +88,7 @@ def test_sqlcipher_v3_fallback(tmp_path, monkeypatch):
     with open_mmb_readonly("v3pass") as conn:
         cur = conn.cursor()
         cur.execute("SELECT COUNT(*) FROM ACCOUNTLIST_V1")
-        assert cur.fetchone()[0] == 4
+        assert cur.fetchone()[0] == 6
 
 
 def test_db_settings_loading_and_fallbacks(sample_mmb):
@@ -265,7 +265,7 @@ def test_native_tree_manifest_conditions_and_reports(auth_client, sample_mmb):
 
 def test_accounts_endpoint_and_flow_report_params(auth_client):
     accts = auth_client.get("/api/accounts").json()["accounts"]
-    assert len(accts) == 3
+    assert len(accts) == 5
     assert any(a["name"] == "Main Checking" and a["favorite"] is True for a in accts)
 
     # Cash Flow Daily: forward_months=3, BILLSDEPOSITS_V1 projection, ApexCharts, Chart Show/Hide
@@ -335,8 +335,8 @@ def test_native_conditional_budgets_and_stocks(tmp_path, monkeypatch):
         INSERT INTO BUDGETYEAR_V1 VALUES (1, '2026');
         INSERT INTO BUDGETTABLE_V1 VALUES (1, 1, 4, 'Monthly', 500.0);
         INSERT INTO ACCOUNTLIST_V1 (ACCOUNTID, ACCOUNTNAME, ACCOUNTTYPE, STATUS, INITIALBAL, FAVORITEACCT, CURRENCYID)
-            VALUES (5, 'Brokerage', 'Investment', 'Open', 0, 'FALSE', 1);
-        INSERT INTO STOCK_V1 VALUES (1, 5, 'Acme Index', 'ACME', 10, 125.5);
+            VALUES (50, 'Brokerage', 'Investment', 'Open', 0, 'FALSE', 1);
+        INSERT INTO STOCK_V1 VALUES (1, 50, 'Acme Index', 'ACME', 10, 125.5);
         """
     )
     conn.commit()
@@ -413,7 +413,7 @@ def test_custom_reports_and_date_filtering(auth_client):
         f"/api/reports/custom/5?begin_date={month_start}&end_date={month_end}"
     )
     assert r5_month.status_code == 200
-    assert "Transactions: 6" in r5_month.text
+    assert "Transactions: 8" in r5_month.text
     assert format_mmex_date(month_start, "%d/%m/%Y") in r5_month.text
 
 
@@ -1519,3 +1519,136 @@ def test_account_viewer_saved_filter_restoration_and_escape_html(tmp_path, monke
         < fn_body.index("trx-notes-colour-row")
         < fn_body.index("trx-notes-box")
     )
+
+
+def test_credit_card_cash_term_account_sections_and_navigator_settings(auth_client, tmp_path, monkeypatch):
+    """Account Viewer supports Bank, Credit Card, Cash & Term sections, icons, group views, Credit bar, and NAVIGATOR_SETTINGS."""
+    import json
+    from sqlcipher3 import dbapi2 as sqlcipher
+    from app.db import reset_active_mmb_path
+
+    # 1. Sample DB has all 4 account types -> all 4 sections in MMEX default order
+    ba = auth_client.get("/api/bank-accounts").json()
+    sections = ba["sections"]
+    assert [s["id"] for s in sections] == ["bank-all", "credit-card-all", "cash-all", "term-all"]
+    assert [s["name"] for s in sections] == [
+        "Bank Accounts",
+        "Credit Card Accounts",
+        "Cash Accounts",
+        "Term Accounts",
+    ]
+    assert [s["icon"] for s in sections] == [
+        "/static/icons/SAVINGS_NORMAL.svg",
+        "/static/icons/CC_NORMAL.svg",
+        "/static/icons/CASH_NORMAL.svg",
+        "/static/icons/TERM_NORMAL.svg",
+    ]
+    assert [s["group_id"] for s in sections] == [-5, -6, -4, -8]
+
+    # Backward-compatible keys still present
+    assert ba["section"]["id"] == "bank-all"
+    assert len(ba["accounts"]) >= 1
+
+    # 2. Credit Card individual account uses LIST_TRANS3 + credit_limit + available_credit + credit_usage_pct
+    cc_acct = sections[1]["accounts"][0]
+    assert cc_acct["icon"] == "/static/icons/CC_NORMAL.svg"
+    cc_tx = auth_client.get(f"/api/accounts/{cc_acct['id']}/transactions?page_size=0").json()
+    assert cc_tx["account"]["has_credit"] is True
+    assert cc_tx["summary"]["credit_limit"] is not None
+    assert cc_tx["summary"]["available_credit"] is not None
+    assert isinstance(cc_tx["summary"]["credit_usage_pct"], float)
+    assert any(c["key"] == "credit" for c in cc_tx["columns"])
+
+    # 3. Combined group views for credit-card-all, cash-all, term-all
+    for target_id, expected_title in [
+        ("credit-card-all", "Credit Card Accounts"),
+        ("cash-all", "Cash Accounts"),
+        ("term-all", "Term Accounts"),
+    ]:
+        grp = auth_client.get(f"/api/accounts/{target_id}/transactions?page_size=0").json()
+        assert grp["account"]["id"] == target_id
+        assert grp["account"]["name"] == expected_title
+        assert grp["account"]["is_account"] is False
+        assert len(grp["rows"]) >= 1
+
+    # 4. UI checks for generic sections loop and Credit Card usage bar
+    idx_html = auth_client.get("/").text
+    assert "bankData.sections" in idx_html
+    assert "acct-credit-meter" in idx_html
+    assert "Available Credit:" in idx_html
+
+    # 5. Isolated DB: empty sections hidden + NAVIGATOR_SETTINGS custom order/rename/active + CHECK_FILTER_DEDICATED_-6/-4/-8
+    reset_active_mmb_path()
+    tmp_db = tmp_path / "test_multi_acct_sections.mmb"
+    create_sample_db(str(tmp_db), "secret99", compat=4, force=True)
+    conn = sqlcipher.connect(str(tmp_db))
+    conn.execute("PRAGMA key = 'secret99'")
+    conn.execute("DELETE FROM CHECKINGACCOUNT_V1")
+    conn.execute("DELETE FROM ACCOUNTLIST_V1")
+    conn.executemany(
+        "INSERT INTO ACCOUNTLIST_V1 (ACCOUNTID, ACCOUNTNAME, ACCOUNTTYPE, STATUS, INITIALBAL, FAVORITEACCT, CURRENCYID, CREDITLIMIT) VALUES (?, ?, ?, ?, ?, 'FALSE', 1, ?)",
+        [
+            (10, "Visa Platinum", "Credit Card", "Open", -1000.0, 4000.0),
+            (11, "Closed Card", "Credit Card", "Closed", 0.0, 1000.0),
+            (12, "Wallet Cash", "Cash", "Open", 120.0, 0.0),
+            (13, "Fixed Deposit", "Term", "Open", 5000.0, 0.0),
+        ],
+    )
+    conn.execute(
+        "INSERT INTO CHECKINGACCOUNT_V1 (TRANSID, ACCOUNTID, TOACCOUNTID, PAYEEID, TRANSCODE, TRANSAMOUNT, STATUS, CATEGID, TRANSDATE, TOTRANSAMOUNT) VALUES (?, ?, -1, -1, ?, ?, 'R', -1, '2026-12-01', ?)",
+        (100, 10, "Withdrawal", 250.0, 250.0),
+    )
+    conn.execute(
+        "INSERT INTO INFOTABLE_V1 (INFOID, INFONAME, INFOVALUE) VALUES (500, ?, ?)",
+        ("CHECK_FILTER_DEDICATED_-6", json.dumps({"FILTER_ID": 2, "FILTER_DATE_BEGIN": "2026-12-01", "FILTER_DATE_END": "2026-12-31"})),
+    )
+    conn.execute(
+        "INSERT INTO INFOTABLE_V1 (INFOID, INFONAME, INFOVALUE) VALUES (501, ?, ?)",
+        ("CHECK_FILTER_DEDICATED_-4", json.dumps({"FILTER_ID": 1, "FILTER_DATE": "Current Month"})),
+    )
+    conn.execute(
+        "INSERT INTO INFOTABLE_V1 (INFOID, INFONAME, INFOVALUE) VALUES (502, ?, ?)",
+        ("CHECK_FILTER_DEDICATED_-8", json.dumps({"FILTER_ID": 1, "FILTER_DATE": "All"})),
+    )
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setenv("MMB_PATH", str(tmp_db))
+    reset_active_mmb_path()
+    assert auth_client.post("/api/login", json={"password": "secret99"}).status_code == 200
+
+    ba2 = auth_client.get("/api/bank-accounts").json()
+    # Checking has 0 accounts -> hidden automatically!
+    assert [s["id"] for s in ba2["sections"]] == ["credit-card-all", "cash-all", "term-all"]
+    cc_sec = ba2["sections"][0]
+    assert cc_sec["saved_defaults"]["filter_mode"] == "picker"
+    assert cc_sec["saved_defaults"]["begin_date"] == "2026-12-01"
+    assert ba2["sections"][1]["saved_defaults"]["filter_date"] == "Current Month"
+    assert ba2["sections"][2]["saved_defaults"]["filter_date"] == "All"
+    # Closed Credit Card uses ACCOUNT_CLOSED.svg
+    closed_cc = next(a for a in cc_sec["accounts"] if a["id"] == 11)
+    assert closed_cc["icon"] == "/static/icons/ACCOUNT_CLOSED.svg"
+
+    # Credit Card 10: initial -1000 - 250 withdrawal = -1250 balance, limit 4000 -> available 2750, usage 31.2%
+    cc10 = auth_client.get("/api/accounts/10/transactions?page_size=0").json()
+    assert cc10["summary"]["credit_usage_pct"] == 31.2
+
+    # Apply NAVIGATOR_SETTINGS: put Term first, rename Credit Card, hide Cash (active=False)
+    conn2 = sqlcipher.connect(str(tmp_db))
+    conn2.execute("PRAGMA key = 'secret99'")
+    nav_cfg = {
+        "data": [
+            {"id": 4, "name": "Term Deposits", "seq_no": 1, "active": True},
+            {"id": 2, "name": "Cards", "seq_no": 2, "active": True},
+            {"id": 0, "name": "Cash Accounts", "seq_no": 3, "active": False},
+        ]
+    }
+    conn2.execute("INSERT INTO INFOTABLE_V1 (INFOID, INFONAME, INFOVALUE) VALUES (503, 'NAVIGATOR_SETTINGS', ?)", (json.dumps(nav_cfg),))
+    conn2.commit()
+    conn2.close()
+
+    ba3 = auth_client.get("/api/bank-accounts").json()
+    assert [s["id"] for s in ba3["sections"]] == ["term-all", "credit-card-all"]
+    assert [s["name"] for s in ba3["sections"]] == ["Term Deposits", "Cards"]
+    term_grp = auth_client.get("/api/accounts/term-all/transactions?page_size=0").json()
+    assert term_grp["account"]["name"] == "Term Deposits"

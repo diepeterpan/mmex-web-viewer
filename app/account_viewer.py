@@ -185,8 +185,87 @@ def _extract_check_filter_defaults(
     return res
 
 
+_ACCOUNT_SECTIONS: List[Dict[str, Any]] = [
+    {
+        "type_id": 1,  # mmNavigatorItem::TYPE_ID_CHECKING
+        "group_id": -5,
+        "id": "bank-all",
+        "account_type": "Checking",
+        "name": "Bank Accounts",
+        "icon": "/static/icons/SAVINGS_NORMAL.svg",
+    },
+    {
+        "type_id": 2,  # mmNavigatorItem::TYPE_ID_CREDIT_CARD
+        "group_id": -6,
+        "id": "credit-card-all",
+        "account_type": "Credit Card",
+        "name": "Credit Card Accounts",
+        "icon": "/static/icons/CC_NORMAL.svg",
+    },
+    {
+        "type_id": 0,  # mmNavigatorItem::TYPE_ID_CASH
+        "group_id": -4,
+        "id": "cash-all",
+        "account_type": "Cash",
+        "name": "Cash Accounts",
+        "icon": "/static/icons/CASH_NORMAL.svg",
+    },
+    {
+        "type_id": 4,  # mmNavigatorItem::TYPE_ID_TERM
+        "group_id": -8,
+        "id": "term-all",
+        "account_type": "Term",
+        "name": "Term Accounts",
+        "icon": "/static/icons/TERM_NORMAL.svg",
+    },
+]
+
+_SECTION_BY_TARGET: Dict[str, Dict[str, Any]] = {s["id"]: s for s in _ACCOUNT_SECTIONS}
+_SECTION_BY_TYPE: Dict[str, Dict[str, Any]] = {s["account_type"]: s for s in _ACCOUNT_SECTIONS}
+
+
+def _resolve_navigator_sections(infotable: Dict[str, str]) -> List[Dict[str, Any]]:
+    """Apply optional INFOTABLE_V1.NAVIGATOR_SETTINGS order, name, and active flags."""
+    info_upper = {k.upper(): v for k, v in (infotable or {}).items()}
+    raw_nav = info_upper.get("NAVIGATOR_SETTINGS")
+    overrides: Dict[int, Dict[str, Any]] = {}
+    if raw_nav:
+        try:
+            doc = json.loads(raw_nav)
+            items = doc.get("data") if isinstance(doc, dict) else None
+            if isinstance(items, list):
+                for entry in items:
+                    if not isinstance(entry, dict):
+                        continue
+                    eid = entry.get("id")
+                    if isinstance(eid, int):
+                        overrides[eid] = entry
+        except (json.JSONDecodeError, TypeError):
+            pass
+
+    resolved: List[Dict[str, Any]] = []
+    for idx, base in enumerate(_ACCOUNT_SECTIONS):
+        item = dict(base)
+        item["default_idx"] = idx
+        item["seq_no"] = idx
+        item["active"] = True
+        ov = overrides.get(base["type_id"])
+        if ov:
+            ov_name = str(ov.get("name") or "").strip()
+            if ov_name:
+                item["name"] = ov_name
+            if isinstance(ov.get("seq_no"), int):
+                item["seq_no"] = ov["seq_no"]
+            if isinstance(ov.get("active"), bool):
+                item["active"] = ov["active"]
+        resolved.append(item)
+
+    resolved.sort(key=lambda x: (x["seq_no"], x["default_idx"]))
+    return resolved
+
+
 def get_bank_accounts_payload(conn) -> Dict[str, Any]:
-    """Return Bank Accounts (Checking) tree items, icons, and filter lookups."""
+    """Return Account Viewer sections (Bank, Credit Card, Cash, Term), icons, and filter lookups."""
     settings = load_db_settings(conn)
     cur = conn.cursor()
     view_mode = (settings.get("view_accounts") or "All").strip().lower()
@@ -218,17 +297,24 @@ def get_bank_accounts_payload(conn) -> Dict[str, Any]:
 
     checking_ranges = load_checking_date_ranges(conn)
 
-    accounts: List[Dict[str, Any]] = []
+    accounts_by_type: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    supported_types = tuple(_SECTION_BY_TYPE.keys())
     if _table_exists(cur, "ACCOUNTLIST_V1"):
+        ph = ",".join("?" for _ in supported_types)
         cur.execute(
-            """
-            SELECT ACCOUNTID, ACCOUNTNAME, STATUS, CURRENCYID, CREDITLIMIT, FAVORITEACCT, STATEMENTDATE
+            f"""
+            SELECT ACCOUNTID, ACCOUNTNAME, ACCOUNTTYPE, STATUS, CURRENCYID, CREDITLIMIT, FAVORITEACCT, STATEMENTDATE
             FROM ACCOUNTLIST_V1
-            WHERE ACCOUNTTYPE = 'Checking'
+            WHERE ACCOUNTTYPE IN ({ph})
             ORDER BY ACCOUNTNAME COLLATE NOCASE
-            """
+            """,
+            supported_types,
         )
         for r in cur.fetchall():
+            atype = str(r["ACCOUNTTYPE"] or "")
+            sec_meta = _SECTION_BY_TYPE.get(atype)
+            if not sec_meta:
+                continue
             status = str(r["STATUS"] or "Open")
             fav = str(r["FAVORITEACCT"] or "").strip().upper() == "TRUE"
             if view_mode == "open" and status != "Open":
@@ -240,12 +326,13 @@ def get_bank_accounts_payload(conn) -> Dict[str, Any]:
             aid = int(r["ACCOUNTID"])
             stmt_date = str(r["STATEMENTDATE"] or "")[:10]
             acct_ranges = load_checking_date_ranges(conn, stmt_date) if stmt_date else checking_ranges
-            accounts.append(
+            accounts_by_type[atype].append(
                 {
                     "id": aid,
                     "name": str(r["ACCOUNTNAME"] or ""),
+                    "account_type": atype,
                     "status": status,
-                    "icon": "/static/icons/ACCOUNT_CLOSED.svg" if status == "Closed" else "/static/icons/SAVINGS_NORMAL.svg",
+                    "icon": "/static/icons/ACCOUNT_CLOSED.svg" if status == "Closed" else sec_meta["icon"],
                     "currency_id": int(r["CURRENCYID"] or -1),
                     "credit_limit": float(r["CREDITLIMIT"] or 0),
                     "favorite": fav,
@@ -261,21 +348,48 @@ def get_bank_accounts_payload(conn) -> Dict[str, Any]:
                 }
             )
 
-    return {
-        "section": {
-            "id": "bank-all",
-            "name": "Bank Accounts",
-            "icon": "/static/icons/SAVINGS_NORMAL.svg",
+    nav_sections = _resolve_navigator_sections(infotable)
+    visible_sections: List[Dict[str, Any]] = []
+    bank_section_fallback: Optional[Dict[str, Any]] = None
+
+    for sec in nav_sections:
+        sec_accounts = accounts_by_type.get(sec["account_type"], [])
+        sec_obj = {
+            "id": sec["id"],
+            "account_type": sec["account_type"],
+            "group_id": sec["group_id"],
+            "name": sec["name"],
+            "icon": sec["icon"],
             "saved_defaults": _extract_check_filter_defaults(
                 infotable,
-                -5,
+                sec["group_id"],
                 use_per_account_filter=use_per_acct,
                 checking_ranges=checking_ranges,
                 payee_id_by_name=payee_id_by_name,
                 cat_id_by_fullname=cat_id_by_fullname,
             ),
+            "accounts": sec_accounts,
+        }
+        if sec["id"] == "bank-all":
+            bank_section_fallback = {
+                "id": sec_obj["id"],
+                "name": sec_obj["name"],
+                "icon": sec_obj["icon"],
+                "saved_defaults": sec_obj["saved_defaults"],
+            }
+        # Mirror mmFrame.cpp:1143-1150: hide empty or inactive account sections
+        if sec["active"] and sec_accounts:
+            visible_sections.append(sec_obj)
+
+    return {
+        "sections": visible_sections,
+        "section": bank_section_fallback or {
+            "id": "bank-all",
+            "name": "Bank Accounts",
+            "icon": "/static/icons/SAVINGS_NORMAL.svg",
+            "saved_defaults": {},
         },
-        "accounts": accounts,
+        "accounts": accounts_by_type.get("Checking", []),
         "lookups": {
             "payees": payees,
             "categories": categories,
@@ -349,19 +463,24 @@ def get_account_transactions(
         return None
 
     target = (account_target or "").strip()
-    is_bank_all = target.lower() == "bank-all"
+    group_meta = _SECTION_BY_TARGET.get(target.lower())
+    is_group_view = group_meta is not None
     acct_info: Optional[Dict[str, Any]] = None
     target_ids: List[int] = []
 
-    if is_bank_all:
-        cur.execute("SELECT ACCOUNTID, INITIALBAL, CURRENCYID, CREDITLIMIT FROM ACCOUNTLIST_V1 WHERE ACCOUNTTYPE = 'Checking'")
+    if is_group_view:
+        cur.execute(
+            "SELECT ACCOUNTID, INITIALBAL, CURRENCYID, CREDITLIMIT FROM ACCOUNTLIST_V1 WHERE ACCOUNTTYPE = ?",
+            (group_meta["account_type"],),
+        )
         all_chk = cur.fetchall()
         target_ids = [int(r["ACCOUNTID"]) for r in all_chk]
         setting_name = "TRANS2"
         is_account = False
         has_credit = False
         acct_currency = settings["base_currency"]
-        account_title = "Bank Accounts"
+        nav_sections = {s["id"]: s for s in _resolve_navigator_sections(settings.get("infotable") or {})}
+        account_title = (nav_sections.get(group_meta["id"]) or group_meta)["name"]
         statement_date = ""
     else:
         if not target.isdigit():
@@ -741,7 +860,7 @@ def get_account_transactions(
         page_rows = filtered[start_idx:start_idx + p_size]
 
     # Row coloring matching JournalList::OnGetItemAttr & mmImage.cpp:191-196
-    alt_bg = "#E0E7F0" if is_bank_all else "#F0F5EB"
+    alt_bg = "#E0E7F0" if is_group_view else "#F0F5EB"
     future_fg = "#7486A8"
     out_rows: List[Dict[str, Any]] = []
     for idx, row in enumerate(page_rows):
@@ -799,6 +918,20 @@ def get_account_transactions(
         )
 
     diff_bal = running_bal - reconciled_bal
+    summary_payload: Dict[str, Any] = {
+        "balance": format_currency(running_bal, acct_currency, True),
+        "reconciled_balance": format_currency(reconciled_bal, acct_currency, True),
+        "difference": format_currency(diff_bal, acct_currency, True),
+    }
+    if has_credit:
+        avail_credit = credit_limit + running_bal
+        used_pct = 0.0
+        if credit_limit > 0 and running_bal < 0:
+            used_pct = min(100.0, max(0.0, (-running_bal / credit_limit) * 100.0))
+        summary_payload["credit_limit"] = format_currency(credit_limit, acct_currency, True)
+        summary_payload["available_credit"] = format_currency(avail_credit, acct_currency, True)
+        summary_payload["credit_usage_pct"] = round(used_pct, 1)
+
     return {
         "account": {
             "id": target,
@@ -808,11 +941,7 @@ def get_account_transactions(
             "has_credit": has_credit,
             "credit_limit": format_currency(credit_limit, acct_currency, True) if has_credit else None,
         },
-        "summary": {
-            "balance": format_currency(running_bal, acct_currency, True),
-            "reconciled_balance": format_currency(reconciled_bal, acct_currency, True),
-            "difference": format_currency(diff_bal, acct_currency, True),
-        },
+        "summary": summary_payload,
         "columns": list_prefs["columns"],
         "sort": {
             "col1": p_sort_col,
