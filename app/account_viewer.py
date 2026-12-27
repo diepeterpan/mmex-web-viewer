@@ -953,19 +953,30 @@ def get_transaction_detail(conn, trans_id: int) -> Optional[Dict[str, Any]]:
     except (ValueError, TypeError):
         color_id = 0
     color_hex = user_colors.get(color_id, "") if 1 <= color_id <= 7 else ""
+    weekday = ""
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", tdate):
+        try:
+            weekday = date.fromisoformat(tdate).strftime("%A")
+        except ValueError:
+            weekday = ""
+    is_advanced = (tcode == "Transfer" and abs(to_amt - amt) > 1e-9)
 
     return {
         "id": trans_id,
         "date": format_mmex_date(tdate, date_fmt),
         "time": ttime,
+        "weekday": weekday,
         "status": tstatus,
         "status_label": _STATUS_LABELS.get(tstatus.upper(), tstatus or "Unreconciled"),
         "type": tcode,
+        "advanced": is_advanced,
         "account_name": str(r["ACCOUNTNAME"] or ""),
         "to_account_name": str(r["TOACCOUNTNAME"] or ""),
         "currency_symbol": str(r["CURRENCY_SYMBOL"] or ""),
         "amount": format_currency(amt, row_cur, with_symbol=True),
+        "amount_plain": format_currency(amt, row_cur, with_symbol=False),
         "to_amount": format_currency(to_amt, to_cur if r["T_SCALE"] else row_cur, with_symbol=True) if tcode == "Transfer" else "",
+        "to_amount_plain": format_currency(to_amt, to_cur if r["T_SCALE"] else row_cur, with_symbol=False) if is_advanced else "",
         "fx_rate": f"{(to_amt / amt):.4f}" if (tcode == "Transfer" and amt > 0 and abs(to_amt - amt) > 1e-9) else "",
         "payee_name": str(r["PAYEENAME"] or ""),
         "category_name": "Split Category" if splits else (cat_fullnames.get(cid, "") if cid > 0 else ""),

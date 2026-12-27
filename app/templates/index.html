@@ -181,19 +181,27 @@
     .status-cell-icon { width: 16px; height: 16px; vertical-align: middle; }
     .status-bullet-empty { display: inline-block; width: 14px; height: 14px; border-radius: 50%; background: #ffffff; border: 1px solid #cbd5e1; vertical-align: middle; }
     .acct-footer { display: flex; align-items: center; justify-content: space-between; padding: 7px 14px; background: #f8fafc; border-top: 1px solid #e2e8f0; font-size: 12px; color: #475569; }
-    .trx-fieldset { border: 1px solid #cbd5e1; border-radius: 6px; padding: 12px 14px; margin: 0; }
-    .trx-fieldset legend { font-size: 12px; font-weight: 700; color: #334155; padding: 0 6px; }
-    .trx-form-row { display: grid; grid-template-columns: 125px 1fr; align-items: center; gap: 8px 12px; margin-bottom: 8px; }
-    .trx-form-row.top-align { align-items: start; }
-    .trx-form-label { font-size: 12px; font-weight: 600; color: #334155; }
+    .trx-fieldset { border: none; border-radius: 10px; background: #f3f4f6; padding: 14px 16px; margin: 0; }
+    .trx-fieldset legend { font-size: 12px; font-weight: 500; color: #334155; padding: 0 4px 4px; margin-left: -4px; }
+    .trx-form-row { display: grid; grid-template-columns: 92px 1fr; align-items: center; gap: 6px 12px; margin-bottom: 9px; }
+    .trx-form-label { font-size: 13px; color: #1e293b; font-weight: 700; }
+    .trx-form-label.regular { font-weight: 400; }
     .trx-form-control {
-      width: 100%; padding: 5px 8px; border: 1px solid #cbd5e1; border-radius: 5px;
-      background: #f8fafc; color: #0f172a; font-size: 13px; font-family: inherit;
+      width: 100%; padding: 5px 9px; border: 1px solid #cbd5e1; border-radius: 6px;
+      background: #ffffff; color: #0f172a; font-size: 13px; font-family: inherit;
     }
-    textarea.trx-form-control { min-height: 68px; resize: vertical; line-height: 1.4; }
-    .trx-inline-group { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-    .trx-inline-group .trx-form-control { flex: 1; min-width: 120px; }
-    .trx-split-check { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: #334155; white-space: nowrap; }
+    .trx-form-control.pill { background: #e5e7eb; border-color: #d1d5db; }
+    .trx-notes-colour-row { display: flex; align-items: center; justify-content: space-between; margin: 10px 0 8px; }
+    .trx-colour-group { display: inline-flex; align-items: center; gap: 10px; }
+    .trx-colour-swatch { display: inline-block; width: 28px; height: 26px; border-radius: 6px; border: 1px solid #cbd5e1; }
+    textarea.trx-notes-box {
+      width: 100%; min-height: 112px; padding: 7px 9px; border: 1px solid #cbd5e1; border-radius: 4px;
+      background: #ffffff; color: #0f172a; font-size: 13px; font-family: inherit; resize: vertical; line-height: 1.4;
+    }
+    .trx-inline-group { display: flex; align-items: center; gap: 10px; }
+    .trx-inline-group .trx-form-control { flex: 1; min-width: 90px; }
+    .trx-weekday { font-size: 13px; color: #1e293b; white-space: nowrap; }
+    .trx-split-check { display: inline-flex; align-items: center; gap: 5px; font-size: 13px; color: #1e293b; white-space: nowrap; }
     .mmex-modal-backdrop {
       display: none; position: fixed; inset: 0; z-index: 100;
       background: rgba(15, 23, 42, 0.48); align-items: center; justify-content: center; padding: 16px;
@@ -203,10 +211,12 @@
       background: #fff; border-radius: 10px; box-shadow: 0 16px 40px rgba(0,0,0,0.22);
       width: 100%; max-width: 640px; max-height: 90vh; display: flex; flex-direction: column; overflow: hidden;
     }
+    .mmex-modal.trx-modal-compact { max-width: 440px; }
     .mmex-modal-head { display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; background: #0f172a; color: #fff; border-bottom: 3px solid var(--mmex-green); }
     .mmex-modal-head h3 { font-size: 15px; }
     .mmex-modal-body { padding: 14px 16px; overflow-y: auto; font-size: 13px; }
     .mmex-modal-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 10px 16px; background: #f8fafc; border-top: 1px solid #e2e8f0; }
+    .mmex-modal-foot.trx-modal-foot-center { justify-content: center; }
     .filter-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px 14px; }
     .filter-field label { display: block; font-size: 12px; font-weight: 600; color: #334155; margin-bottom: 4px; }
     .filter-field input, .filter-field select { width: 100%; padding: 6px 8px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 13px; font-family: inherit; }
@@ -459,13 +469,13 @@
 
   <!-- Read-Only View Transaction Modal -->
   <div id="trx-view-modal" class="mmex-modal-backdrop" onclick="if (event.target === this) closeTrxModal()">
-    <div class="mmex-modal">
+    <div class="mmex-modal trx-modal-compact">
       <div class="mmex-modal-head">
         <h3 id="trx-modal-title">View Transaction</h3>
         <button type="button" class="btn-ghost btn-sm" onclick="closeTrxModal()">✕</button>
       </div>
       <div class="mmex-modal-body" id="trx-modal-body"></div>
-      <div class="mmex-modal-foot">
+      <div class="mmex-modal-foot trx-modal-foot-center">
         <button type="button" class="btn-tree-toggle" onclick="closeTrxModal()">Cancel</button>
       </div>
     </div>
@@ -2108,53 +2118,71 @@
       const res = await fetch(`/api/transactions/${trxId}`);
       if (!res.ok) return;
       const d = await res.json();
-      document.getElementById('trx-modal-title').textContent = `Transaction Details (#${d.id})`;
+      document.getElementById('trx-modal-title').textContent = 'View Transaction';
       const body = document.getElementById('trx-modal-body');
+      const isTransfer = d.type === 'Transfer';
       const hasSplits = Boolean(d.splits && d.splits.length);
       const dateVal = `${d.date || ''}${d.time ? ' ' + d.time : ''}`;
-      const colorBadge = d.color_hex
-        ? `<span style="display:inline-block;width:14px;height:14px;border-radius:3px;vertical-align:middle;background:${escapeHtml(d.color_hex)};margin-right:6px;"></span>Color ${d.color_id}`
-        : 'Default';
+      const swatchBg = d.color_hex || '#e5e7eb';
 
-      const formRow = (label, ctrlHtml, topAlign = false) =>
-        `<div class="trx-form-row${topAlign ? ' top-align' : ''}"><label class="trx-form-label">${escapeHtml(label)}</label><div>${ctrlHtml}</div></div>`;
-      const roInput = (val, alignRight = false) =>
-        `<input type="text" class="trx-form-control" readonly value="${escapeHtml(val || '')}"${alignRight ? ' style="text-align:right;font-variant-numeric:tabular-nums;"' : ''}>`;
+      const formRow = (label, ctrlHtml, isBold = true) =>
+        `<div class="trx-form-row"><label class="trx-form-label${isBold ? '' : ' regular'}">${escapeHtml(label)}</label><div>${ctrlHtml}</div></div>`;
+      const roInput = (val, alignRight = false, pill = false) =>
+        `<input type="text" class="trx-form-control${pill ? ' pill' : ''}" readonly value="${escapeHtml(val || '')}"${alignRight ? ' style="text-align:right;font-variant-numeric:tabular-nums;"' : ''}>`;
 
       let htmlStr = `<fieldset class="trx-fieldset"><legend>Transaction Details</legend>`;
-      htmlStr += formRow('Date', roInput(dateVal));
-      htmlStr += formRow('Status', roInput(d.status_label));
-      htmlStr += formRow('Type', roInput(d.type));
-      htmlStr += formRow('Account', roInput(d.account_name));
-      if (d.type === 'Transfer' && d.to_account_name) {
-        htmlStr += formRow('To', roInput(d.to_account_name));
+      // 1. Date + weekday
+      const dateCtrl = `<div class="trx-inline-group">${roInput(dateVal)}${d.weekday ? `<span class="trx-weekday">${escapeHtml(d.weekday)}</span>` : ''}</div>`;
+      htmlStr += formRow('Date', dateCtrl, true);
+
+      // 2. Type (+ Advanced checkbox for Transfer)
+      const typeCtrl = isTransfer
+        ? `<div class="trx-inline-group">${roInput(d.type, false, true)}<label class="trx-split-check"><input type="checkbox" disabled${d.advanced ? ' checked' : ''}> Advanced</label></div>`
+        : roInput(d.type, false, true);
+      htmlStr += formRow('Type', typeCtrl, true);
+
+      // 3. Amount (right-aligned plain number; dual boxes if Transfer & Advanced)
+      if (isTransfer && d.advanced && d.to_amount_plain) {
+        const amtCtrl = `<div class="trx-inline-group">${roInput(d.amount_plain, true)}${roInput(d.to_amount_plain, true)}</div>`;
+        htmlStr += formRow('Amount', amtCtrl, true);
       } else {
-        htmlStr += formRow('Payee', roInput(d.payee_name || ''));
+        htmlStr += formRow('Amount', roInput(d.amount_plain || d.amount, true), true);
       }
-      if (d.type === 'Transfer' && d.to_amount) {
-        const amtHtml = `<div class="trx-inline-group">${roInput(d.amount, true)}<span style="font-size:12px;color:#475569;">→</span>${roInput(d.to_amount, true)}${d.fx_rate ? `<span style="font-size:12px;color:#475569;">Rate: ${escapeHtml(d.fx_rate)}</span>` : ''}</div>`;
-        htmlStr += formRow('Amount', amtHtml);
+
+      // 4. From / Account & To / Payee
+      htmlStr += formRow(isTransfer ? 'From' : 'Account', roInput(d.account_name), true);
+      if (isTransfer) {
+        htmlStr += formRow('To', roInput(d.to_account_name || ''), true);
       } else {
-        htmlStr += formRow('Amount', roInput(d.amount, true));
+        htmlStr += formRow('Payee', roInput(d.payee_name || ''), true);
       }
-      const catHtml = `<div class="trx-inline-group">${roInput(d.category_name || '')}<label class="trx-split-check"><input type="checkbox" disabled${hasSplits ? ' checked' : ''}> Split</label></div>`;
-      htmlStr += formRow('Category', catHtml);
-      htmlStr += formRow('Tags', roInput((d.tags || []).join(', ')));
-      htmlStr += formRow('Number', roInput(d.number || ''));
-      htmlStr += formRow('Color', `<div class="trx-form-control">${colorBadge}</div>`);
-      htmlStr += formRow('Notes', `<textarea class="trx-form-control" readonly>${escapeHtml(d.notes || '')}</textarea>`, true);
-      if (d.attachments && d.attachments.length) {
-        htmlStr += formRow('Attachments', roInput(d.attachments.join(', ')));
-      }
-      if (d.custom_fields && d.custom_fields.length) {
-        d.custom_fields.forEach(cf => {
-          htmlStr += formRow(cf.name, roInput(cf.value || ''));
-        });
-      }
+
+      // 5. Category
+      htmlStr += formRow('Category', roInput(d.category_name || ''), true);
+
+      // 6. Tags, Status, Number (regular-weight labels)
+      htmlStr += formRow('Tags', roInput((d.tags || []).join(', ')), false);
+      htmlStr += formRow('Status', roInput(d.status_label, false, true), false);
+      htmlStr += formRow('Number', roInput(d.number || ''), false);
+
+      // 7. Notes / Colour row + full-width Notes textarea
+      htmlStr += `<div class="trx-notes-colour-row">` +
+        `<span class="trx-form-label regular">Notes</span>` +
+        `<span class="trx-colour-group"><span class="trx-form-label regular">Colour</span>` +
+        `<span class="trx-colour-swatch" title="${d.color_id ? `Colour ${d.color_id}` : 'Default'}" style="background:${escapeHtml(swatchBg)};"></span></span>` +
+        `</div>`;
+      htmlStr += `<textarea class="trx-notes-box" readonly>${escapeHtml(d.notes || '')}</textarea>`;
+
+      // 8. Conditional Splits & Custom Fields below Notes
       if (hasSplits) {
         htmlStr += '<table class="trx-splits-table"><thead><tr><th>Split Category</th><th style="text-align:right;">Amount</th><th>Notes</th></tr></thead><tbody>' +
           d.splits.map(sp => `<tr><td>${escapeHtml(sp.category)}</td><td style="text-align:right;">${escapeHtml(sp.amount)}</td><td>${escapeHtml(sp.notes)}</td></tr>`).join('') +
           '</tbody></table>';
+      }
+      if (d.custom_fields && d.custom_fields.length) {
+        htmlStr += '<div style="margin-top:10px;">' +
+          d.custom_fields.map(cf => formRow(cf.name, roInput(cf.value || ''), false)).join('') +
+          '</div>';
       }
       htmlStr += '</fieldset>';
       body.innerHTML = htmlStr;

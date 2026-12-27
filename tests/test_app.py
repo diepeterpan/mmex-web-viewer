@@ -1494,3 +1494,26 @@ def test_account_viewer_saved_filter_restoration_and_escape_html(tmp_path, monke
     bal_payee = client.get("/api/accounts/1/transactions?sort_col=6&sort_asc=true&page_size=0").json()
     assert bal_payee["sort"]["balance_valid"] is False
     assert bal_payee["rows"][0]["balance"] == ""
+
+    # 6. Transaction Details modal alignment (weekday, plain amount, advanced, compact layout & field order)
+    det_check = client.get("/api/transactions/1").json()
+    assert det_check["weekday"] != ""
+    assert det_check["amount_plain"] != ""
+    assert det_check["advanced"] is False
+    assert "trx-modal-compact" in idx_html
+    assert "trx-notes-colour-row" in idx_html and "trx-colour-swatch" in idx_html
+    assert "trx-modal-foot-center" in idx_html
+    fn_start = idx_html.index("async function openTrxModal")
+    fn_body = idx_html[fn_start:fn_start + 4500]
+    assert (
+        fn_body.index("formRow('Date'")
+        < fn_body.index("formRow('Type'")
+        < fn_body.index("formRow('Amount'")
+        < fn_body.index("formRow(isTransfer ? 'From' : 'Account'")
+        < fn_body.index("formRow('Category'")
+        < fn_body.index("formRow('Tags'")
+        < fn_body.index("formRow('Status'")
+        < fn_body.index("formRow('Number'")
+        < fn_body.index("trx-notes-colour-row")
+        < fn_body.index("trx-notes-box")
+    )
