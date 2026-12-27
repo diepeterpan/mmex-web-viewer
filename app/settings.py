@@ -154,6 +154,31 @@ def load_db_settings(conn) -> Dict[str, Any]:
             raw_use_dt = str(row["SETTINGVALUE"])
     use_trans_datetime = str(raw_use_dt or "").strip().lower() in ("1", "true", "yes")
 
+    default_user_colors = {
+        1: "#ff7675",
+        2: "#fdcb6e",
+        3: "#55efc4",
+        4: "#74b9ff",
+        5: "#a29bfe",
+        6: "#fd79a8",
+        7: "#b2bec3",
+    }
+    user_colors: Dict[int, str] = {}
+    for cid in range(1, 8):
+        key = f"USER_COLOR{cid}"
+        raw_c = info_upper.get(key) or read_ini_setting(key)
+        if not raw_c and _table_exists(cur, "SETTING_V1"):
+            cur.execute("SELECT SETTINGVALUE FROM SETTING_V1 WHERE SETTINGNAME = ? LIMIT 1", (key,))
+            crow = cur.fetchone()
+            if crow and crow["SETTINGVALUE"] is not None:
+                raw_c = str(crow["SETTINGVALUE"])
+        c_str = str(raw_c or "").strip()
+        if re.fullmatch(r"\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}", c_str):
+            c_str = f"rgb({c_str})"
+        elif not c_str:
+            c_str = default_user_colors[cid]
+        user_colors[cid] = c_str
+
     return {
         "username": username,
         "date_format": date_format,
@@ -166,6 +191,7 @@ def load_db_settings(conn) -> Dict[str, Any]:
         "base_currency": base_currency,
         "html_scale": html_scale,
         "use_trans_datetime": use_trans_datetime,
+        "user_colors": user_colors,
         "ini_loaded": ini_loaded,
         "infotable": infotable,
         "infotable_loop": infotable_loop,

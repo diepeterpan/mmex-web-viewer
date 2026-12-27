@@ -1202,3 +1202,57 @@ def test_mmex_v195_sort_group_colors_balance_clamp_and_chart_sizing(tmp_path):
     import calendar
     expected_label = f"{today_d.year} {calendar.month_name[today_d.month]}"
     assert expected_label in sa_monthly
+
+
+def test_transaction_details_void_color_currency_and_header():
+    from app.native_reports import render_transaction_details
+
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.executescript(
+        """
+        CREATE TABLE INFOTABLE_V1 (INFOID INT, INFONAME TEXT, INFOVALUE TEXT);
+        CREATE TABLE CURRENCYFORMATS_V1 (CURRENCYID INT, CURRENCYNAME TEXT, PFX_SYMBOL TEXT, SFX_SYMBOL TEXT, DECIMAL_POINT TEXT, GROUP_SEPARATOR TEXT, SCALE INT, BASECONVRATE REAL);
+        CREATE TABLE ACCOUNTLIST_V1 (ACCOUNTID INT, ACCOUNTNAME TEXT, ACCOUNTTYPE TEXT, STATUS TEXT, INITIALBAL REAL, CURRENCYID INT, FAVORITEACCT TEXT);
+        CREATE TABLE PAYEE_V1 (PAYEEID INT, PAYEENAME TEXT);
+        CREATE TABLE CATEGORY_V1 (CATEGID INT, CATEGNAME TEXT, PARENTID INT);
+        CREATE TABLE CHECKINGACCOUNT_V1 (
+            TRANSID INT, ACCOUNTID INT, TOACCOUNTID INT, PAYEEID INT,
+            TRANSCODE TEXT, TRANSAMOUNT REAL, TOTRANSAMOUNT REAL,
+            STATUS TEXT, CATEGID INT, TRANSDATE TEXT,
+            TRANSACTIONNUMBER TEXT, NOTES TEXT, COLOR INT, DELETEDTIME TEXT
+        );
+
+        INSERT INTO INFOTABLE_V1 VALUES
+            (1, 'BASECURRENCYID', '1'),
+            (2, 'DATEFORMAT', '%d/%m/%Y'),
+            (3, 'REPORTING_FIRSTDAY', '12'),
+            (4, 'USER_COLOR1', '255, 100, 50');
+        INSERT INTO CURRENCYFORMATS_V1 VALUES (1, 'ZAR', 'R', '', '.', ' ', 100, 1.0);
+        INSERT INTO ACCOUNTLIST_V1 VALUES (1, 'Demo Current', 'Checking', 'Open', 0.0, 1, 'TRUE');
+        INSERT INTO PAYEE_V1 VALUES (1, 'Tax Authority');
+        INSERT INTO CATEGORY_V1 VALUES (1, 'Taxes', -1);
+        INSERT INTO CHECKINGACCOUNT_V1 VALUES
+            (101, 1, -1, 1, 'Withdrawal', 999.0, 999.0, 'V', 1, '2026-03-28', 'RVD', 'Reserved', 1, ''),
+            (102, 1, -1, 1, 'Withdrawal', 83.85, 83.85, 'R', 1, '2026-07-13', 'EFT', 'Desc O Budget', -1, '');
+        """
+    )
+
+    td = render_transaction_details(conn, payee_id=1, begin_date="2026-03-01", end_date="2027-02-28")
+    # Void transaction included with R0.00 and Color block (#9608) in USER_COLOR1
+    assert "trans_id=101" in td
+    assert "R0.00" in td
+    assert "color: rgb(255, 100, 50)" in td and "&#9608;" in td
+    # Normal transaction formatted with currency symbol
+    assert "R-83.85" in td
+    # Grand Total excludes void 999.00 and equals R-83.85
+    assert "<strong>R-83.85</strong>" in td
+    # Header omits 'User specified start day' while keeping subtitle and Color column
+    assert "User specified start day" not in td
+    assert "Payee: Tax Authority" in td
+    assert ">Color</th>" in td
+
+    # Payees summary report still treats Void as 0.00
+    pay = render_native_report(conn, "payees", begin_date="2026-03-01", end_date="2027-02-28", chart="hide")
+    assert "-83.85" in pay
+    assert "999" not in pay

@@ -2041,7 +2041,7 @@ def render_transaction_details(
 
     # 2. Filtered Transaction Details list mode (TrxFilter::getHTML)
     account_ids, acct_label = _resolve_accounts(conn, account)
-    clauses = ["t.STATUS != 'V'", "IFNULL(t.DELETEDTIME, '') = ''"]
+    clauses = ["IFNULL(t.DELETEDTIME, '') = ''"]
     params: List[Any] = []
     if account and account != "all" and account_ids:
         ph = ",".join("?" for _ in account_ids)
@@ -2062,13 +2062,18 @@ def render_transaction_details(
     if category_id is not None and category_id > 0:
         cat_filter_set = _collect_category_subtree(conn, category_id) if include_subcategories else {category_id}
 
+    cur.execute("PRAGMA table_info(CHECKINGACCOUNT_V1)")
+    trx_cols = {str(col[1]).upper() for col in cur.fetchall()}
+    color_sel = "t.COLOR" if "COLOR" in trx_cols else "-1 AS COLOR"
+    user_colors = settings.get("user_colors") or {}
+
     order_sql = "t.TRANSDATE ASC, t.TRANSID ASC" if settings.get("use_trans_datetime") else "substr(t.TRANSDATE, 1, 10) ASC, t.TRANSID ASC"
     cur.execute(
         f"""
         SELECT
             t.TRANSID, t.ACCOUNTID, t.TOACCOUNTID, t.PAYEEID, t.CATEGID,
             t.TRANSCODE, t.TRANSAMOUNT, t.TOTRANSAMOUNT, t.STATUS,
-            t.TRANSACTIONNUMBER, t.NOTES, t.TRANSDATE,
+            t.TRANSACTIONNUMBER, t.NOTES, t.TRANSDATE, {color_sel},
             a.ACCOUNTNAME, a.CURRENCYID,
             ta.ACCOUNTNAME AS TOACCOUNTNAME,
             COALESCE(p.PAYEENAME, '') AS PAYEENAME,
@@ -2136,12 +2141,28 @@ def render_transaction_details(
         else:
             payee_cell = html.escape(str(r["PAYEENAME"] or ""))
 
+        tstatus = str(r["STATUS"] or "")
+        is_void = tstatus.upper() == "V"
+        try:
+            color_id = int(r["COLOR"]) if r["COLOR"] is not None else -1
+        except (ValueError, TypeError):
+            color_id = -1
+        color_hex = user_colors.get(color_id, "")
+        color_cell = (
+            f"<td class='text-center'><span style='font-family: serif; color: {html.escape(color_hex)}'>&#9608;</span></td>"
+            if color_hex
+            else "<td class='text-center'></td>"
+        )
+
         for item_cid, item_amt in items:
-            signed_amt = -item_amt if tcode == "Withdrawal" else (item_amt if tcode == "Deposit" else (
-                -item_amt if (account and account.isdigit() and int(account) == aid) else item_amt
-            ))
-            if tcode != "Transfer":
-                grand_total_base += signed_amt * rate
+            if is_void:
+                signed_amt = 0.0
+            else:
+                signed_amt = -item_amt if tcode == "Withdrawal" else (item_amt if tcode == "Deposit" else (
+                    -item_amt if (account and account.isdigit() and int(account) == aid) else item_amt
+                ))
+                if tcode != "Transfer":
+                    grand_total_base += signed_amt * rate
 
             cname = cat_fullnames.get(item_cid, "Uncategorized")
             if item_cid > 0:
@@ -2160,20 +2181,21 @@ def render_transaction_details(
             trs.append(
                 f"<tr>"
                 f"<td class='text-right' sorttable_customkey='{tid}'><a class='drill-link' href='{html.escape(id_url)}'>{tid}</a></td>"
+                f"{color_cell}"
                 f"{date_cell(tdate, date_fmt)}"
                 f"<td>{html.escape(str(r['TRANSACTIONNUMBER'] or ''))}</td>"
                 f"<td><a class='drill-link' href='{html.escape(acct_url)}'>{html.escape(str(r['ACCOUNTNAME'] or ''))}</a></td>"
                 f"<td>{payee_cell}</td>"
-                f"<td class='text-center'>{html.escape(str(r['STATUS'] or ''))}</td>"
+                f"<td class='text-center'>{html.escape(tstatus)}</td>"
                 f"<td>{cat_cell}</td>"
                 f"<td>{html.escape(tcode)}</td>"
-                f"{money_cell(signed_amt, row_cur)}"
+                f"{money_cell(signed_amt, row_cur, with_symbol=True)}"
                 f"<td>{html.escape(str(r['NOTES'] or ''))}</td>"
                 f"</tr>"
             )
 
     tfoot = (
-        f"<tfoot><tr class='success'><td colspan='8'><strong>Grand Total:</strong></td>"
+        f"<tfoot><tr class='success'><td colspan='9'><strong>Grand Total:</strong></td>"
         f"<td class='money'><strong>{html.escape(format_currency(grand_total_base, base_cur, with_symbol=True))}</strong></td>"
         f"<td></td></tr></tfoot>"
     )
@@ -2187,7 +2209,7 @@ def render_transaction_details(
             subtitle_parts.append(f"Payee: {prow['PAYEENAME']}")
 
     body = back_bar + render_table(
-        ["ID", "Date", "Number", "Account", "Payee", "Status", "Category", "Type", "Amount", "Notes"],
+        ["ID", "Color", "Date", "Number", "Account", "Payee", "Status", "Category", "Type", "Amount", "Notes"],
         "".join(trs),
         tfoot,
         right_cols={"ID", "Amount"},
@@ -2199,5 +2221,5 @@ def render_transaction_details(
         settings,
         show_chart=False,
         date_heading=format_date_heading(begin_date, end_date, date_fmt),
-        start_day=start_day,
+        start_day=1,
     )
