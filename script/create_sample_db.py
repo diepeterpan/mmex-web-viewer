@@ -772,7 +772,7 @@ def create_sample_db(output_path: str, password: str, compat: int = 4, force: bo
                 (5, "BASECURRENCYID", "1"),
                 (6, "REPORTING_FIRSTDAY", "1"),
                 (7, "REPORTING_FIRST_WEEKDAY", "Mon"),
-                (8, "HIDDEN_REPORTS", json.dumps(["SVG Fruit Collection"])),
+                (8, "HIDDEN_REPORTS", json.dumps(["My Usage"])),
             ],
         )
 

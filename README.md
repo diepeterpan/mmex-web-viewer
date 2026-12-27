@@ -6,7 +6,7 @@ A read-only, self-hosted web viewer for encrypted **Money Manager Ex (`.mmb`)** 
 
 ## Key Features
 - **100% Read-Only & Sync-Safe:** Copies your `.mmb` file into RAM (`/dev/shm`) per request, unlocks it with SQLCipher (`v4`/`v3` auto-detect), runs queries with `PRAGMA query_only = ON;`, and immediately deletes the temporary copy.
-- **Official MMEX Standard Reports & Desktop Tree:** Bundles the latest `moneymanagerex/general-reports` catalog (`standard_reports/`) with local `ChartNew.js`, `sorttable.js`, `master.css`, and official MMEX colorful SVG icons in a collapsed-by-default **Reports** and **General Report Manager** sidebar tree.
+- **Exact MMEX v1.9.5 Reports Tree & Official Icons:** Mirrors MMEX's desktop **Reports** (`PIE_CHART.svg`) and **General Report Manager** (`NAV_GRM.svg`) collapsible trees (collapsed by default), including conditional **Budgets** and **Stocks Report** visibility and `HIDDEN_REPORTS` filtering. Supports both `.mmb` and `.emb` encrypted database files.
 - **Custom Reports (`REPORT_V1`):** Runs your active (`ACTIVE = 1`) database SQL + sandboxed Lua (`record:get`/`set`, `result:set`) + `htmltmpl` templates.
 - **MMEX Database Settings & Date Selector:** Automatically reads `INFOTABLE_V1`, `CURRENCYFORMATS_V1`, and `SETTING_V1` settings from your `.mmb`—including `DATEFORMAT`, `USERNAME`, `BASECURRENCYID`, `FINANCIAL_YEAR_START_DAY`/`MONTH`, `REPORTING_FIRSTDAY`, `REPORTING_FIRST_WEEKDAY`, `HIDDEN_REPORTS`, `HTMLSCALE`, and custom `REPORTING_RANGE` presets (with fallback to MMEX's 28 default ranges).
 
@@ -72,19 +72,19 @@ Generate a sample encrypted `database.mmb` (password: `demo1234`) with 4 account
 
 ### 3. Start the Server
 ```bash
-# Uses ./database.mmb by default, or pass your own .mmb path:
-./script/start.sh /path/to/your_database.mmb
+# Uses ./database.mmb by default, or pass your own .mmb / .emb path:
+./script/start.sh /path/to/your_database.emb
 ```
 - Open `http://localhost:8000` (or `http://<this-machine-ip>:8000` from another device on your network).
 - Press `Ctrl+C` in the terminal anytime to stop the server cleanly.
 
 ---
 
-## Updating Official MMEX Standard Reports
-When `moneymanagerex/general-reports` publishes a new release on GitHub, refresh your bundled standard reports with:
+## Aligning Native Reports with Future MMEX Releases
+When a new version of Money Manager Ex is released, interrogate `src/app/mmFrame.cpp` and refresh `app/native_reports_manifest.json` with:
 ```bash
-./script/sync_mmex_reports.sh               # pulls the latest GitHub release
-./script/sync_mmex_reports.sh --tag v2.0.3  # or pin a specific release tag
+./script/sync_mmex_native_reports.sh               # pulls latest MMEX release
+./script/sync_mmex_native_reports.sh --tag v1.9.5  # or pin a specific MMEX release
 ```
 
 ---

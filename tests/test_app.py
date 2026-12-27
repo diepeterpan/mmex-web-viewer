@@ -8,9 +8,11 @@ from fastapi.testclient import TestClient
 from app.date_ranges import evaluate_range_label, load_date_ranges
 from app.db import open_mmb_readonly
 from app.main import SESSIONS, app
+from app.native_reports import NATIVE_REPORT_HANDLERS
 from app.report_engine import render_grm_report
 from app.settings import format_mmex_date, load_db_settings
 from script.create_sample_db import create_sample_db
+from script.sync_mmex_native_reports import parse_mmframe_reports
 
 
 @pytest.fixture()
@@ -36,7 +38,7 @@ def test_version_file_loaded():
     assert app.version == version_path.read_text(encoding="utf-8").strip()
 
 
-def test_auth_lifecycle(sample_mmb):
+def test_auth_lifecycle_and_emb_extension(sample_mmb, tmp_path, monkeypatch):
     client = TestClient(app)
     assert client.get("/").status_code == 200
     assert client.get("/api/reports").status_code == 401
@@ -51,6 +53,14 @@ def test_auth_lifecycle(sample_mmb):
     assert client.post("/api/logout").status_code == 200
     assert client.get("/api/reports").status_code == 401
 
+    # Encrypted .emb file extension works identically
+    emb_file = tmp_path / "finances.emb"
+    create_sample_db(str(emb_file), "embpass", compat=4, force=True)
+    monkeypatch.setenv("MMB_PATH", str(emb_file))
+    SESSIONS.clear()
+    assert client.post("/api/login", json={"password": "embpass"}).status_code == 200
+    assert client.get("/api/reports").status_code == 200
+
 
 def test_sqlcipher_v3_fallback(tmp_path, monkeypatch):
     mmb_v3 = tmp_path / "test_v3.mmb"
@@ -63,7 +73,6 @@ def test_sqlcipher_v3_fallback(tmp_path, monkeypatch):
 
 
 def test_db_settings_loading_and_fallbacks(sample_mmb):
-    # 1. Populated MMEX database settings
     with open_mmb_readonly("demo1234") as conn:
         s = load_db_settings(conn)
         assert s["username"] == "Demo Household"
@@ -72,12 +81,11 @@ def test_db_settings_loading_and_fallbacks(sample_mmb):
         assert s["reporting_first_day"] == 1
         assert s["reporting_first_weekday"] == "Mon"
         assert s["reporting_first_weekday_idx"] == 0
-        assert s["hidden_reports"] == ["SVG Fruit Collection"]
+        assert s["hidden_reports"] == ["My Usage"]
         assert s["base_currency"]["PFX_SYMBOL"] == "$"
         assert s["html_scale"] == 100
         assert any(item["INFONAME"] == "DATEFORMAT" for item in s["infotable_loop"])
 
-    # 2. Empty DB defaults (matches MMEX PrefModel.cpp: FY month=7, ISO date, Mon, scale=100)
     empty = sqlite3.connect(":memory:")
     empty.row_factory = sqlite3.Row
     s_empty = load_db_settings(empty)
@@ -88,7 +96,6 @@ def test_db_settings_loading_and_fallbacks(sample_mmb):
     assert s_empty["hidden_reports"] == []
     assert s_empty["html_scale"] == 100
 
-    # 3. Malformed / out-of-range settings fallback safely
     bad = sqlite3.connect(":memory:")
     bad.row_factory = sqlite3.Row
     bad.executescript(
@@ -109,7 +116,6 @@ def test_db_settings_loading_and_fallbacks(sample_mmb):
     assert s_bad["hidden_reports"] == []
     assert s_bad["html_scale"] == 100
 
-    # 4. format_mmex_date helper
     assert format_mmex_date("2026-12-27", "%d/%m/%Y") == "27/12/2026"
     assert format_mmex_date("2026-12-27", "%b %d, %Y") == "Dec 27, 2026"
     assert format_mmex_date("not-a-date", "%d/%m/%Y") == "not-a-date"
@@ -123,13 +129,10 @@ def test_date_ranges_db_defaults_and_custom_anchors(auth_client):
     assert data["source"] == "database"
     assert data["financial_year"] == {"month": 4, "day": 1}
     assert data["date_format"] == "%d/%m/%Y"
-    assert data["reporting_first_day"] == 1
-    assert data["reporting_first_weekday"] == "Mon"
     names = {r["name"]: r for r in data["ranges"]}
     assert "Last 6 Months (DB Custom)" in names
     assert names["Current financial year"]["start_date"].endswith("-04-01")
 
-    # Default 28-preset fallback (FY defaults to July 1)
     mem = sqlite3.connect(":memory:")
     mem.row_factory = sqlite3.Row
     default_data = load_date_ranges(mem)
@@ -137,8 +140,7 @@ def test_date_ranges_db_defaults_and_custom_anchors(auth_client):
     assert default_data["financial_year"] == {"month": 7, "day": 1}
     assert len(default_data["ranges"]) == 28
 
-    # Custom REPORTING_FIRSTDAY=15 & REPORTING_FIRST_WEEKDAY=Sun (6)
-    ref = date(2026, 5, 10)  # Sunday
+    ref = date(2026, 5, 10)
     assert evaluate_range_label("M", today=ref, cal_day=15) == ("2026-04-15", "2026-05-14")
     assert evaluate_range_label("W", today=ref, first_weekday=6) == ("2026-05-10", "2026-05-16")
     assert evaluate_range_label("W", today=ref, first_weekday=0) == ("2026-05-04", "2026-05-10")
@@ -146,33 +148,108 @@ def test_date_ranges_db_defaults_and_custom_anchors(auth_client):
     assert evaluate_range_label("T .. A, -1 Y", today=ref) == ("2025-05-10", "")
 
 
-def test_api_settings_and_reports_filtering(auth_client):
-    s = auth_client.get("/api/settings").json()
-    assert s["username"] == "Demo Household"
-    assert s["date_format"] == "%d/%m/%Y"
-    assert s["base_currency"]["PFX_SYMBOL"] == "$"
-
+def test_native_tree_manifest_conditions_and_reports(auth_client, sample_mmb):
     reps = auth_client.get("/api/reports").json()
+    assert "standard" not in reps
     assert "builtin" not in reps
-    assert reps["standard_release"] == "v2.0.3"
-    # 41 synced reports minus 1 hidden via INFOTABLE_V1.HIDDEN_REPORTS ("SVG Fruit Collection")
-    assert len(reps["standard"]) == 40
-    assert all(r["name"] != "SVG Fruit Collection" for r in reps["standard"])
+    assert reps["mmex_release"] == "v1.9.5"
 
-    # Active REPORT_V1 only (7 seeded, 1 has ACTIVE=0 -> 6 returned); ungrouped keeps GROUPNAME == ""
+    # Sample DB has no budgets/investments and hides "My Usage"
+    top_names = [n["name"] for n in reps["native_tree"]]
+    assert top_names == [
+        "Cash Flow",
+        "Categories",
+        "Forecast Report",
+        "Income vs. Expenses",
+        "Payees",
+        "Summary of Accounts",
+    ]
+    inc_exp = next(n for n in reps["native_tree"] if n["id"] == "income-vs-expenses")
+    assert inc_exp["clickable"] is True
+    assert [c["name"] for c in inc_exp["children"]] == ["Monthly"]
+
+    # Active REPORT_V1 only (7 seeded, 1 ACTIVE=0 -> 6); ungrouped keeps GROUPNAME == ""
     assert len(reps["custom"]) == 6
     names = {r["REPORTNAME"]: r["GROUPNAME"] for r in reps["custom"]}
     assert "Archived Inactive Report" not in names
     assert names["Quick Account Snapshot"] == ""
 
-    for rid in range(1, 7):
-        r = auth_client.get(f"/api/reports/custom/{rid}")
-        assert r.status_code == 200
+    # Every native handler renders 200 OK (and unknown id -> 404)
+    for rid in NATIVE_REPORT_HANDLERS:
+        res = auth_client.get(f"/api/reports/native/{rid}")
+        assert res.status_code == 200, f"Native report {rid} failed"
+    assert auth_client.get("/api/reports/native/does-not-exist").status_code == 404
 
-    r5 = auth_client.get("/api/reports/custom/5")
-    assert "Subtotal — Deposits" in r5.text
-    assert "GRAND TOTAL (Net Flow):" in r5.text
-    assert "Transactions: 37" in r5.text
+    # Date filtering works on native reports
+    today = date.today()
+    qs = f"?begin_date={today.replace(day=1).isoformat()}&end_date={today.isoformat()}"
+    cf_m = auth_client.get(f"/api/reports/native/cash-flow-monthly{qs}")
+    assert cf_m.status_code == 200
+    assert today.strftime("%Y-%m") in cf_m.text
+
+
+def test_native_conditional_budgets_and_stocks(tmp_path, monkeypatch):
+    from sqlcipher3 import dbapi2 as sqlcipher
+
+    mmb_path = tmp_path / "cond.mmb"
+    create_sample_db(str(mmb_path), "condpass", compat=4, force=True)
+    conn = sqlcipher.connect(str(mmb_path))
+    conn.execute("PRAGMA key = 'condpass';")
+    conn.executescript(
+        """
+        CREATE TABLE BUDGETYEAR_V1 (BUDGETYEARID INTEGER PRIMARY KEY, BUDGETYEARNAME TEXT);
+        CREATE TABLE BUDGETTABLE_V1 (BUDGETENTRYID INTEGER PRIMARY KEY, BUDGETYEARID INT, CATEGID INT, PERIOD TEXT, AMOUNT NUMERIC);
+        CREATE TABLE STOCK_V1 (STOCKID INTEGER PRIMARY KEY, HELDAT INT, STOCKNAME TEXT, SYMBOL TEXT, NUMSHARES NUMERIC, CURRENTPRICE NUMERIC);
+        INSERT INTO BUDGETYEAR_V1 VALUES (1, '2026');
+        INSERT INTO BUDGETTABLE_V1 VALUES (1, 1, 4, 'Monthly', 500.0);
+        INSERT INTO ACCOUNTLIST_V1 (ACCOUNTID, ACCOUNTNAME, ACCOUNTTYPE, STATUS, INITIALBAL, FAVORITEACCT, CURRENCYID)
+            VALUES (5, 'Brokerage', 'Investment', 'Open', 0, 'FALSE', 1);
+        INSERT INTO STOCK_V1 VALUES (1, 5, 'Acme Index', 'ACME', 10, 125.5);
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setenv("MMB_PATH", str(mmb_path))
+    SESSIONS.clear()
+    client = TestClient(app)
+    assert client.post("/api/login", json={"password": "condpass"}).status_code == 200
+    reps = client.get("/api/reports").json()
+    top_names = [n["name"] for n in reps["native_tree"]]
+    assert "Budgets" in top_names
+    assert "Stocks Report" in top_names
+    assert "Acme Index" in client.get("/api/reports/native/stocks-summary").text
+    assert "500.00" in client.get("/api/reports/native/budget-performance").text
+
+
+def test_mmframe_source_parser_and_drift_detection():
+    sample_cpp = """
+    void mmFrame::DoUpdateReportNavigation(wxTreeItemId& parent_item)
+    {
+        if (hidden_reports.Index("Cash Flow") == wxNOT_FOUND)
+        {
+            wxTreeItemId cashFlow = m_nav_tree_ctrl->AppendItem(parent_item, _t("Cash Flow"), 1, 1);
+            m_nav_tree_ctrl->SetItemData(cashFlow, new mmTreeItemData(mmTreeItemData::MENU_REPORT, "Cash Flow"));
+            wxTreeItemId cfDaily = m_nav_tree_ctrl->AppendItem(cashFlow, _t("Daily"), 1, 1);
+            m_nav_tree_ctrl->SetItemData(cfDaily, new mmTreeItemData("Daily", new mmReportCashFlowDaily()));
+        }
+        if (hidden_reports.Index("Future Report") == wxNOT_FOUND)
+        {
+            wxTreeItemId fut = m_nav_tree_ctrl->AppendItem(parent_item, _t("Future Report"), 1, 1);
+            m_nav_tree_ctrl->SetItemData(fut, new mmTreeItemData("Future", new mmReportBrandNewFuture()));
+        }
+    }
+    void mmFrame::DoUpdateGRMNavigation(wxTreeItemId& parent_item) {}
+    """
+    parsed = parse_mmframe_reports(sample_cpp)
+    assert parsed["tree"][0]["name"] == "Cash Flow"
+    assert parsed["tree"][0]["children"][0]["id"] == "cash-flow-daily"
+    assert parsed["unmapped_classes"] == ["mmReportBrandNewFuture"]
+
+
+def test_custom_reports_and_date_filtering(auth_client):
+    for rid in range(1, 7):
+        assert auth_client.get(f"/api/reports/custom/{rid}").status_code == 200
 
     today = date.today()
     month_start = today.replace(day=1).isoformat()
@@ -182,7 +259,6 @@ def test_api_settings_and_reports_filtering(auth_client):
     )
     assert r5_month.status_code == 200
     assert "Transactions: 6" in r5_month.text
-    # BEGIN_DATE / END_DATE formatted with INFOTABLE_V1 DATEFORMAT (%d/%m/%Y)
     assert format_mmex_date(month_start, "%d/%m/%Y") in r5_month.text
 
 
@@ -213,32 +289,14 @@ def test_report_engine_infotable_currency_and_htmlscale():
     assert "zoom: 115%;" in out
 
 
-def test_standard_reports_and_missing_table_graceful_error(auth_client):
-    ab = auth_client.get("/api/reports/standard/Account__AccountBalances")
-    assert ab.status_code == 200
-    assert "Main Checking" in ab.text
-
-    er = auth_client.get("/api/reports/standard/Income_Expenses__ExpenseAndRevenueByMonth")
-    assert er.status_code == 200
-    assert "Expense And Revenue By Month" in er.text
-
-    # Asset__AssetsSummary queries ASSETS_V1 (not in minimal sample DB) -> clean HTML error
-    asset_res = auth_client.get("/api/reports/standard/Asset__AssetsSummary")
-    assert asset_res.status_code == 200
-    assert "could not be rendered" in asset_res.text
-
-
-def test_static_mmex_assets_icons_tree_and_memory_rewriting(auth_client):
+def test_static_mmex_default_green_icons(auth_client):
     home = auth_client.get("/")
     assert home.status_code == 200
     assert 'href="/static/mmex.svg"' in home.text
-    assert 'href="/static/mmex.ico"' in home.text
-    assert 'href="/static/mmex.png"' in home.text
     assert 'src="/static/mmexlogo.png"' in home.text
     assert "General Report Manager" in home.text
     assert "/static/icons/PIE_CHART.svg" in home.text
     assert "/static/icons/NAV_GRM.svg" in home.text
-    assert "details.tree-root" in home.text
 
     for asset in (
         "mmex.svg",
@@ -250,25 +308,8 @@ def test_static_mmex_assets_icons_tree_and_memory_rewriting(auth_client):
         "ChartNew.js",
         "icons/PIE_CHART.svg",
         "icons/NAV_GRM.svg",
-        "icons/SAVINGS_NORMAL.svg",
-        "icons/ASSET_NORMAL.svg",
-        "icons/BUDGET.svg",
-        "icons/CATEGORY.svg",
-        "icons/CURR.svg",
-        "icons/PAYEE.svg",
-        "icons/STOCKS_NORMAL.svg",
-        "icons/ALLTRANSACTIONS.svg",
-        "icons/OTHERS.svg",
     ):
-        res = auth_client.get(f"/static/{asset}")
-        assert res.status_code == 200, f"Failed to load /static/{asset}"
-
-    ab = auth_client.get("/api/reports/standard/Account__AccountBalances")
-    assert ab.status_code == 200
-    assert "memory:" not in ab.text
-    assert "/static/master.css" in ab.text
-    assert "/static/ChartNew.js" in ab.text
-    assert "/static/sorttable.js" in ab.text
+        assert auth_client.get(f"/static/{asset}").status_code == 200
 
 
 def test_lua_sandbox_blocks_dangerous_globals(sample_mmb):

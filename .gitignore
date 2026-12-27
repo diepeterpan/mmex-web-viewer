@@ -5,6 +5,8 @@ __pycache__/
 *$py.class
 *.mmb
 *.mmb-*
+*.emb
+*.emb-*
 .env
 .DS_Store
 *.log

@@ -1,0 +1,156 @@
+{
+  "repo": "moneymanagerex/moneymanagerex",
+  "tag": "v1.9.5",
+  "synced_at": "2026-12-27T09:42:49Z",
+  "tree": [
+    {
+      "name": "Cash Flow",
+      "id": "cash-flow",
+      "clickable": false,
+      "children": [
+        {
+          "name": "Daily",
+          "id": "cash-flow-daily",
+          "clickable": true,
+          "children": []
+        },
+        {
+          "name": "Monthly",
+          "id": "cash-flow-monthly",
+          "clickable": true,
+          "children": []
+        },
+        {
+          "name": "Transactions",
+          "id": "cash-flow-transactions",
+          "clickable": true,
+          "children": []
+        }
+      ],
+      "hidden_key": "Cash Flow"
+    },
+    {
+      "name": "Categories",
+      "id": "categories",
+      "clickable": false,
+      "children": [
+        {
+          "name": "Monthly",
+          "id": "categories-monthly",
+          "clickable": true,
+          "children": []
+        },
+        {
+          "name": "Summary",
+          "id": "categories-summary",
+          "clickable": true,
+          "children": []
+        },
+        {
+          "name": "Where the Money Goes",
+          "id": "categories-goes",
+          "clickable": true,
+          "children": []
+        },
+        {
+          "name": "Where the Money Comes From",
+          "id": "categories-comes",
+          "clickable": true,
+          "children": []
+        }
+      ],
+      "hidden_key": "Categories"
+    },
+    {
+      "name": "Forecast Report",
+      "id": "forecast",
+      "clickable": true,
+      "children": [],
+      "hidden_key": "Forecast Report"
+    },
+    {
+      "name": "Income vs. Expenses",
+      "id": "income-vs-expenses",
+      "clickable": true,
+      "children": [
+        {
+          "name": "Monthly",
+          "id": "income-vs-expenses-monthly",
+          "clickable": true,
+          "children": []
+        }
+      ],
+      "hidden_key": "Income vs Expenses"
+    },
+    {
+      "name": "My Usage",
+      "id": "my-usage",
+      "clickable": true,
+      "children": [],
+      "hidden_key": "My Usage"
+    },
+    {
+      "name": "Payees",
+      "id": "payees",
+      "clickable": true,
+      "children": [],
+      "hidden_key": "Payees"
+    },
+    {
+      "name": "Summary of Accounts",
+      "id": "summary-of-accounts",
+      "clickable": false,
+      "children": [
+        {
+          "name": "Monthly",
+          "id": "summary-accounts-monthly",
+          "clickable": true,
+          "children": []
+        },
+        {
+          "name": "Yearly",
+          "id": "summary-accounts-yearly",
+          "clickable": true,
+          "children": []
+        }
+      ],
+      "hidden_key": "Summary of Accounts"
+    },
+    {
+      "name": "Budgets",
+      "id": "budgets",
+      "clickable": false,
+      "children": [
+        {
+          "name": "Budget Performance",
+          "id": "budget-performance",
+          "clickable": true,
+          "children": []
+        },
+        {
+          "name": "Budget Category Summary",
+          "id": "budget-category-summary",
+          "clickable": true,
+          "children": []
+        }
+      ],
+      "condition": "has_budgets",
+      "hidden_key": "Budgets"
+    },
+    {
+      "name": "Stocks Report",
+      "id": "stocks-report",
+      "clickable": true,
+      "children": [
+        {
+          "name": "Summary",
+          "id": "stocks-summary",
+          "clickable": true,
+          "children": []
+        }
+      ],
+      "condition": "has_investments",
+      "hidden_key": "Stocks Report"
+    }
+  ]
+}

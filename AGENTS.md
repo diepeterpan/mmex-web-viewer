@@ -3,7 +3,7 @@
 ## Overview & Versioning
 Read-only, self-hosted web viewer for encrypted Money Manager Ex (`.mmb`) SQLCipher databases. Serves synced official MMEX Standard Reports (`moneymanagerex/general-reports`) and in-database custom reports (`REPORT_V1`).
 
-- **Version (`VERSION`):** SemVer (`0.1.0` at project root, exposed by `app/main.py`).
+- **Version (`VERSION`):** SemVer (`0.1.4` at project root, exposed by `app/main.py`).
 - **Version Bump Rule:** Increment the patch version in `VERSION` (e.g. `0.1.0` -> `0.1.1`) on every code change after all tests pass.
 
 ## Tech Stack
@@ -13,7 +13,9 @@ Read-only, self-hosted web viewer for encrypted Money Manager Ex (`.mmb`) SQLCip
 
 ## Folder Layout
 - `app/`
-  - `main.py` — FastAPI routes (`/api/login`, `/api/logout`, `/api/date-ranges`, `/api/reports`, `/api/reports/standard/{id}`, `/api/reports/custom/{id}`), in-memory `SESSIONS`.
+  - `main.py` — FastAPI routes (`/api/login`, `/api/logout`, `/api/settings`, `/api/date-ranges`, `/api/reports`, `/api/reports/native/{id}`, `/api/reports/custom/{id}`), in-memory `SESSIONS`.
+  - `native_reports.py` & `native_reports_manifest.json` — MMEX v1.9.5 native **Reports** tree renderer + source-extracted tree manifest.
+  - `settings.py` — reads `INFOTABLE_V1`, `CURRENCYFORMATS_V1`, and `SETTING_V1` (`DATEFORMAT`, `USERNAME`, `BASECURRENCYID`, `FINANCIAL_YEAR_START_*`, `REPORTING_FIRSTDAY`, `REPORTING_FIRST_WEEKDAY`, `HIDDEN_REPORTS`, `HTMLSCALE`).
   - `db.py` — `open_mmb_readonly()` copies `.mmb` to `/dev/shm` (or tempdir), auto-detects SQLCipher v4/v3, enforces `PRAGMA query_only = ON;`, and deletes the temp copy on exit.
   - `date_ranges.py` — MMEX `mmDateRange2` evaluator + `REPORTING_RANGE_DEFAULT` (28 presets); loads `REPORTING_RANGE` from `SETTING_V1`/`INFOTABLE_V1` read-only if present.
   - `report_engine.py` — sandboxed Lua (`record:get`/`set`, `result:set`, safe `os.date`) + `htmltmpl` parser (`TMPL_VAR`, `TMPL_LOOP`, `TMPL_IF`, `TMPL_UNLESS`, `<!-- TMPL_* -->`) + `&begin_date`/`&end_date`/`&single_date`/`&only_years` substitution.
@@ -21,8 +23,7 @@ Read-only, self-hosted web viewer for encrypted Money Manager Ex (`.mmb`) SQLCip
 - `script/`
   - `start.sh` — starts Uvicorn on `0.0.0.0:8000` (accepts optional `.mmb` path arg).
   - `create_sample_db.py` & `reset_sample_db.sh` — generates/resets encrypted `database.mmb` (`demo1234`, SQLCipher v4).
-  - `sync_mmex_reports.py` & `sync_mmex_reports.sh` — syncs official MMEX standard reports from GitHub Releases into `standard_reports/`.
-- `standard_reports/` — synced MMEX standard reports (`v2.0.3`, 41 reports) + `manifest.json`.
+  - `sync_mmex_native_reports.py` & `sync_mmex_native_reports.sh` — interrogates `moneymanagerex/moneymanagerex` (`src/app/mmFrame.cpp`) to update `app/native_reports_manifest.json`.
 - `tests/` — `pytest` suite (`tests/test_app.py`).
 
 ## Build, Lint & Test Commands
@@ -40,8 +41,8 @@ python3 -m venv .venv
 # 4. Regenerate sample database.mmb
 ./script/reset_sample_db.sh
 
-# 5. Refresh official MMEX standard reports from GitHub Releases
-./script/sync_mmex_reports.sh
+# 5. Refresh native MMEX Reports tree from moneymanagerex/moneymanagerex
+./script/sync_mmex_native_reports.sh
 ```
 
 ## Coding Conventions

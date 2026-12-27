@@ -13,10 +13,13 @@ from pydantic import BaseModel
 
 from app.date_ranges import load_date_ranges
 from app.db import open_mmb_readonly
+from app.native_reports import build_visible_native_tree, render_native_report
 from app.report_engine import render_grm_report
 from app.settings import load_db_settings
 
-STANDARD_REPORTS_DIR = Path(os.getenv("STANDARD_REPORTS_DIR", "standard_reports"))
+NATIVE_MANIFEST_PATH = Path(
+    os.getenv("NATIVE_MANIFEST_PATH", str(Path(__file__).resolve().parent / "native_reports_manifest.json"))
+)
 VERSION_FILE = Path(__file__).resolve().parent.parent / "VERSION"
 APP_VERSION = VERSION_FILE.read_text(encoding="utf-8").strip() if VERSION_FILE.is_file() else "0.0.0"
 
@@ -33,14 +36,13 @@ class LoginRequest(BaseModel):
     password: str
 
 
-def _load_standard_manifest() -> Dict[str, Any]:
-    manifest_path = STANDARD_REPORTS_DIR / "manifest.json"
-    if not manifest_path.is_file():
-        return {"tag": "", "reports": []}
+def _load_native_manifest() -> Dict[str, Any]:
+    if not NATIVE_MANIFEST_PATH.is_file():
+        return {"tag": "", "tree": []}
     try:
-        return json.loads(manifest_path.read_text(encoding="utf-8"))
+        return json.loads(NATIVE_MANIFEST_PATH.read_text(encoding="utf-8"))
     except Exception:
-        return {"tag": "", "reports": []}
+        return {"tag": "", "tree": []}
 
 
 def _render_error_html(title: str, detail: str) -> HTMLResponse:
@@ -141,8 +143,10 @@ def get_date_ranges(request: Request):
 @app.get("/api/reports")
 def list_reports(request: Request):
     password = _get_password(request)
+    manifest = _load_native_manifest()
     with open_mmb_readonly(password) as conn:
         settings = load_db_settings(conn)
+        native_tree = build_visible_native_tree(conn, manifest, settings["hidden_reports"])
         cur = conn.cursor()
         # Matches MMEX mmFrame::DoUpdateGRMNavigation: active reports only, ungrouped = ""
         cur.execute("""
@@ -156,18 +160,9 @@ def list_reports(request: Request):
         """)
         custom = [dict(r) for r in cur.fetchall()]
 
-    manifest = _load_standard_manifest()
-    hidden_lower = {h.lower() for h in settings["hidden_reports"]}
-    standard = [
-        r
-        for r in manifest.get("reports", [])
-        if r.get("name", "").lower() not in hidden_lower
-        and r.get("group", "").lower() not in hidden_lower
-        and r.get("group_label", "").lower() not in hidden_lower
-    ]
     return {
-        "standard_release": manifest.get("tag", ""),
-        "standard": standard,
+        "mmex_release": manifest.get("tag", ""),
+        "native_tree": native_tree,
         "custom": custom,
     }
 
@@ -205,43 +200,21 @@ def run_custom_report(
             return _render_error_html(row["REPORTNAME"] or "Custom Report Error", str(exc))
 
 
-@app.get("/api/reports/standard/{report_id}", response_class=HTMLResponse)
-def run_standard_report(
+@app.get("/api/reports/native/{report_id}", response_class=HTMLResponse)
+def run_native_report(
     report_id: str,
     request: Request,
     begin_date: Optional[str] = None,
     end_date: Optional[str] = None,
 ):
     password = _get_password(request)
-    manifest = _load_standard_manifest()
-    meta = next((r for r in manifest.get("reports", []) if r.get("id") == report_id), None)
-    if not meta:
-        raise HTTPException(status_code=404, detail="Standard report not found")
-
-    report_dir = (STANDARD_REPORTS_DIR / meta["path"]).resolve()
-    base_dir = STANDARD_REPORTS_DIR.resolve()
-    if not str(report_dir).startswith(str(base_dir)) or not report_dir.is_dir():
-        raise HTTPException(status_code=404, detail="Standard report files not found")
-
-    def _read_opt(fname: str) -> str:
-        p = report_dir / fname
-        return p.read_text(encoding="utf-8", errors="replace") if p.is_file() else ""
-
-    sql_content = _read_opt("sqlcontent.sql")
-    lua_content = _read_opt("luacontent.lua")
-    template_content = _read_opt("template.htt")
-
     with open_mmb_readonly(password) as conn:
         try:
-            rendered = render_grm_report(
-                conn,
-                sql_content,
-                lua_content,
-                template_content,
-                begin_date=begin_date,
-                end_date=end_date,
-                report_name=meta.get("name", ""),
-            )
+            rendered = render_native_report(conn, report_id, begin_date=begin_date, end_date=end_date)
+            if rendered is None:
+                raise HTTPException(status_code=404, detail="Native report not found")
             return HTMLResponse(content=rendered)
+        except HTTPException:
+            raise
         except Exception as exc:
-            return _render_error_html(meta.get("name", "Standard Report Error"), str(exc))
+            return _render_error_html(f"Report Error ({report_id})", str(exc))

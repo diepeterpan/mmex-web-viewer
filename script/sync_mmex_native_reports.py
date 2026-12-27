@@ -1,0 +1,201 @@
+#!/usr/bin/env python3
+"""Interrogate moneymanagerex/moneymanagerex source (mmFrame.cpp) to align native Reports tree."""
+
+import argparse
+import json
+import re
+import sys
+import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from app.native_reports import NATIVE_REPORT_HANDLERS
+
+REPO = "moneymanagerex/moneymanagerex"
+
+# Maps MMEX C++ report classes in mmFrame.cpp:DoUpdateReportNavigation to our Python handlers
+CLASS_TO_HANDLER = {
+    "mmReportCashFlowDaily": "cash-flow-daily",
+    "mmReportCashFlowMonthly": "cash-flow-monthly",
+    "mmReportCashFlowTransactions": "cash-flow-transactions",
+    "mmReportCategoryOverTimePerformance": "categories-monthly",
+    "mmReportCategoryExpensesCategories": "categories-summary",
+    "mmReportCategoryExpensesGoes": "categories-goes",
+    "mmReportCategoryExpensesComes": "categories-comes",
+    "ForecastReport": "forecast",
+    "InExReport": "income-vs-expenses",
+    "mmReportIncomeExpensesMonthly": "income-vs-expenses-monthly",
+    "UsageReport": "my-usage",
+    "PayeeReport": "payees",
+    "BalanceReport(BalanceReport::PERIOD_ID::MONTH)": "summary-accounts-monthly",
+    "BalanceReport(BalanceReport::PERIOD_ID::YEAR)": "summary-accounts-yearly",
+    "mmReportBudgetingPerformance": "budget-performance",
+    "mmReportBudgetCategorySummary": "budget-category-summary",
+    "mmReportChartStocks": "stocks-report",
+    "StocksReport": "stocks-summary",
+}
+
+
+def _http_get_text(url: str) -> str:
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "mmex-web-reports-native-sync/1.0",
+            "Accept": "application/vnd.github+json",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        return resp.read().decode("utf-8", errors="replace")
+
+
+def parse_mmframe_reports(cpp_source: str) -> Dict[str, Any]:
+    """Parse mmFrame::DoUpdateReportNavigation from MMEX C++ source into a structured report tree."""
+    m = re.search(
+        r"void\s+mmFrame::DoUpdateReportNavigation\s*\([^)]*\)\s*\{(.*?)\n[ \t]*\}\s*\n\s*void\s+mmFrame::DoUpdateGRMNavigation",
+        cpp_source,
+        re.DOTALL,
+    )
+    if not m:
+        raise ValueError("Could not locate mmFrame::DoUpdateReportNavigation in mmFrame.cpp")
+
+    body = m.group(1)
+
+    # Split into blocks guarded by hidden_reports.Index("...") == wxNOT_FOUND
+    block_re = re.compile(
+        r'(?P<cond_budget>BudgetPeriodModel::instance\(\)\.find_count\(\)\s*>\s*0)?'
+        r'(?P<cond_stock>AccountModel::instance\(\)\.find_count[^)]*\)[^&]*&&\s*)?'
+        r'hidden_reports\.Index\("(?P<hidden_key>[^"]+)"\)\s*==\s*wxNOT_FOUND',
+        re.DOTALL,
+    )
+
+    append_re = re.compile(
+        r'wxTreeItemId\s+(?P<var>\w+)\s*=\s*m_nav_tree_ctrl->AppendItem\(\s*(?P<parent>\w+)\s*,\s*_t\("(?P<label>[^"]+)"\)',
+        re.DOTALL,
+    )
+    setdata_re = re.compile(
+        r'm_nav_tree_ctrl->SetItemData\(\s*(?P<var>\w+)\s*,\s*new\s+mmTreeItemData\((?P<args>.*?)\)\s*\)\s*;',
+        re.DOTALL,
+    )
+
+    # Find each if (... hidden_reports.Index(...) == wxNOT_FOUND) { ... } section
+    matches = list(block_re.finditer(body))
+    tree: List[Dict[str, Any]] = []
+    unmapped_classes: List[str] = []
+
+    for idx, bm in enumerate(matches):
+        hidden_key = bm.group("hidden_key")
+        start = bm.end()
+        end = matches[idx + 1].start() if idx + 1 < len(matches) else len(body)
+        chunk = body[start:end]
+
+        cond_text = body[max(0, bm.start() - 250):bm.end()]
+        condition: Optional[str] = None
+        if "BudgetPeriodModel" in cond_text:
+            condition = "has_budgets"
+        elif "getInvestmentAccountStr" in cond_text or "AccountModel" in cond_text:
+            condition = "has_investments"
+
+        var_to_node: Dict[str, Dict[str, Any]] = {}
+        root_node: Optional[Dict[str, Any]] = None
+
+        for am in append_re.finditer(chunk):
+            var = am.group("var")
+            parent_var = am.group("parent")
+            label = am.group("label")
+            node: Dict[str, Any] = {"name": label, "id": None, "clickable": False, "children": []}
+            var_to_node[var] = node
+            if parent_var == "parent_item" and root_node is None:
+                root_node = node
+            elif parent_var in var_to_node:
+                var_to_node[parent_var]["children"].append(node)
+
+        for sm in setdata_re.finditer(chunk):
+            var = sm.group("var")
+            args = sm.group("args")
+            if var not in var_to_node:
+                continue
+            if "MENU_REPORT" in args:
+                continue
+            handler_id: Optional[str] = None
+            for cpp_cls, hid in CLASS_TO_HANDLER.items():
+                if cpp_cls in args:
+                    handler_id = hid
+                    break
+            if handler_id is None:
+                cls_match = re.search(r"new\s+([A-Za-z0-9_:]+)\s*\(", args)
+                if cls_match:
+                    unmapped_classes.append(cls_match.group(1))
+            else:
+                var_to_node[var]["id"] = handler_id
+                var_to_node[var]["clickable"] = True
+
+        if root_node is not None:
+            if not root_node["id"]:
+                root_node["id"] = re.sub(r"[^a-z0-9]+", "-", hidden_key.lower()).strip("-")
+            if condition:
+                root_node["condition"] = condition
+            root_node["hidden_key"] = hidden_key
+            tree.append(root_node)
+
+    missing_handlers = []
+    for node in tree:
+        if node.get("clickable") and node["id"] not in NATIVE_REPORT_HANDLERS:
+            missing_handlers.append(node["id"])
+        for ch in node.get("children", []):
+            if ch["id"] not in NATIVE_REPORT_HANDLERS:
+                missing_handlers.append(ch["id"])
+
+    return {
+        "tree": tree,
+        "unmapped_classes": sorted(set(unmapped_classes)),
+        "missing_handlers": sorted(set(missing_handlers)),
+    }
+
+
+def sync_native_manifest(output_path: Path, tag: Optional[str] = None) -> Dict[str, Any]:
+    if tag:
+        resolved_tag = tag
+    else:
+        rel = json.loads(_http_get_text(f"https://api.github.com/repos/{REPO}/releases/latest"))
+        resolved_tag = rel["tag_name"]
+
+    cpp_url = f"https://raw.githubusercontent.com/{REPO}/{resolved_tag}/src/app/mmFrame.cpp"
+    print(f"Interrogating {REPO}@{resolved_tag} (src/app/mmFrame.cpp)...")
+    cpp_source = _http_get_text(cpp_url)
+    parsed = parse_mmframe_reports(cpp_source)
+
+    manifest = {
+        "repo": REPO,
+        "tag": resolved_tag,
+        "synced_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "tree": parsed["tree"],
+    }
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    print(f"Wrote {len(parsed['tree'])} native report groups ({resolved_tag}) -> {output_path}")
+    if parsed["unmapped_classes"]:
+        print(f"WARNING: New/unmapped C++ report classes in {resolved_tag}: {parsed['unmapped_classes']}", file=sys.stderr)
+    if parsed["missing_handlers"]:
+        print(f"WARNING: Missing Python handlers in app/native_reports.py: {parsed['missing_handlers']}", file=sys.stderr)
+    return manifest
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Sync native Reports tree from moneymanagerex/moneymanagerex.")
+    parser.add_argument("--tag", default=None, help="MMEX release tag (e.g. v1.9.5). Defaults to latest stable release.")
+    parser.add_argument("--output", default="app/native_reports_manifest.json", help="Output manifest JSON path")
+    args = parser.parse_args()
+
+    try:
+        sync_native_manifest(Path(args.output), tag=args.tag)
+    except Exception as exc:
+        print(f"Error syncing MMEX native reports: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

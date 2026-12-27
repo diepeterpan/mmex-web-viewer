@@ -66,6 +66,8 @@
       font-size: 13px; margin-bottom: 1px;
     }
     .nav-item:hover, .nav-item.active { background: #ecfdf5; color: var(--mmex-green-dark); font-weight: 600; }
+    .summary-link { flex: 1; cursor: pointer; }
+    .summary-link.active { color: var(--mmex-green-dark); }
 
     main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
     .date-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px; background: #f8fafc; border-bottom: 1px solid #e2e8f0; font-size: 13px; }
@@ -128,19 +130,6 @@
     let dateRangesById = {};
     let dbSettings = { date_format: '%Y-%m-%d', username: '', financial_year: { month: 7, day: 1 }, reporting_first_weekday: 'Mon' };
     let dateRangeSource = 'default';
-
-    const ICON_BY_GROUP = {
-      account: '/static/icons/SAVINGS_NORMAL.svg',
-      asset: '/static/icons/ASSET_NORMAL.svg',
-      budget: '/static/icons/BUDGET.svg',
-      category: '/static/icons/CATEGORY.svg',
-      currency: '/static/icons/CURR.svg',
-      income_expenses: '/static/icons/PIE_CHART.svg',
-      payee: '/static/icons/PAYEE.svg',
-      security: '/static/icons/STOCKS_NORMAL.svg',
-      transaction: '/static/icons/ALLTRANSACTIONS.svg',
-      others: '/static/icons/OTHERS.svg'
-    };
 
     const SHORT_MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
     const FULL_MONTHS = ['January','February','March','April','May','June','July','August','September','October','November','December'];
@@ -402,36 +391,61 @@
       controls.appendChild(toggleBtn);
       sidebar.appendChild(controls);
 
-      // 1. Reports (Standard MMEX Reports, collapsed by default)
-      const stdList = data.standard || [];
-      if (stdList.length > 0) {
-        const relLabel = data.standard_release ? ` (${data.standard_release})` : '';
+      // 1. Reports (Exact MMEX v1.9.5 Native Tree, collapsed by default)
+      const nativeTree = data.native_tree || [];
+      if (nativeTree.length > 0) {
+        const relLabel = data.mmex_release ? ` (${data.mmex_release})` : '';
         const { det: repRoot, childrenBox: repBody } = createRootDetails(
           `Reports${relLabel}`,
           '/static/icons/PIE_CHART.svg',
-          stdList.length
+          nativeTree.length
         );
-        const stdGrouped = {};
-        stdList.forEach(r => {
-          const key = r.group_label || r.group || 'Others';
-          if (!stdGrouped[key]) stdGrouped[key] = { rawGroup: (r.group || 'others').toLowerCase(), items: [] };
-          stdGrouped[key].items.push(r);
-        });
-        Object.entries(stdGrouped).forEach(([grpLabel, info]) => {
-          const iconSrc = ICON_BY_GROUP[info.rawGroup] || '/static/icons/PIE_CHART.svg';
-          const { det: grpDet, itemsBox } = createGroupDetails(grpLabel, iconSrc, info.items.length);
-          info.items.forEach(r => {
-            itemsBox.appendChild(
+        nativeTree.forEach(node => {
+          const children = node.children || [];
+          if (children.length === 0) {
+            repBody.appendChild(
               createReportButton(
-                r.name,
+                node.name,
                 '/static/icons/PIE_CHART.svg',
-                `/api/reports/standard/${r.id}`,
-                `${grpLabel} ${r.name}`,
-                r.description
+                `/api/reports/native/${node.id}`,
+                node.name
               )
             );
-          });
-          repBody.appendChild(grpDet);
+          } else {
+            const { det: grpDet, itemsBox } = createGroupDetails(
+              node.name,
+              '/static/icons/PIE_CHART.svg',
+              children.length
+            );
+            if (node.clickable) {
+              const sum = grpDet.querySelector('summary');
+              const labelSpan = sum.querySelectorAll('span')[1];
+              if (labelSpan) {
+                labelSpan.className = 'summary-link';
+                labelSpan.title = `Run ${node.name}`;
+                labelSpan.onclick = (e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  document.querySelectorAll('.nav-item, .summary-link').forEach(b => b.classList.remove('active'));
+                  labelSpan.classList.add('active');
+                  activeReportBaseUrl = `/api/reports/native/${node.id}`;
+                  refreshActiveReport();
+                  document.getElementById('sidebar').classList.remove('open');
+                };
+              }
+            }
+            children.forEach(ch => {
+              itemsBox.appendChild(
+                createReportButton(
+                  ch.name,
+                  '/static/icons/PIE_CHART.svg',
+                  `/api/reports/native/${ch.id}`,
+                  `${node.name} ${ch.name}`
+                )
+              );
+            });
+            repBody.appendChild(grpDet);
+          }
         });
         sidebar.appendChild(repRoot);
       }
