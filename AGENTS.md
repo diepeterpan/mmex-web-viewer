@@ -3,7 +3,7 @@
 ## Overview & Versioning
 Read-only, self-hosted web viewer for encrypted Money Manager Ex (`.mmb`) SQLCipher databases. Serves synced official MMEX Standard Reports (`moneymanagerex/general-reports`) and in-database custom reports (`REPORT_V1`).
 
-- **Version (`VERSION`):** SemVer (`0.1.28` at project root, exposed by `app/main.py`).
+- **Version (`VERSION`):** SemVer (`0.1.30` at project root, exposed by `app/main.py`).
 - **Version Bump Rule:** Increment the patch version in `VERSION` (e.g. `0.1.0` -> `0.1.1`) on every code change after all tests pass.
 
 ## Tech Stack

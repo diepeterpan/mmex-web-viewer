@@ -1483,7 +1483,8 @@ def test_account_viewer_saved_filter_restoration_and_escape_html(tmp_path, monke
     assert "HighlightText" in idx_html and "Highlight" in idx_html
     assert "renderVirtualRows" in idx_html and "acct-spacer-row" in idx_html
     assert "sort.asc1 ? gridWrap.scrollHeight : 0" in idx_html
-    assert '<fieldset class="trx-fieldset"><legend>Transaction Details</legend>' in idx_html
+    assert '<div class="trx-group-title">Transaction Details</div><div class="trx-fieldset">' in idx_html
+    assert "trx-date-input" in idx_html
     assert idx_html.index('id="acct-sort-badge"') < idx_html.index('id="acct-search-input"') < idx_html.index('id="acct-view-trx-btn"')
 
     # 5. Balance column populated on Date sort (TRANSACTION_TREAT_DATE_AS_SN defaults True), hidden on Payee sort
@@ -1503,6 +1504,7 @@ def test_account_viewer_saved_filter_restoration_and_escape_html(tmp_path, monke
     assert "trx-modal-compact" in idx_html
     assert "trx-notes-colour-row" in idx_html and "trx-colour-swatch" in idx_html
     assert "trx-modal-foot-center" in idx_html
+    assert "border-collapse: separate; border-spacing: 0;" in idx_html
     fn_start = idx_html.index("async function openTrxModal")
     fn_body = idx_html[fn_start:fn_start + 4500]
     assert (
