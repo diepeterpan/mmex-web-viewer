@@ -65,4 +65,5 @@ python3 -m venv .venv
 - **`Dockerfile`:** Uses `python:3.12-slim` and copies `standard_reports/` and `VERSION` into `/srv`. On Python 3.13+, `lupa>=2.4` is required for prebuilt wheels, and `htmltmpl==1.22` is not on PyPI (handled internally by `app/report_engine.py`).
 - **Single-Worker Only:** `SESSIONS` in `app/main.py` is an in-memory dictionary; running Uvicorn with `--workers > 1` will break session cookies.
 - **Cookies over HTTP vs. HTTPS:** `SECURE_COOKIES` defaults to `false` for local/LAN HTTP; set `SECURE_COOKIES=true` when behind an HTTPS reverse proxy.
+- **Custom Report Lua Errors (`REPORT_SHOW_LUA_ERRORS`):** Defaults to `false` to mirror desktop MMEX (`LuaGlue::invokeVoidFunction` swallows `handle_record`/`complete` runtime errors, only `doString` compile errors go to `TMPL_LOOP ERRORS`). Set `REPORT_SHOW_LUA_ERRORS=true` to surface all Lua errors in a red top alert box and suppress duplicate bottom `TMPL_LOOP ERRORS`.
 - **MMEX Desktop Asset Refs:** Official `.htt` templates in `standard_reports/` reference `memory:ChartNew.js`, `memory:sorttable.js`, and `memory:master.css`; browsers safely ignore these desktop wxWebView virtual URLs.

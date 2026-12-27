@@ -160,11 +160,14 @@ def _lua_to_python(obj: Any) -> Any:
     return obj
 
 
+def _show_lua_errors() -> bool:
+    return os.getenv("REPORT_SHOW_LUA_ERRORS", "false").strip().lower() in ("1", "true", "yes")
+
+
 def _inject_mobile_viewport(
     rendered_html: str,
     html_scale: int = 100,
-    errors: Optional[List[Dict[str, str]]] = None,
-    template_has_errors_loop: bool = False,
+    banner_errors: Optional[List[Dict[str, str]]] = None,
 ) -> str:
     # Rewrite desktop wxWebView virtual memory: assets to locally served /static/ files
     for asset in ("ChartNew.js", "sorttable.js", "master.css", "apexcharts.min.js", "jquery.min.js"):
@@ -186,15 +189,16 @@ def _inject_mobile_viewport(
     else:
         rendered_html = mobile_shim + rendered_html
 
-    if errors and not template_has_errors_loop:
-        msgs = "<br>".join(html.escape(e.get("ERROR", "")) for e in errors)
+    if banner_errors:
+        msgs = "\n\n".join(e.get("ERROR", "") for e in banner_errors if e.get("ERROR"))
         banner = (
-            '<div id="mmex-lua-warn" style="background:#fef3c7;color:#92400e;border:1px solid #fcd34d;'
-            'padding:8px 12px;margin:8px;border-radius:6px;font-size:12px;display:flex;'
+            '<div id="mmex-lua-errors" style="background:#fef2f2;color:#991b1b;border:1px solid #fca5a5;'
+            'padding:10px 14px;margin:8px;border-radius:6px;font-size:12px;display:flex;'
             'justify-content:space-between;align-items:flex-start;gap:10px;">'
-            f'<div><strong>Lua Warning:</strong> {msgs}</div>'
+            '<div><strong>Lua Report Error:</strong>'
+            f'<pre style="white-space:pre-wrap;margin:4px 0 0;font-size:12px;color:#7f1d1d;">{html.escape(msgs)}</pre></div>'
             '<button type="button" onclick="this.parentElement.remove()" '
-            'style="background:transparent;border:none;color:#92400e;cursor:pointer;font-weight:700;">✕</button>'
+            'style="background:transparent;border:none;color:#991b1b;cursor:pointer;font-weight:700;">✕</button>'
             '</div>'
         )
         if re.search(r"<body[^>]*>", rendered_html, re.IGNORECASE):
@@ -273,7 +277,8 @@ def render_grm_report(
     """)
 
     contents: List[Dict[str, Any]] = []
-    errors: List[Dict[str, str]] = []
+    compile_errors: List[Dict[str, str]] = []
+    runtime_errors: List[Dict[str, str]] = []
     g = lua.globals()
     wrap_fn = g._mmex_wrap
     result_table = wrap_fn(lua.table())
@@ -284,7 +289,7 @@ def render_grm_report(
             lua.execute(lua_content)
         except Exception as exc:
             lua_ok = False
-            errors.append({"ERROR": f"failed to load lua: {exc}"})
+            compile_errors.append({"ERROR": f"failed to doString: {exc}"})
 
         handle_record = g.handle_record if lua_ok else None
         complete = g.complete if lua_ok else None
@@ -297,16 +302,20 @@ def render_grm_report(
                 try:
                     handle_record(lua_rec)
                 except Exception as exc:
-                    errors.append({"ERROR": f"failed to call handle_record: {exc}"})
+                    runtime_errors.append({"ERROR": f"failed to call handle_record: {exc}"})
             contents.append(_lua_to_python(lua_rec))
 
         if lua_ok and complete:
             try:
                 complete(result_table)
             except Exception as exc:
-                errors.append({"ERROR": f"failed to call complete: {exc}"})
+                runtime_errors.append({"ERROR": f"failed to call complete: {exc}"})
     else:
         contents = [{k: ("" if v is None else v) for k, v in r.items()} for r in rows]
+
+    show_errors = _show_lua_errors()
+    template_errors = [] if show_errors else compile_errors
+    banner_errors = (compile_errors + runtime_errors) if show_errors else []
 
     db_settings = load_db_settings(conn)
     date_fmt = db_settings["date_format"]
@@ -322,7 +331,7 @@ def render_grm_report(
         {
             "CONTENTS": contents,
             "COLUMNS": columns_loop,
-            "ERRORS": errors,
+            "ERRORS": template_errors,
             "REPORTNAME": report_name,
             "TODAY": format_mmex_date(date.today().isoformat(), date_fmt),
             "BEGIN_DATE": format_mmex_date(disp_begin, date_fmt) if disp_begin else "",
@@ -340,10 +349,8 @@ def render_grm_report(
         context[k] = v
 
     rendered_html = render_htmltmpl(template_content, context)
-    has_errors_loop = bool(re.search(r"TMPL_LOOP\b[^>]*\bERRORS\b", template_content, re.IGNORECASE))
     return _inject_mobile_viewport(
         rendered_html,
         html_scale=db_settings["html_scale"],
-        errors=errors,
-        template_has_errors_loop=has_errors_loop,
+        banner_errors=banner_errors,
     )
