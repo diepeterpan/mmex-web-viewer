@@ -96,6 +96,41 @@
     .date-toolbar label { display: flex; align-items: center; gap: 6px; color: #475569; font-weight: 500; }
     .date-toolbar select, .date-toolbar input[type="date"], .date-toolbar input[type="number"] { padding: 5px 8px; border: 1px solid #cbd5e1; border-radius: 6px; background: #fff; color: #1e293b; font-size: 13px; font-family: inherit; }
     .date-toolbar input[type="number"] { width: 70px; }
+    .period-dropdown { position: relative; display: inline-block; }
+    .period-btn {
+      display: inline-flex; align-items: center; gap: 6px; min-width: 190px;
+      padding: 5px 10px; border: 1px solid #cbd5e1; border-radius: 6px;
+      background: #fff; color: #1e293b; font-size: 13px; font-weight: 500; cursor: pointer;
+    }
+    .period-btn:hover { background: #f1f5f9; }
+    .period-btn img { width: 15px; height: 15px; flex-shrink: 0; }
+    .period-btn-label { flex: 1; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .period-menu {
+      display: none; position: absolute; top: calc(100% + 4px); left: 0; z-index: 50;
+      min-width: 240px; background: #fff; border: 1px solid #cbd5e1; border-radius: 8px;
+      box-shadow: 0 8px 24px rgba(15,23,42,0.14); padding: 4px;
+    }
+    .period-menu.open { display: block; }
+    .period-item {
+      display: flex; align-items: center; justify-content: space-between; width: 100%;
+      text-align: left; background: transparent; color: #1e293b; padding: 6px 10px;
+      border-radius: 5px; font-size: 13px; white-space: nowrap;
+    }
+    .period-item:hover { background: #ecfdf5; color: var(--mmex-green-dark); }
+    .period-item.active { background: #dcfce7; color: var(--mmex-green-dark); font-weight: 600; }
+    .period-sep { border: 0; border-top: 1px solid #e2e8f0; margin: 4px 2px; }
+    .period-submenu-wrap { position: relative; }
+    .period-submenu {
+      display: none; position: absolute; top: -4px; left: 100%; z-index: 51;
+      min-width: 240px; max-height: 360px; overflow-y: auto; background: #fff;
+      border: 1px solid #cbd5e1; border-radius: 8px; box-shadow: 0 8px 24px rgba(15,23,42,0.14);
+      padding: 4px;
+    }
+    .period-submenu-wrap:hover > .period-submenu,
+    .period-submenu-wrap.open > .period-submenu { display: block; }
+    @media (max-width: 768px) {
+      .period-submenu { position: static; box-shadow: none; border: none; border-left: 2px solid #cbd5e1; margin: 2px 0 4px 10px; max-height: 220px; }
+    }
     .date-source-badge { font-size: 11px; color: #475569; margin-left: auto; background: #e2e8f0; padding: 3px 8px; border-radius: 12px; }
     iframe { flex: 1; width: 100%; border: none; background: #fff; }
     @media (max-width: 768px) {
@@ -164,7 +199,14 @@
         </label>
         <label id="ctrl-date-preset">
           Period:
-          <select id="date-preset" onchange="onPresetChange()"></select>
+          <div class="period-dropdown" id="period-dropdown">
+            <button type="button" id="date-preset-btn" class="period-btn" onclick="togglePeriodMenu(event)">
+              <img src="/static/icons/TRANSFILTER.svg" alt="">
+              <span id="date-preset-label" class="period-btn-label">All</span>
+              <span style="font-size:10px;color:#64748b;">▾</span>
+            </button>
+            <div id="date-preset-menu" class="period-menu"></div>
+          </div>
         </label>
         <label id="ctrl-begin-date">
           From:
@@ -184,6 +226,7 @@
     let activeReportBaseUrl = null;
     let activeReportParams = ['date_range'];
     let dateRangesById = {};
+    let activePresetId = '';
     let dbSettings = { date_format: '%Y-%m-%d', username: '', financial_year: { month: 7, day: 1 }, reporting_first_weekday: 'Mon' };
     let dateRangeSource = 'default';
 
@@ -265,17 +308,44 @@
       frame.src = buildReportUrl(activeReportBaseUrl);
     }
 
-    function onPresetChange() {
-      const sel = document.getElementById('date-preset');
-      const range = dateRangesById[sel.value];
+    function togglePeriodMenu(e) {
+      if (e) e.stopPropagation();
+      const menu = document.getElementById('date-preset-menu');
+      menu.classList.toggle('open');
+    }
+
+    function closePeriodMenu() {
+      const menu = document.getElementById('date-preset-menu');
+      if (menu) menu.classList.remove('open');
+      document.querySelectorAll('.period-submenu-wrap.open').forEach(el => el.classList.remove('open'));
+    }
+
+    document.addEventListener('click', (e) => {
+      const dd = document.getElementById('period-dropdown');
+      if (dd && !dd.contains(e.target)) closePeriodMenu();
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') closePeriodMenu();
+    });
+
+    function selectPeriodRange(rangeId) {
+      const range = dateRangesById[rangeId];
       if (!range) return;
+      activePresetId = rangeId;
+      document.getElementById('date-preset-label').textContent = range.name;
       document.getElementById('begin-date').value = range.start_date || '';
       document.getElementById('end-date').value = range.end_date || '';
+      document.querySelectorAll('.period-item').forEach(b => {
+        b.classList.toggle('active', b.dataset.rangeId === rangeId);
+      });
+      closePeriodMenu();
       refreshActiveReport();
     }
 
     function onManualDateChange() {
-      document.getElementById('date-preset').value = '__custom__';
+      activePresetId = '__custom__';
+      document.getElementById('date-preset-label').textContent = 'Custom Dates';
+      document.querySelectorAll('.period-item').forEach(b => b.classList.remove('active'));
       refreshActiveReport();
     }
 
@@ -316,39 +386,70 @@
       if (!res.ok) return;
       const data = await res.json();
       dateRangeSource = data.source || 'default';
-      const sel = document.getElementById('date-preset');
-      sel.innerHTML = '';
+      const menu = document.getElementById('date-preset-menu');
+      menu.innerHTML = '';
       dateRangesById = {};
 
-      const primaryGroup = document.createElement('optgroup');
-      primaryGroup.label = 'Date Ranges';
-      const moreGroup = document.createElement('optgroup');
-      moreGroup.label = 'More date ranges…';
-
+      const primaryRanges = [];
+      const moreRanges = [];
       (data.ranges || []).forEach(r => {
         dateRangesById[r.id] = r;
-        const opt = document.createElement('option');
-        opt.value = r.id;
-        opt.textContent = r.name;
         if (r.group === 'more') {
-          moreGroup.appendChild(opt);
+          moreRanges.push(r);
         } else {
-          primaryGroup.appendChild(opt);
+          primaryRanges.push(r);
         }
       });
 
-      sel.appendChild(primaryGroup);
-      if (moreGroup.children.length > 0) sel.appendChild(moreGroup);
+      const makeItem = (r) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'period-item';
+        btn.dataset.rangeId = r.id;
+        btn.textContent = r.name;
+        btn.onclick = (e) => {
+          e.stopPropagation();
+          selectPeriodRange(r.id);
+        };
+        return btn;
+      };
 
-      const customOpt = document.createElement('option');
-      customOpt.value = '__custom__';
-      customOpt.textContent = 'Custom Dates';
-      sel.appendChild(customOpt);
+      primaryRanges.forEach(r => menu.appendChild(makeItem(r)));
+
+      if (moreRanges.length > 0) {
+        const sep = document.createElement('hr');
+        sep.className = 'period-sep';
+        menu.appendChild(sep);
+
+        const wrap = document.createElement('div');
+        wrap.className = 'period-submenu-wrap';
+
+        const trigger = document.createElement('button');
+        trigger.type = 'button';
+        trigger.className = 'period-item';
+        trigger.innerHTML = '<span>More date ranges…</span><span style="font-size:10px;color:#64748b;">▸</span>';
+        trigger.onclick = (e) => {
+          e.stopPropagation();
+          wrap.classList.toggle('open');
+        };
+
+        const sub = document.createElement('div');
+        sub.className = 'period-submenu';
+        moreRanges.forEach(r => sub.appendChild(makeItem(r)));
+
+        wrap.appendChild(trigger);
+        wrap.appendChild(sub);
+        menu.appendChild(wrap);
+      }
 
       if (data.ranges && data.ranges.length > 0) {
-        sel.value = data.ranges[0].id;
-        document.getElementById('begin-date').value = data.ranges[0].start_date || '';
-        document.getElementById('end-date').value = data.ranges[0].end_date || '';
+        const first = data.ranges[0];
+        activePresetId = first.id;
+        document.getElementById('date-preset-label').textContent = first.name;
+        document.getElementById('begin-date').value = first.start_date || '';
+        document.getElementById('end-date').value = first.end_date || '';
+        const firstBtn = menu.querySelector(`.period-item[data-range-id="${first.id}"]`);
+        if (firstBtn) firstBtn.classList.add('active');
       }
       updatePeriodBadge();
     }

@@ -1,10 +1,27 @@
 import calendar
 import json
+import os
 import re
 from datetime import date, timedelta
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.settings import load_db_settings
+
+
+def _get_default_ranges() -> List[Tuple[str, str]]:
+    manifest_path = Path(
+        os.getenv("NATIVE_MANIFEST_PATH", str(Path(__file__).resolve().parent / "native_reports_manifest.json"))
+    )
+    if manifest_path.is_file():
+        try:
+            data = json.loads(manifest_path.read_text(encoding="utf-8"))
+            raw = data.get("default_date_ranges")
+            if isinstance(raw, list) and raw:
+                return [(str(pair[0]), str(pair[1])) for pair in raw if isinstance(pair, list) and len(pair) >= 2]
+        except Exception:
+            pass
+    return REPORTING_RANGE_DEFAULT
 
 
 REPORTING_RANGE_DEFAULT: List[Tuple[str, str]] = [
@@ -240,7 +257,7 @@ def load_date_ranges(conn) -> Dict[str, Any]:
                     pairs.append(parsed)
     if not pairs:
         source = "default"
-        pairs = REPORTING_RANGE_DEFAULT
+        pairs = _get_default_ranges()
 
     today = date.today()
     group = "primary"

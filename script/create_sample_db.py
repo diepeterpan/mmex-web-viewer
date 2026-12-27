@@ -799,22 +799,38 @@ def create_sample_db(output_path: str, password: str, compat: int = 4, force: bo
             ],
         )
 
-        # SETTING_V1: REPORTING_RANGE JSON array (includes a DB-loaded custom range)
+        # SETTING_V1: REPORTING_RANGE JSON array (exact MMEX v1.9.5 order + DB-loaded custom range)
         reporting_ranges = [
             "A All",
-            "-6 M .. M Last 6 Months (DB Custom)",
+            "A .. W All to week",
+            "A .. M All to month",
+            "A .. Q All to quarter",
+            "A .. Y All to year",
             "Y Current year",
             "Y F Current financial year",
             "Q Current quarter",
             "M Current month",
             "W Current week",
             "T Today",
+            "-6 M .. M Last 6 Months (DB Custom)",
             "",
+            "Y .. W From current year to week",
+            "Y .. M From current year to month",
+            "M .. W From current month to week",
             "-1 Y Previous year",
             "-1 M Previous month",
+            "-1 W Previous week",
+            "-1 Y .. A From previous year",
+            "-1 Y .. M From previous year to month",
+            "-1 M .. A From previous month",
+            "-1 M .. W From previous month to week",
+            "-1 W .. A From previous week",
+            "-1 W .. W From previous to current week",
             "T .. A, -1 Y From 1 year ago",
             "T .. A, -1 Q From 1 quarter ago",
             "T .. A, -1 M From 1 month ago",
+            "T .. A, -1 W From 1 week ago",
+            "-2 Y Year before last",
         ]
         cur.execute(
             "INSERT INTO SETTING_V1 (SETTINGID, SETTINGNAME, SETTINGVALUE) VALUES (?, ?, ?)",

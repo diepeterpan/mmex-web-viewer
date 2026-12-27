@@ -78,6 +78,25 @@ def _http_get_text(url: str) -> str:
         return resp.read().decode("utf-8", errors="replace")
 
 
+def parse_reporting_range_defaults(pref_model_cpp: str) -> List[List[str]]:
+    """Parse PrefModel::REPORTING_RANGE_DEFAULT from PrefModel.cpp into [[label, name], ...]."""
+    m = re.search(
+        r"PrefModel::REPORTING_RANGE_DEFAULT\s*=\s*\{(.*?)\n[ \t]*\};",
+        pref_model_cpp,
+        re.DOTALL,
+    )
+    if not m:
+        return []
+    body = m.group(1)
+    pairs: List[List[str]] = []
+    entry_re = re.compile(r'\{\s*"([^"]*)"\s*,\s*(?:_n\("([^"]*)"\)|"([^"]*)")\s*\}')
+    for em in entry_re.finditer(body):
+        label = em.group(1)
+        name = em.group(2) if em.group(2) is not None else (em.group(3) or "")
+        pairs.append([label, name])
+    return pairs
+
+
 def parse_report_base_params(report_base_cpp: str) -> Dict[str, List[str]]:
     """Parse ReportBase::setReportParameters from _ReportBase.cpp into {enum_name: [param_names]}."""
     params_by_enum: Dict[str, List[str]] = {}
@@ -207,15 +226,18 @@ def sync_native_manifest(output_path: Path, tag: Optional[str] = None) -> Dict[s
         resolved_tag = rel["tag_name"]
 
     base_raw = f"https://raw.githubusercontent.com/{REPO}/{resolved_tag}"
-    print(f"Interrogating {REPO}@{resolved_tag} (mmFrame.cpp + _ReportBase.cpp)...")
+    print(f"Interrogating {REPO}@{resolved_tag} (mmFrame.cpp + _ReportBase.cpp + PrefModel.cpp)...")
     cpp_source = _http_get_text(f"{base_raw}/src/app/mmFrame.cpp")
     report_base_cpp = _http_get_text(f"{base_raw}/src/report/_ReportBase.cpp")
+    pref_model_cpp = _http_get_text(f"{base_raw}/src/model/PrefModel.cpp")
     parsed = parse_mmframe_reports(cpp_source, report_base_cpp=report_base_cpp)
+    default_date_ranges = parse_reporting_range_defaults(pref_model_cpp)
 
     manifest = {
         "repo": REPO,
         "tag": resolved_tag,
         "synced_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "default_date_ranges": default_date_ranges,
         "tree": parsed["tree"],
     }
     output_path.parent.mkdir(parents=True, exist_ok=True)

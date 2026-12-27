@@ -1,7 +1,125 @@
 {
   "repo": "moneymanagerex/moneymanagerex",
   "tag": "v1.9.5",
-  "synced_at": "2026-12-27T09:58:38Z",
+  "synced_at": "2026-12-27T10:52:01Z",
+  "default_date_ranges": [
+    [
+      "A",
+      "All"
+    ],
+    [
+      "A .. W",
+      "All to week"
+    ],
+    [
+      "A .. M",
+      "All to month"
+    ],
+    [
+      "A .. Q",
+      "All to quarter"
+    ],
+    [
+      "A .. Y",
+      "All to year"
+    ],
+    [
+      "Y",
+      "Current year"
+    ],
+    [
+      "Y F",
+      "Current financial year"
+    ],
+    [
+      "Q",
+      "Current quarter"
+    ],
+    [
+      "M",
+      "Current month"
+    ],
+    [
+      "W",
+      "Current week"
+    ],
+    [
+      "T",
+      "Today"
+    ],
+    [
+      "",
+      ""
+    ],
+    [
+      "Y .. W",
+      "From current year to week"
+    ],
+    [
+      "Y .. M",
+      "From current year to month"
+    ],
+    [
+      "M .. W",
+      "From current month to week"
+    ],
+    [
+      "-1 Y",
+      "Previous year"
+    ],
+    [
+      "-1 M",
+      "Previous month"
+    ],
+    [
+      "-1 W",
+      "Previous week"
+    ],
+    [
+      "-1 Y .. A",
+      "From previous year"
+    ],
+    [
+      "-1 Y .. M",
+      "From previous year to month"
+    ],
+    [
+      "-1 M .. A",
+      "From previous month"
+    ],
+    [
+      "-1 M .. W",
+      "From previous month to week"
+    ],
+    [
+      "-1 W .. A",
+      "From previous week"
+    ],
+    [
+      "-1 W .. W",
+      "From previous to current week"
+    ],
+    [
+      "T .. A, -1 Y",
+      "From 1 year ago"
+    ],
+    [
+      "T .. A, -1 Q",
+      "From 1 quarter ago"
+    ],
+    [
+      "T .. A, -1 M",
+      "From 1 month ago"
+    ],
+    [
+      "T .. A, -1 W",
+      "From 1 week ago"
+    ],
+    [
+      "-2 Y",
+      "Year before last"
+    ]
+  ],
   "tree": [
     {
       "name": "Cash Flow",

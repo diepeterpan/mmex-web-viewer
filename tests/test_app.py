@@ -13,7 +13,11 @@ from app.native_reports import NATIVE_REPORT_HANDLERS
 from app.report_engine import render_grm_report
 from app.settings import format_mmex_date, load_db_settings
 from script.create_sample_db import create_sample_db
-from script.sync_mmex_native_reports import parse_mmframe_reports, parse_report_base_params
+from script.sync_mmex_native_reports import (
+    parse_mmframe_reports,
+    parse_report_base_params,
+    parse_reporting_range_defaults,
+)
 
 
 @pytest.fixture()
@@ -138,7 +142,21 @@ def test_date_ranges_db_defaults_and_custom_anchors(auth_client):
     assert data["financial_year"] == {"month": 4, "day": 1}
     assert data["date_format"] == "%d/%m/%Y"
     names = {r["name"]: r for r in data["ranges"]}
-    assert "Last 6 Months (DB Custom)" in names
+    primary_names = [r["name"] for r in data["ranges"] if r["group"] == "primary"]
+    assert primary_names[:11] == [
+        "All",
+        "All to week",
+        "All to month",
+        "All to quarter",
+        "All to year",
+        "Current year",
+        "Current financial year",
+        "Current quarter",
+        "Current month",
+        "Current week",
+        "Today",
+    ]
+    assert primary_names[-1] == "Last 6 Months (DB Custom)"
     assert names["Current financial year"]["start_date"].endswith("-04-01")
 
     mem = sqlite3.connect(":memory:")
@@ -298,6 +316,16 @@ def test_mmframe_source_parser_and_drift_detection():
     rb_cpp = "case DailyCashFlow: m_parameters = M_FORWARD_MONTHS | M_ACCOUNT | M_CHART; break;"
     assert parse_report_base_params(rb_cpp)["DailyCashFlow"] == ["account", "forward_months", "chart"]
 
+    pref_cpp = '''
+    const std::vector<std::pair<wxString, wxString> > PrefModel::REPORTING_RANGE_DEFAULT =
+    {
+        { "A", _n("All") },
+        { "", "" },
+        { "-1 Y", _n("Previous year") },
+    };
+    '''
+    assert parse_reporting_range_defaults(pref_cpp) == [["A", "All"], ["", ""], ["-1 Y", "Previous year"]]
+
 
 def test_custom_reports_and_date_filtering(auth_client):
     for rid in range(1, 7):
@@ -348,6 +376,9 @@ def test_static_mmex_default_green_icons(auth_client):
     assert 'src="/static/mmexlogo.png"' in home.text
     assert 'id="browse-db-btn"' in home.text
     assert 'id="upload-form"' in home.text
+    assert 'id="date-preset-btn"' in home.text
+    assert 'id="date-preset-menu"' in home.text
+    assert "More date ranges…" in home.text
     assert "General Report Manager" in home.text
     assert "/static/icons/PIE_CHART.svg" in home.text
     assert "/static/icons/NAV_GRM.svg" in home.text
@@ -365,6 +396,7 @@ def test_static_mmex_default_green_icons(auth_client):
         "assets_manifest.json",
         "icons/PIE_CHART.svg",
         "icons/NAV_GRM.svg",
+        "icons/TRANSFILTER.svg",
     ):
         assert auth_client.get(f"/static/{asset}").status_code == 200
 

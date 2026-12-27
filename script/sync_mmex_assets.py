@@ -49,6 +49,7 @@ def sync_assets(output_dir: Path, tag: Optional[str] = None) -> Dict[str, Any]:
         "master.css": f"https://raw.githubusercontent.com/moneymanagerex/themes/{themes_sha}/system-themes/default/master.css",
         "icons/PIE_CHART.svg": f"https://raw.githubusercontent.com/moneymanagerex/themes/{themes_sha}/system-themes/default/light/navigation/PIE_CHART.svg",
         "icons/NAV_GRM.svg": f"https://raw.githubusercontent.com/moneymanagerex/themes/{themes_sha}/system-themes/default/light/navigation/NAV_GRM.svg",
+        "icons/TRANSFILTER.svg": f"https://raw.githubusercontent.com/moneymanagerex/themes/{themes_sha}/system-themes/default/light/controls/TRANSFILTER.svg",
         "apexcharts.min.js": f"https://raw.githubusercontent.com/apexcharts/apexcharts.js/{apex_sha}/dist/apexcharts.min.js",
         "ChartNew.js": f"https://raw.githubusercontent.com/FVANCOP/ChartNew.js/{chartnew_sha}/ChartNew.js",
         "jquery.min.js": f"https://raw.githubusercontent.com/{REPO}/{resolved_tag}/resources/jquery.min.js",
