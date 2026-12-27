@@ -63,24 +63,23 @@
     .btn-tree-toggle:hover { background: #e2e8f0; }
 
     /* Collapsible MMEX Desktop Navigation Tree */
-    details.tree-root { margin-bottom: 6px; min-width: 100%; width: max-content; }
+    details.tree-root { margin-bottom: 4px; min-width: 100%; width: max-content; }
     details.tree-root > summary {
       list-style: none; cursor: pointer; display: flex; align-items: center; gap: 7px;
-      font-size: 13px; font-weight: 700; color: #0f172a; background: #f1f5f9;
-      padding: 8px 9px; border-radius: 6px; user-select: none; white-space: nowrap;
+      font-size: 13px; font-weight: 700; color: #0f172a; background: transparent;
+      padding: 6px 8px; border-radius: 6px; user-select: none; white-space: nowrap;
     }
     details.tree-root > summary::-webkit-details-marker { display: none; }
-    details.tree-root > summary:hover { background: #e2e8f0; }
-    .tree-children { padding-left: 12px; margin-top: 4px; }
+    details.tree-root > summary.active { background: #ecfdf5; color: var(--mmex-green-dark); }
+    .tree-children { padding-left: 16px; margin-top: 2px; }
 
     details.tree-group { margin: 2px 0; }
     details.tree-group > summary {
-      list-style: none; cursor: pointer; display: flex; align-items: center; gap: 6px;
-      font-size: 13px; font-weight: 600; color: #334155; padding: 6px 8px;
+      list-style: none; cursor: pointer; display: flex; align-items: center; gap: 7px;
+      font-size: 13px; font-weight: 600; color: #334155; background: transparent; padding: 6px 8px;
       border-radius: 6px; user-select: none; white-space: nowrap;
     }
     details.tree-group > summary::-webkit-details-marker { display: none; }
-    details.tree-group > summary:hover { background: #f8fafc; }
     .tree-group-items { padding-left: 16px; margin-top: 2px; }
 
     .chevron { display: inline-block; width: 12px; font-size: 10px; color: #64748b; transition: transform 0.15s; text-align: center; flex-shrink: 0; }
@@ -93,9 +92,8 @@
       background: transparent; padding: 6px 8px; border-radius: 6px; color: #334155;
       font-size: 13px; margin-bottom: 1px; white-space: nowrap;
     }
-    .nav-item:hover, .nav-item.active { background: #ecfdf5; color: var(--mmex-green-dark); font-weight: 600; }
+    .nav-item.active { background: #ecfdf5; color: var(--mmex-green-dark); font-weight: 600; }
     .summary-link { flex: 1; cursor: pointer; }
-    .summary-link.active { color: var(--mmex-green-dark); }
 
     main { flex: 1; display: flex; flex-direction: column; min-width: 0; position: relative; }
     .loading-veil {
@@ -1258,16 +1256,28 @@
       return img;
     }
 
+    function createChevronSpacer() {
+      const sp = document.createElement('span');
+      sp.className = 'chevron';
+      sp.setAttribute('aria-hidden', 'true');
+      return sp;
+    }
+
+    function clearSidebarActive() {
+      document.querySelectorAll('.nav-item, details.tree-root > summary, .summary-link').forEach(b => b.classList.remove('active'));
+    }
+
     function createReportButton(label, iconSrc, url, searchText, params, reportKey, savedDefaults) {
       const btn = document.createElement('button');
       btn.className = 'nav-item';
       btn.dataset.search = searchText.toLowerCase();
+      btn.appendChild(createChevronSpacer());
       btn.appendChild(createIconImg(iconSrc));
       const span = document.createElement('span');
       span.textContent = label;
       btn.appendChild(span);
       btn.onclick = () => {
-        document.querySelectorAll('.nav-item, .summary-link').forEach(b => b.classList.remove('active'));
+        clearSidebarActive();
         btn.classList.add('active');
         selectReport(reportKey, url, params, savedDefaults);
         document.getElementById('sidebar').classList.remove('open');
@@ -1435,6 +1445,7 @@
             schedBtn.className = 'nav-item';
             schedBtn.style.marginBottom = '4px';
             schedBtn.dataset.search = (schedMeta.name || 'Scheduled Transactions').toLowerCase();
+            schedBtn.appendChild(createChevronSpacer());
             schedBtn.appendChild(createIconImg(schedMeta.icon || '/static/icons/RECURRING.svg'));
             const schedSpan = document.createElement('span');
             schedSpan.textContent = schedMeta.name || 'Scheduled Transactions';
@@ -1444,7 +1455,7 @@
             schedPill.textContent = String(schedMeta.count || 0);
             schedBtn.appendChild(schedPill);
             schedBtn.onclick = () => {
-              document.querySelectorAll('.nav-item, .summary-link').forEach(b => b.classList.remove('active'));
+              clearSidebarActive();
               schedBtn.classList.add('active');
               selectScheduledView(schedMeta.name || 'Scheduled Transactions');
               document.getElementById('sidebar').classList.remove('open');
@@ -1472,8 +1483,8 @@
               labelSpan.onclick = (e) => {
                 e.preventDefault();
                 e.stopPropagation();
-                document.querySelectorAll('.nav-item, .summary-link').forEach(b => b.classList.remove('active'));
-                labelSpan.classList.add('active');
+                clearSidebarActive();
+                sum.classList.add('active');
                 selectAccountView(sec.id, sec.saved_defaults || {});
                 document.getElementById('sidebar').classList.remove('open');
               };
@@ -1482,12 +1493,13 @@
               const btn = document.createElement('button');
               btn.className = 'nav-item';
               btn.dataset.search = `${sec.name} ${acc.name}`.toLowerCase();
+              btn.appendChild(createChevronSpacer());
               btn.appendChild(createIconImg(acc.icon));
               const sp = document.createElement('span');
               sp.textContent = acc.name;
               btn.appendChild(sp);
               btn.onclick = () => {
-                document.querySelectorAll('.nav-item, .summary-link').forEach(b => b.classList.remove('active'));
+                clearSidebarActive();
                 btn.classList.add('active');
                 selectAccountView(String(acc.id), acc.saved_defaults || {});
                 document.getElementById('sidebar').classList.remove('open');

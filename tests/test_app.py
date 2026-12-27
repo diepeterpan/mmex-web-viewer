@@ -1688,6 +1688,9 @@ def test_scheduled_transactions_viewer_list_and_modal(auth_client, tmp_path, mon
     assert "Request user to enter payment" in idx_html
     assert "Grant automatic execute" in idx_html
     assert "selectScheduledView" in idx_html
+    assert "function createChevronSpacer()" in idx_html
+    assert "details.tree-root > summary.active" in idx_html
+    assert "background: #f1f5f9;" not in idx_html.split("/* Collapsible MMEX Desktop Navigation Tree */")[1].split("main {")[0]
 
     # 2. Isolated DB testing overdue (FOLLOW_UP), Suggested (RUN), Automated (RUN_AUTO), repeats, splits, custom fields, USER_COLOR
     reset_active_mmb_path()
