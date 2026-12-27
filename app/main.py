@@ -14,6 +14,7 @@ from pydantic import BaseModel
 from app.date_ranges import load_date_ranges
 from app.db import open_mmb_readonly
 from app.report_engine import render_grm_report
+from app.settings import load_db_settings
 
 STANDARD_REPORTS_DIR = Path(os.getenv("STANDARD_REPORTS_DIR", "standard_reports"))
 VERSION_FILE = Path(__file__).resolve().parent.parent / "VERSION"
@@ -113,6 +114,23 @@ def logout(request: Request, response: Response):
     return {"status": "logged_out"}
 
 
+@app.get("/api/settings")
+def get_settings(request: Request):
+    password = _get_password(request)
+    with open_mmb_readonly(password) as conn:
+        s = load_db_settings(conn)
+        return {
+            "username": s["username"],
+            "date_format": s["date_format"],
+            "financial_year": s["financial_year"],
+            "reporting_first_day": s["reporting_first_day"],
+            "reporting_first_weekday": s["reporting_first_weekday"],
+            "base_currency": s["base_currency"],
+            "html_scale": s["html_scale"],
+            "hidden_reports": s["hidden_reports"],
+        }
+
+
 @app.get("/api/date-ranges")
 def get_date_ranges(request: Request):
     password = _get_password(request)
@@ -124,18 +142,32 @@ def get_date_ranges(request: Request):
 def list_reports(request: Request):
     password = _get_password(request)
     with open_mmb_readonly(password) as conn:
+        settings = load_db_settings(conn)
         cur = conn.cursor()
+        # Matches MMEX mmFrame::DoUpdateGRMNavigation: active reports only, ungrouped = ""
         cur.execute("""
-            SELECT REPORTID, REPORTNAME, COALESCE(GROUPNAME, 'Custom Reports') AS GROUPNAME
+            SELECT
+                REPORTID,
+                REPORTNAME,
+                COALESCE(TRIM(GROUPNAME), '') AS GROUPNAME
             FROM REPORT_V1
-            ORDER BY GROUPNAME, REPORTNAME
+            WHERE COALESCE(ACTIVE, 1) = 1
+            ORDER BY GROUPNAME COLLATE NOCASE, REPORTNAME COLLATE NOCASE
         """)
         custom = [dict(r) for r in cur.fetchall()]
 
     manifest = _load_standard_manifest()
+    hidden_lower = {h.lower() for h in settings["hidden_reports"]}
+    standard = [
+        r
+        for r in manifest.get("reports", [])
+        if r.get("name", "").lower() not in hidden_lower
+        and r.get("group", "").lower() not in hidden_lower
+        and r.get("group_label", "").lower() not in hidden_lower
+    ]
     return {
         "standard_release": manifest.get("tag", ""),
-        "standard": manifest.get("reports", []),
+        "standard": standard,
         "custom": custom,
     }
 

@@ -1,0 +1,132 @@
+import json
+import re
+from datetime import date
+from typing import Any, Dict, List, Optional
+
+
+_WEEKDAY_MAP = {
+    "mon": 0, "monday": 0, "1": 0,
+    "tue": 1, "tuesday": 1, "2": 1,
+    "wed": 2, "wednesday": 2, "3": 2,
+    "thu": 3, "thursday": 3, "4": 3,
+    "fri": 4, "friday": 4, "5": 4,
+    "sat": 5, "saturday": 5, "6": 5,
+    "sun": 6, "sunday": 6, "0": 6,
+}
+
+_WEEKDAY_LABELS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+
+
+def _table_exists(cur, table_name: str) -> bool:
+    cur.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name = ?",
+        (table_name,),
+    )
+    return cur.fetchone() is not None
+
+
+def _safe_int(value: Any, default: int, min_val: int, max_val: int) -> int:
+    if value is None:
+        return default
+    try:
+        parsed = int(str(value).strip())
+        return parsed if min_val <= parsed <= max_val else default
+    except (ValueError, TypeError):
+        return default
+
+
+def _parse_weekday(value: Optional[str]) -> int:
+    """Return Python weekday index (0=Mon .. 6=Sun), defaulting to Monday (0)."""
+    if not value:
+        return 0
+    key = str(value).strip().lower()
+    if key in _WEEKDAY_MAP:
+        return _WEEKDAY_MAP[key]
+    if len(key) >= 3 and key[:3] in _WEEKDAY_MAP:
+        return _WEEKDAY_MAP[key[:3]]
+    return 0
+
+
+def format_mmex_date(iso_str: str, date_format: str = "%Y-%m-%d") -> str:
+    """Format an ISO YYYY-MM-DD date string using an MMEX INFOTABLE_V1 DATEFORMAT."""
+    if not iso_str or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", iso_str.strip()):
+        return iso_str or ""
+    fmt = (date_format or "%Y-%m-%d").strip()
+    try:
+        d = date.fromisoformat(iso_str.strip())
+        return d.strftime(fmt)
+    except Exception:
+        return iso_str.strip()
+
+
+def load_db_settings(conn) -> Dict[str, Any]:
+    """Load MMEX database settings from INFOTABLE_V1, CURRENCYFORMATS_V1, and SETTING_V1."""
+    cur = conn.cursor()
+
+    infotable: Dict[str, str] = {}
+    infotable_loop: List[Dict[str, str]] = []
+    if _table_exists(cur, "INFOTABLE_V1"):
+        cur.execute("SELECT INFONAME, INFOVALUE FROM INFOTABLE_V1 ORDER BY INFONAME")
+        for row in cur.fetchall():
+            name = str(row["INFONAME"] or "")
+            val = str(row["INFOVALUE"] if row["INFOVALUE"] is not None else "")
+            if name:
+                infotable[name] = val
+                infotable_loop.append({"INFONAME": name, "INFOVALUE": val})
+
+    # Case-insensitive lookup helper over INFOTABLE_V1
+    info_upper = {k.upper(): v for k, v in infotable.items()}
+
+    date_format = info_upper.get("DATEFORMAT") or "%Y-%m-%d"
+    username = info_upper.get("USERNAME", "")
+    # Matches MMEX PrefModel.cpp defaults: day=1, month=7 (July 1)
+    fy_day = _safe_int(info_upper.get("FINANCIAL_YEAR_START_DAY"), 1, 1, 28)
+    fy_month = _safe_int(info_upper.get("FINANCIAL_YEAR_START_MONTH"), 7, 1, 12)
+    reporting_first_day = _safe_int(info_upper.get("REPORTING_FIRSTDAY"), 1, 1, 28)
+    first_weekday_idx = _parse_weekday(info_upper.get("REPORTING_FIRST_WEEKDAY"))
+    first_weekday_label = _WEEKDAY_LABELS[first_weekday_idx]
+
+    hidden_reports: List[str] = []
+    raw_hidden = info_upper.get("HIDDEN_REPORTS", "")
+    if raw_hidden:
+        try:
+            parsed_hidden = json.loads(raw_hidden)
+            if isinstance(parsed_hidden, list):
+                hidden_reports = [str(x).strip() for x in parsed_hidden if str(x).strip()]
+        except (json.JSONDecodeError, TypeError):
+            hidden_reports = []
+
+    base_currency_id = _safe_int(info_upper.get("BASECURRENCYID"), -1, 1, 1_000_000_000)
+    base_currency: Dict[str, Any] = {}
+    if _table_exists(cur, "CURRENCYFORMATS_V1"):
+        row = None
+        if base_currency_id > 0:
+            cur.execute("SELECT * FROM CURRENCYFORMATS_V1 WHERE CURRENCYID = ? LIMIT 1", (base_currency_id,))
+            row = cur.fetchone()
+        if row is None:
+            cur.execute("SELECT * FROM CURRENCYFORMATS_V1 ORDER BY CURRENCYID LIMIT 1")
+            row = cur.fetchone()
+        if row is not None:
+            base_currency = {k: row[k] for k in row.keys()}
+
+    html_scale = 100
+    if _table_exists(cur, "SETTING_V1"):
+        cur.execute("SELECT SETTINGVALUE FROM SETTING_V1 WHERE SETTINGNAME = 'HTMLSCALE' LIMIT 1")
+        row = cur.fetchone()
+        if row and row["SETTINGVALUE"] is not None:
+            html_scale = _safe_int(row["SETTINGVALUE"], 100, 50, 200)
+
+    return {
+        "username": username,
+        "date_format": date_format,
+        "financial_year": {"month": fy_month, "day": fy_day},
+        "reporting_first_day": reporting_first_day,
+        "reporting_first_weekday": first_weekday_label,
+        "reporting_first_weekday_idx": first_weekday_idx,
+        "hidden_reports": hidden_reports,
+        "base_currency_id": base_currency.get("CURRENCYID", base_currency_id),
+        "base_currency": base_currency,
+        "html_scale": html_scale,
+        "infotable": infotable,
+        "infotable_loop": infotable_loop,
+    }

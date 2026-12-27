@@ -6,9 +6,9 @@ A read-only, self-hosted web viewer for encrypted **Money Manager Ex (`.mmb`)** 
 
 ## Key Features
 - **100% Read-Only & Sync-Safe:** Copies your `.mmb` file into RAM (`/dev/shm`) per request, unlocks it with SQLCipher (`v4`/`v3` auto-detect), runs queries with `PRAGMA query_only = ON;`, and immediately deletes the temporary copy.
-- **Official MMEX Standard Reports:** Bundles the latest `moneymanagerex/general-reports` catalog (`standard_reports/`) with local `ChartNew.js`, `sorttable.js`, and `master.css`.
-- **Custom Reports (`REPORT_V1`):** Runs your database's SQL + sandboxed Lua (`record:get`/`set`, `result:set`) + `htmltmpl` templates.
-- **MMEX Date Selector:** Supports MMEX's 28 predefined date ranges, your database's `INFOTABLE_V1` financial year start, and any custom `REPORTING_RANGE` saved in `SETTING_V1`.
+- **Official MMEX Standard Reports & Desktop Tree:** Bundles the latest `moneymanagerex/general-reports` catalog (`standard_reports/`) with local `ChartNew.js`, `sorttable.js`, `master.css`, and official MMEX colorful SVG icons in a collapsed-by-default **Reports** and **General Report Manager** sidebar tree.
+- **Custom Reports (`REPORT_V1`):** Runs your active (`ACTIVE = 1`) database SQL + sandboxed Lua (`record:get`/`set`, `result:set`) + `htmltmpl` templates.
+- **MMEX Database Settings & Date Selector:** Automatically reads `INFOTABLE_V1`, `CURRENCYFORMATS_V1`, and `SETTING_V1` settings from your `.mmb`—including `DATEFORMAT`, `USERNAME`, `BASECURRENCYID`, `FINANCIAL_YEAR_START_DAY`/`MONTH`, `REPORTING_FIRSTDAY`, `REPORTING_FIRST_WEEKDAY`, `HIDDEN_REPORTS`, `HTMLSCALE`, and custom `REPORTING_RANGE` presets (with fallback to MMEX's 28 default ranges).
 
 ---
 
@@ -91,9 +91,9 @@ When `moneymanagerex/general-reports` publishes a new release on GitHub, refresh
 
 ## Development & Testing
 ```bash
-# Syntax & shell check
-.venv/bin/python -m compileall -q app script tests && bash -n script/*.sh
+# Run syntax/shell checks + all pytest tests with per-test output
+./script/test.sh
 
-# Run full pytest suite
-.venv/bin/pytest -v
+# Optionally pass pytest flags (e.g. filter by test name)
+./script/test.sh -k test_auth
 ```

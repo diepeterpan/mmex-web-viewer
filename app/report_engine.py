@@ -5,6 +5,8 @@ from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote_plus
 from lupa import LuaRuntime
 
+from app.settings import format_mmex_date, load_db_settings
+
 
 _TAG_RE = re.compile(
     r"(?:<!--\s*|<\s*)(/?)\s*(TMPL_VAR|TMPL_LOOP|TMPL_IF|TMPL_UNLESS|TMPL_ELSE)\b([^>]*?)(?:\s*-->|>)",
@@ -157,7 +159,7 @@ def _lua_to_python(obj: Any) -> Any:
     return obj
 
 
-def _inject_mobile_viewport(rendered_html: str) -> str:
+def _inject_mobile_viewport(rendered_html: str, html_scale: int = 100) -> str:
     # Rewrite desktop wxWebView virtual memory: assets to locally served /static/ files
     for asset in ("ChartNew.js", "sorttable.js", "master.css"):
         rendered_html = re.sub(
@@ -167,9 +169,11 @@ def _inject_mobile_viewport(rendered_html: str) -> str:
             flags=re.IGNORECASE,
         )
 
+    scale_style = f"    <style>body {{ zoom: {html_scale}%; }}</style>\n" if html_scale != 100 else ""
     mobile_shim = (
         '\n    <meta name="viewport" content="width=device-width, initial-scale=1">\n'
         '    <link rel="stylesheet" href="/static/master.css">\n'
+        f"{scale_style}"
     )
     if "<head>" in rendered_html.lower():
         return re.sub(r"(?i)<head>", f"<head>{mobile_shim}", rendered_html, count=1)
@@ -254,16 +258,28 @@ def render_grm_report(
     else:
         contents = rows
 
-    context: Dict[str, Any] = {
-        "CONTENTS": contents,
-        "REPORTNAME": report_name,
-        "TODAY": date.today().isoformat(),
-        "BEGIN_DATE": disp_begin,
-        "END_DATE": disp_end,
-        "SINGLE_DATE": single_date,
-    }
+    db_settings = load_db_settings(conn)
+    date_fmt = db_settings["date_format"]
+
+    # Match MMEX mm_html_template::load_context(): INFOTABLE_V1 keys + loop + base currency fields
+    context: Dict[str, Any] = {}
+    context.update(db_settings["infotable"])
+    for k, v in db_settings["base_currency"].items():
+        if v is not None:
+            context[k] = v
+    context["INFOTABLE"] = db_settings["infotable_loop"]
+    context.update(
+        {
+            "CONTENTS": contents,
+            "REPORTNAME": report_name,
+            "TODAY": format_mmex_date(date.today().isoformat(), date_fmt),
+            "BEGIN_DATE": format_mmex_date(disp_begin, date_fmt) if disp_begin else "",
+            "END_DATE": format_mmex_date(disp_end, date_fmt) if disp_end else "",
+            "SINGLE_DATE": format_mmex_date(single_date, date_fmt),
+        }
+    )
     for k, v in _lua_to_python(result_table).items():
         context[k] = v
 
     rendered_html = render_htmltmpl(template_content, context)
-    return _inject_mobile_viewport(rendered_html)
+    return _inject_mobile_viewport(rendered_html, html_scale=db_settings["html_scale"])

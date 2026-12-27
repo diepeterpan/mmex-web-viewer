@@ -740,6 +740,16 @@ def create_sample_db(output_path: str, password: str, compat: int = 4, force: bo
                 """.strip(),
                 "Multi-account UNION ALL statement with formatted dates, SQL per-account sums, &begin_date/&end_date, and Lua GRAND TOTAL.",
             ),
+            (
+                7,
+                "Archived Inactive Report",
+                "Financial Statements",
+                0,
+                "SELECT 1 AS X;",
+                "",
+                "<p>Should not appear in General Report Manager when ACTIVE=0.</p>",
+                "Inactive report to verify ACTIVE=1 filtering matching MMEX DoUpdateGRMNavigation.",
+            ),
         ]
         cur.executemany(
             """
@@ -751,12 +761,18 @@ def create_sample_db(output_path: str, password: str, compat: int = 4, force: bo
             reports,
         )
 
-        # INFOTABLE_V1: Financial year settings (April 1)
+        # INFOTABLE_V1: User-customizable MMEX database settings
         cur.executemany(
             "INSERT INTO INFOTABLE_V1 (INFOID, INFONAME, INFOVALUE) VALUES (?, ?, ?)",
             [
                 (1, "FINANCIAL_YEAR_START_DAY", "1"),
                 (2, "FINANCIAL_YEAR_START_MONTH", "4"),
+                (3, "DATEFORMAT", "%d/%m/%Y"),
+                (4, "USERNAME", "Demo Household"),
+                (5, "BASECURRENCYID", "1"),
+                (6, "REPORTING_FIRSTDAY", "1"),
+                (7, "REPORTING_FIRST_WEEKDAY", "Mon"),
+                (8, "HIDDEN_REPORTS", json.dumps(["SVG Fruit Collection"])),
             ],
         )
 

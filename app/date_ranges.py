@@ -4,6 +4,8 @@ import re
 from datetime import date, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
+from app.settings import load_db_settings
+
 
 REPORTING_RANGE_DEFAULT: List[Tuple[str, str]] = [
     ("A", "All"),
@@ -72,6 +74,8 @@ def _period_bounds(
     financial: bool,
     fy_month: int,
     fy_day: int,
+    cal_day: int = 1,
+    first_weekday: int = 0,
 ) -> Tuple[Optional[date], Optional[date]]:
     p = period.upper()
     if p == "A":
@@ -82,50 +86,38 @@ def _period_bounds(
         return d, d
 
     if p == "W":
-        # Monday-based week containing today, shifted by offset weeks
-        week_start = today - timedelta(days=today.weekday()) + timedelta(days=offset * 7)
+        days_since_start = (today.weekday() - first_weekday) % 7
+        week_start = today - timedelta(days=days_since_start) + timedelta(days=offset * 7)
         return week_start, week_start + timedelta(days=6)
 
+    anchor_day = min(fy_day if financial else cal_day, 28)
+    anchor_month = fy_month if financial else 1
+
     if p == "M":
-        if financial and 1 < fy_day <= 28:
-            base = date(today.year, today.month, fy_day)
-            if today < base:
-                base = _add_months(base, -1)
-            start = _add_months(base, offset)
-            end = _add_months(start, 1) - timedelta(days=1)
-            return start, end
-        base = date(today.year, today.month, 1)
+        base = date(today.year, today.month, anchor_day)
+        if today < base:
+            base = _add_months(base, -1)
         start = _add_months(base, offset)
         end = _add_months(start, 1) - timedelta(days=1)
         return start, end
 
     if p == "Q":
-        if financial:
-            fy_start = date(today.year, fy_month, min(fy_day, 28))
-            if today < fy_start:
-                fy_start = date(today.year - 1, fy_month, min(fy_day, 28))
-            q_start = fy_start
-            while _add_months(q_start, 3) <= today:
-                q_start = _add_months(q_start, 3)
-            start = _add_months(q_start, offset * 3)
-            end = _add_months(start, 3) - timedelta(days=1)
-            return start, end
-        q_month = ((today.month - 1) // 3) * 3 + 1
-        base = date(today.year, q_month, 1)
-        start = _add_months(base, offset * 3)
+        year_start = date(today.year, anchor_month, anchor_day)
+        if today < year_start:
+            year_start = date(today.year - 1, anchor_month, anchor_day)
+        q_start = year_start
+        while _add_months(q_start, 3) <= today:
+            q_start = _add_months(q_start, 3)
+        start = _add_months(q_start, offset * 3)
         end = _add_months(start, 3) - timedelta(days=1)
         return start, end
 
     if p == "Y":
-        if financial:
-            fy_start = date(today.year, fy_month, min(fy_day, 28))
-            if today < fy_start:
-                fy_start = date(today.year - 1, fy_month, min(fy_day, 28))
-            start = _add_months(fy_start, offset * 12)
-            end = _add_months(start, 12) - timedelta(days=1)
-            return start, end
-        start = date(today.year + offset, 1, 1)
-        end = date(today.year + offset, 12, 31)
+        year_start = date(today.year, anchor_month, anchor_day)
+        if today < year_start:
+            year_start = date(today.year - 1, anchor_month, anchor_day)
+        start = _add_months(year_start, offset * 12)
+        end = _add_months(start, 12) - timedelta(days=1)
         return start, end
 
     return None, None
@@ -142,8 +134,10 @@ def _parse_token(part: str) -> Tuple[int, str]:
 def evaluate_range_label(
     label: str,
     today: Optional[date] = None,
-    fy_month: int = 1,
+    fy_month: int = 7,
     fy_day: int = 1,
+    cal_day: int = 1,
+    first_weekday: int = 0,
 ) -> Tuple[str, str]:
     """Evaluate an MMEX mmDateRange2 label (e.g. 'Y F', '-1 M .. W', 'T .. A, -1 Y') into (start_iso, end_iso)."""
     today = today or date.today()
@@ -156,7 +150,6 @@ def evaluate_range_label(
         financial = True
         s = re.sub(r"\bF\b", "", s).strip()
 
-    # Split optional secondary shift (e.g. "T .. A, -1 Y")
     secondary_shift: Optional[Tuple[int, str]] = None
     if "," in s:
         primary_part, sec_part = s.split(",", 1)
@@ -167,11 +160,11 @@ def evaluate_range_label(
         left_part, right_part = s.split("..", 1)
         so, sp = _parse_token(left_part)
         eo, ep = _parse_token(right_part)
-        start_d, _ = _period_bounds(today, so, sp, financial, fy_month, fy_day)
-        _, end_d = _period_bounds(today, eo, ep, financial, fy_month, fy_day)
+        start_d, _ = _period_bounds(today, so, sp, financial, fy_month, fy_day, cal_day, first_weekday)
+        _, end_d = _period_bounds(today, eo, ep, financial, fy_month, fy_day, cal_day, first_weekday)
     else:
         o, p = _parse_token(s)
-        start_d, end_d = _period_bounds(today, o, p, financial, fy_month, fy_day)
+        start_d, end_d = _period_bounds(today, o, p, financial, fy_month, fy_day, cal_day, first_weekday)
 
     if secondary_shift and start_d is not None:
         start_d = _shift_date(start_d, secondary_shift[0], secondary_shift[1])
@@ -181,7 +174,6 @@ def evaluate_range_label(
 
 def _split_label_name(entry: str) -> Optional[Tuple[str, str]]:
     """Split an MMEX REPORTING_RANGE entry ('<label> <name>') into (label, name)."""
-    # Match leading mmDateRange2 specification tokens followed by descriptive name
     m = re.match(
         r"^\s*((?:(?:[-+]?\d+\s+)?[AYQMWT](?:\s*F)?)(?:\s*\.\.\s*(?:(?:[-+]?\d+\s+)?[AYQMWT](?:\s*F)?))?(?:\s*,\s*(?:[-+]?\d+\s+)?[AYQMWT])?)\s+(.*\S)\s*$",
         entry,
@@ -198,20 +190,6 @@ def _table_exists(cur, table_name: str) -> bool:
         (table_name,),
     )
     return cur.fetchone() is not None
-
-
-def _read_info_int(cur, key: str, default: int, min_val: int, max_val: int) -> int:
-    if not _table_exists(cur, "INFOTABLE_V1"):
-        return default
-    cur.execute("SELECT INFOVALUE FROM INFOTABLE_V1 WHERE INFONAME = ? LIMIT 1", (key,))
-    row = cur.fetchone()
-    if not row or row["INFOVALUE"] is None:
-        return default
-    try:
-        val = int(str(row["INFOVALUE"]).strip())
-        return val if min_val <= val <= max_val else default
-    except ValueError:
-        return default
 
 
 def _read_db_reporting_range(cur) -> Optional[List[str]]:
@@ -241,10 +219,13 @@ def _read_db_reporting_range(cur) -> Optional[List[str]]:
 
 def load_date_ranges(conn) -> Dict[str, Any]:
     """Load MMEX reporting date ranges from DB (SETTING_V1/INFOTABLE_V1) or fallback to defaults."""
-    cur = conn.cursor()
-    fy_day = _read_info_int(cur, "FINANCIAL_YEAR_START_DAY", 1, 1, 28)
-    fy_month = _read_info_int(cur, "FINANCIAL_YEAR_START_MONTH", 1, 1, 12)
+    settings = load_db_settings(conn)
+    fy_day = settings["financial_year"]["day"]
+    fy_month = settings["financial_year"]["month"]
+    cal_day = settings["reporting_first_day"]
+    first_weekday = settings["reporting_first_weekday_idx"]
 
+    cur = conn.cursor()
     db_entries = _read_db_reporting_range(cur)
     source = "database" if db_entries else "default"
 
@@ -268,7 +249,14 @@ def load_date_ranges(conn) -> Dict[str, Any]:
         if not label:
             group = "more"
             continue
-        start_iso, end_iso = evaluate_range_label(label, today=today, fy_month=fy_month, fy_day=fy_day)
+        start_iso, end_iso = evaluate_range_label(
+            label,
+            today=today,
+            fy_month=fy_month,
+            fy_day=fy_day,
+            cal_day=cal_day,
+            first_weekday=first_weekday,
+        )
         ranges.append(
             {
                 "id": f"range-{idx}",
@@ -282,6 +270,9 @@ def load_date_ranges(conn) -> Dict[str, Any]:
 
     return {
         "source": source,
-        "financial_year": {"month": fy_month, "day": fy_day},
+        "financial_year": settings["financial_year"],
+        "reporting_first_day": cal_day,
+        "reporting_first_weekday": settings["reporting_first_weekday"],
+        "date_format": settings["date_format"],
         "ranges": ranges,
     }
