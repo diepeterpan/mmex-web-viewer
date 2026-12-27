@@ -25,7 +25,7 @@ from app.db import (
     set_active_mmb_path,
     validate_mmex_ini_file,
 )
-from app.native_reports import build_visible_native_tree, render_native_report
+from app.native_reports import build_visible_native_tree, render_native_report, render_transaction_details
 from app.report_engine import render_grm_report
 from app.settings import extract_saved_report_defaults, load_db_settings
 
@@ -479,6 +479,41 @@ def run_custom_report(
             return HTMLResponse(content=rendered)
         except Exception as exc:
             return _render_error_html(row["REPORTNAME"] or "Custom Report Error", str(exc))
+
+
+@app.get("/api/reports/native/transaction-details", response_class=HTMLResponse)
+def run_transaction_details(
+    request: Request,
+    category_id: Optional[int] = None,
+    include_subcategories: bool = False,
+    payee_id: Optional[int] = None,
+    account: Optional[str] = None,
+    begin_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    trans_code: Optional[str] = None,
+    trans_id: Optional[int] = None,
+):
+    password = _get_password(request)
+    with open_mmb_readonly(password) as conn:
+        try:
+            rendered = render_transaction_details(
+                conn,
+                category_id=category_id,
+                include_subcategories=include_subcategories,
+                payee_id=payee_id,
+                account=account,
+                begin_date=begin_date,
+                end_date=end_date,
+                trans_code=trans_code,
+                trans_id=trans_id,
+            )
+            if rendered is None:
+                raise HTTPException(status_code=404, detail="Transaction not found")
+            return HTMLResponse(content=rendered)
+        except HTTPException:
+            raise
+        except Exception as exc:
+            return _render_error_html("Transaction Details Error", str(exc))
 
 
 @app.get("/api/reports/native/{report_id}", response_class=HTMLResponse)

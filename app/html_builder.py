@@ -310,6 +310,20 @@ def render_report_document(
     table th, table td {{ white-space: nowrap; }}
     .money {{ text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }}
     .neg-money {{ color: #ff0000; }}
+    .toggle-bar {{ display: flex; gap: 8px; margin: 4px 0 10px; align-items: center; }}
+    .toggle-bar button, .back-link {{
+      background: #449d44; color: #fff; border: 1px solid #398439;
+      border-radius: 4px; padding: 4px 10px; font-size: 12px; cursor: pointer; text-decoration: none;
+    }}
+    .toggle-bar button:hover, .back-link:hover {{ background: #398439; color: #fff; text-decoration: none; }}
+    tr.toggle td a {{ cursor: pointer; font-weight: 600; color: #1e293b; text-decoration: none; }}
+    tr.toggle td a:hover {{ color: #2e7d32; }}
+    .report-table td a.drill-link {{ color: #1d4ed8; text-decoration: none; }}
+    .report-table td a.drill-link:hover {{ text-decoration: underline; }}
+    .detail-card {{ padding: 12px 16px; }}
+    .detail-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px 18px; font-size: 13px; }}
+    .detail-item label {{ display: block; font-size: 11px; color: #64748b; text-transform: uppercase; letter-spacing: 0.03em; }}
+    .detail-item span {{ font-weight: 600; color: #0f172a; }}
   </style>
 </head>
 <body>
@@ -332,6 +346,48 @@ def render_report_document(
   </div>
   {"".join(chart_scripts)}
   <script>
+    function expandAllToggles() {{
+      if (typeof jQuery === 'undefined') return;
+      jQuery('tr.toggle td a').each(function() {{
+        var t = jQuery(this).text();
+        if (t) jQuery(this).text('\u2212' + t.slice(1));
+      }});
+      jQuery('tr.toggle, tr.xtoggle').show();
+    }}
+
+    function collapseAllToggles() {{
+      if (typeof jQuery === 'undefined') return;
+      jQuery('tr.toggle td a').each(function() {{
+        var t = jQuery(this).text();
+        if (t) jQuery(this).text('+' + t.slice(1));
+      }});
+      jQuery("tr.toggle[data-row-pid!='0.']").hide();
+      jQuery('tr.xtoggle').hide();
+    }}
+
+    if (typeof jQuery !== 'undefined' && jQuery('tr.toggle').length) {{
+      jQuery('tr.toggle').on('click', function() {{
+        var link = jQuery('td a', this);
+        var text = link.text();
+        var rowId = jQuery(this).data('row-id');
+        if (jQuery("tr[data-row-pid='" + rowId + "']").is(':hidden')) {{
+          jQuery("tr[data-row-pid='" + rowId + "']").show();
+          if (text) link.text('\u2212' + text.slice(1));
+        }} else {{
+          if (text) link.text('+' + text.slice(1));
+          jQuery("tr[data-row-pid^='" + rowId + "']").each(function() {{
+            if (jQuery(this).hasClass('toggle')) {{
+              var sub = jQuery('td a', this);
+              var st = sub.text();
+              if (st) sub.text('+' + st.slice(1));
+            }}
+            jQuery(this).hide();
+          }});
+        }}
+      }});
+      collapseAllToggles();
+    }}
+
     var elements = document.getElementsByClassName('money');
     for (var i = 0; i < elements.length; i++) {{
       elements[i].style.textAlign = 'right';

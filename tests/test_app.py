@@ -1040,3 +1040,63 @@ def test_my_usage_from_ini_and_payees_no_other_grouping(tmp_path, monkeypatch):
     assert '"Vendor 25"' in pay_html
     assert '"Other"' not in pay_html
     assert ".apexcharts-legend { overflow-y: auto !important; max-height: 420px !important; }" in pay_html
+
+
+def test_collapsible_categories_and_nested_drilldown_reports(auth_client, tmp_path):
+    # 1. Categories Summary / Goes / Comes: Collapse All / Expand All + toggle/xtoggle + Totals
+    cs = auth_client.get("/api/reports/native/categories-summary?chart=hide").text
+    assert "Collapse All" in cs and "Expand All" in cs
+    assert "collapseAllToggles()" in cs
+    assert "class='toggle'" in cs and "class='xtoggle'" in cs
+    assert "data-row-id=" in cs and "data-row-pid=" in cs
+    assert "Total Expenses:" in cs and "Total Income:" in cs and "Grand Total:" in cs
+    assert "/api/reports/native/transaction-details?category_id=" in cs
+
+    # 2. Categories Monthly: both category name and non-zero month cell are clickable links
+    cm = auth_client.get("/api/reports/native/categories-monthly?chart=hide").text
+    assert "/api/reports/native/transaction-details?category_id=" in cm
+    assert "begin_date=" in cm and "end_date=" in cm
+
+    # 3. Payees: payee links to transaction-details?payee_id=
+    pay = auth_client.get("/api/reports/native/payees?chart=hide").text
+    assert "/api/reports/native/transaction-details?payee_id=" in pay
+
+    # 4. Transaction Details list mode: category, payee, back link, nested links, Grand Total
+    td = auth_client.get("/api/reports/native/transaction-details?category_id=4").text
+    assert td.startswith("<!DOCTYPE html>")
+    assert "Transaction Details" in td
+    assert "javascript:history.back()" in td
+    assert "Grand Total:" in td
+    assert "Groceries" in td
+    assert "trans_id=" in td
+
+    # Nested filter: include_subcategories=true on parent category Housing (id=6) includes Rent(7) & Utilities(8)
+    td_sub = auth_client.get("/api/reports/native/transaction-details?category_id=6&include_subcategories=true").text
+    assert "Housing:Rent" in td_sub and "Housing:Utilities" in td_sub
+
+    # 5. Single-transaction detail card (?trans_id=...) + split breakdown + 404 on unknown
+    import re
+    m = re.search(r"trans_id=(\d+)", td)
+    assert m is not None
+    tid = m.group(1)
+    card = auth_client.get(f"/api/reports/native/transaction-details?trans_id={tid}").text
+    assert f"Transaction #{tid}" in card
+    assert "javascript:history.back()" in card
+    assert "Base Amount" in card
+    assert auth_client.get("/api/reports/native/transaction-details?trans_id=99999999").status_code == 404
+
+    # 6. Budget report links categories with include_subcategories=true
+    from sqlcipher3 import dbapi2 as sqlcipher
+    b_mmb = tmp_path / "budget_link.mmb"
+    create_sample_db(str(b_mmb), "bpass", compat=4, force=True)
+    bconn = sqlcipher.connect(str(b_mmb))
+    bconn.row_factory = sqlcipher.Row
+    bconn.execute("PRAGMA key = 'bpass';")
+    bconn.execute("CREATE TABLE IF NOT EXISTS BUDGETYEAR_V1 (BUDGETYEARID INT, BUDGETYEARNAME TEXT)")
+    bconn.execute("CREATE TABLE IF NOT EXISTS BUDGETTABLE_V1 (BUDGETENTRYID INT, BUDGETYEARID INT, CATEGID INT, PERIOD TEXT, AMOUNT REAL)")
+    bconn.execute("INSERT INTO BUDGETYEAR_V1 VALUES (1, '2026')")
+    bconn.execute("INSERT INTO BUDGETTABLE_V1 VALUES (1, 1, 6, 'Monthly', 500.0)")
+    bconn.commit()
+    b_html = render_native_report(bconn, "budget-performance")
+    assert "/api/reports/native/transaction-details?category_id=6&amp;include_subcategories=true" in b_html
+    bconn.close()

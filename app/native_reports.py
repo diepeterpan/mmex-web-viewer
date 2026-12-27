@@ -6,6 +6,7 @@ from bisect import bisect_left
 from collections import defaultdict
 from datetime import date, timedelta
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urlencode
 
 from app.db import open_mmex_ini_readonly
 from app.html_builder import (
@@ -40,6 +41,37 @@ def _date_clause(begin_date: Optional[str], end_date: Optional[str], col: str = 
         clauses.append(f"substr({col}, 1, 10) <= ?")
         params.append(end_date.strip())
     return (" AND " + " AND ".join(clauses)) if clauses else "", params
+
+
+def _build_drilldown_url(
+    category_id: Optional[int] = None,
+    include_subcategories: bool = False,
+    payee_id: Optional[int] = None,
+    account: Optional[str] = None,
+    begin_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    trans_code: Optional[str] = None,
+    trans_id: Optional[int] = None,
+) -> str:
+    params: Dict[str, str] = {}
+    if category_id is not None and category_id > 0:
+        params["category_id"] = str(category_id)
+        if include_subcategories:
+            params["include_subcategories"] = "true"
+    if payee_id is not None and payee_id > 0:
+        params["payee_id"] = str(payee_id)
+    if account and account != "all":
+        params["account"] = account
+    if begin_date and re.fullmatch(r"\d{4}-\d{2}-\d{2}", begin_date.strip()):
+        params["begin_date"] = begin_date.strip()
+    if end_date and re.fullmatch(r"\d{4}-\d{2}-\d{2}", end_date.strip()):
+        params["end_date"] = end_date.strip()
+    if trans_code in ("Deposit", "Withdrawal"):
+        params["trans_code"] = trans_code
+    if trans_id is not None and trans_id > 0:
+        params["trans_id"] = str(trans_id)
+    qs = urlencode(params)
+    return f"/api/reports/native/transaction-details?{qs}" if qs else "/api/reports/native/transaction-details"
 
 
 def _add_months(d: date, months: int) -> date:
@@ -659,6 +691,7 @@ def _categories_monthly_over_time(
     )
 
     cat_grid: Dict[str, List[float]] = defaultdict(lambda: [0.0] * 12)
+    cat_id_by_name: Dict[str, int] = {}
     for r in cur.fetchall():
         tcode = str(r["TRANSCODE"] or "")
         sign = 1.0 if tcode == "Deposit" else (-1.0 if tcode == "Withdrawal" else 0.0)
@@ -674,10 +707,12 @@ def _categories_monthly_over_time(
         if sp_rows:
             for sp_cid, sp_amt in sp_rows:
                 cname = cat_names.get(sp_cid, "Uncategorized")
+                cat_id_by_name.setdefault(cname, sp_cid if sp_cid in cat_names else -1)
                 cat_grid[cname][m_idx] += sign * float(sp_amt) * rate
         else:
             cid = int(r["CATEGID"]) if r["CATEGID"] is not None else -1
             cname = cat_names.get(cid, "Uncategorized")
+            cat_id_by_name.setdefault(cname, cid if cid in cat_names else -1)
             cat_grid[cname][m_idx] += sign * float(r["TRANSAMOUNT"] or 0) * rate
 
     incomes = [0.0] * 12
@@ -689,12 +724,35 @@ def _categories_monthly_over_time(
         overall = sum(vals)
         if abs(overall) < 1e-9 and all(abs(v) < 1e-9 for v in vals):
             continue
-        cells = "".join(
-            f"<td class='money'>{html.escape(format_currency(v, base_cur))}</td>"
-            for v in vals
-        )
+        cid = cat_id_by_name.get(cname, -1)
+        if cid > 0:
+            cat_url = _build_drilldown_url(
+                category_id=cid,
+                account=account_filter,
+                begin_date=period_start.isoformat(),
+                end_date=period_end.isoformat(),
+            )
+            cat_cell = f"<a class='drill-link' href='{html.escape(cat_url)}'>{html.escape(cname)}</a>"
+        else:
+            cat_cell = html.escape(cname)
+
+        cell_parts = []
+        for idx, v in enumerate(vals):
+            formatted = html.escape(format_currency(v, base_cur))
+            if cid > 0 and abs(v) >= 1e-9:
+                ms, me, _, _ = months_info[idx]
+                m_url = _build_drilldown_url(
+                    category_id=cid,
+                    account=account_filter,
+                    begin_date=ms,
+                    end_date=me,
+                )
+                cell_parts.append(f"<td class='money'><a class='drill-link' href='{html.escape(m_url)}'>{formatted}</a></td>")
+            else:
+                cell_parts.append(f"<td class='money'>{formatted}</td>")
+        cells = "".join(cell_parts)
         trs.append(
-            f"<tr><td>{html.escape(cname)}</td>{cells}"
+            f"<tr><td>{cat_cell}</td>{cells}"
             f"<td class='money'><strong>{html.escape(format_currency(overall, base_cur))}</strong></td></tr>"
         )
         for i, v in enumerate(vals):
@@ -849,8 +907,15 @@ def _categories_report(
     exp_items: List[Tuple[str, float]] = []
     inc_items: List[Tuple[str, float]] = []
     cat_fullnames = _load_category_fullnames(conn)
+    trans_code_filter = "Withdrawal" if mode == "goes" else ("Deposit" if mode == "comes" else None)
 
-    def _append_rows(cid: int, level: int, seen: set) -> None:
+    def _has_visible_child(cid: int) -> bool:
+        for ch_id in children_map.get(cid, []):
+            if abs(direct_by_id.get(ch_id, 0.0)) >= 1e-9 or abs(subtotals.get(ch_id, 0.0)) >= 1e-9:
+                return True
+        return False
+
+    def _append_rows(cid: int, level: int, row_pid: str, seen: set) -> None:
         if cid in seen:
             return
         seen.add(cid)
@@ -865,20 +930,42 @@ def _categories_report(
         elif direct > 1e-9:
             inc_items.append((full, direct))
 
-        pad = f" style='padding-left:{10 + level * 18}px;'" if level > 0 else ""
-        amt_html = html.escape(format_currency(direct, base_cur)) if abs(direct) >= 1e-9 else ""
-        tot_html = html.escape(format_currency(sub, base_cur)) if level == 0 or abs(sub - direct) >= 1e-9 else ""
-        trs.append(
-            f"<tr><td{pad}>{html.escape(name)}</td>"
-            f"<td class='money'>{amt_html}</td>"
-            f"<td class='money'><strong>{tot_html}</strong></td></tr>"
-        )
+        row_id = f"{row_pid}{cid}." if row_pid != "0." else f"{cid}."
+        indent = "&nbsp;&nbsp;&nbsp;&nbsp;" * level
+        has_children = _has_visible_child(cid)
+
+        if has_children:
+            trs.append(
+                f"<tr class='toggle' data-row-id='{row_id}' data-row-pid='{row_pid}'>"
+                f"<td>{indent}<a>+&nbsp;{html.escape(name)}</a></td>"
+                f"<td></td>"
+                f"<td class='money'><strong>{html.escape(format_currency(sub, base_cur))}</strong></td></tr>"
+            )
+
+        if abs(direct) >= 1e-9:
+            leaf_indent = f"{indent}&nbsp;&nbsp;&nbsp;&nbsp;" if has_children else indent
+            leaf_pid = row_id if has_children else row_pid
+            cls_attr = " class='xtoggle'" if (level > 0 or has_children) else ""
+            drill_url = _build_drilldown_url(
+                category_id=cid,
+                account=account_filter,
+                begin_date=begin_date,
+                end_date=end_date,
+                trans_code=trans_code_filter,
+            )
+            trs.append(
+                f"<tr{cls_attr} data-row-id='{row_id}' data-row-pid='{leaf_pid}'>"
+                f"<td>{leaf_indent}<a class='drill-link' href='{html.escape(drill_url)}'>{html.escape(name)}</a></td>"
+                f"<td class='money'>{html.escape(format_currency(direct, base_cur))}</td>"
+                f"<td></td></tr>"
+            )
+
         for ch_id in children_map.get(cid, []):
-            _append_rows(ch_id, level + 1, seen)
+            _append_rows(ch_id, level + 1, row_id, seen)
 
     seen_ids: set = set()
     for root_id in children_map.get(-1, []):
-        _append_rows(root_id, 0, seen_ids)
+        _append_rows(root_id, 0, "0.", seen_ids)
     uncat = direct_by_id.get(-1, 0.0)
     if abs(uncat) >= 1e-9:
         if uncat < 0:
@@ -886,15 +973,27 @@ def _categories_report(
         else:
             inc_items.append(("Uncategorized", uncat))
         trs.append(
-            f"<tr><td>Uncategorized</td><td class='money'>{html.escape(format_currency(uncat, base_cur))}</td>"
+            f"<tr data-row-id='0.' data-row-pid='0.'><td>Uncategorized</td>"
+            f"<td class='money'>{html.escape(format_currency(uncat, base_cur))}</td>"
             f"<td class='money'><strong>{html.escape(format_currency(uncat, base_cur))}</strong></td></tr>"
         )
 
-    grand_total = sum(direct_by_id.values())
-    tfoot = (
-        f"<tfoot><tr class='success'><td><strong>Total</strong></td><td></td>"
-        f"<td class='money'><strong>{html.escape(format_currency(grand_total, base_cur))}</strong></td></tr></tfoot>"
-    )
+    tot_exp = sum(v for v in direct_by_id.values() if v < 0)
+    tot_inc = sum(v for v in direct_by_id.values() if v > 0)
+    grand_total = tot_exp + tot_inc
+    if mode == "summary":
+        tfoot = (
+            "<tfoot>"
+            f"<tr><td><strong>Total Expenses:</strong></td><td></td><td class='money'><strong>{html.escape(format_currency(tot_exp, base_cur))}</strong></td></tr>"
+            f"<tr><td><strong>Total Income:</strong></td><td></td><td class='money'><strong>{html.escape(format_currency(tot_inc, base_cur))}</strong></td></tr>"
+            f"<tr class='success'><td><strong>Grand Total:</strong></td><td></td><td class='money'><strong>{html.escape(format_currency(grand_total, base_cur))}</strong></td></tr>"
+            "</tfoot>"
+        )
+    else:
+        tfoot = (
+            f"<tfoot><tr class='success'><td><strong>Grand Total:</strong></td><td></td>"
+            f"<td class='money'><strong>{html.escape(format_currency(grand_total, base_cur))}</strong></td></tr></tfoot>"
+        )
 
     charts: List[Dict[str, Any]] = []
     exp_items.sort(key=lambda kv: abs(kv[1]), reverse=True)
@@ -920,7 +1019,13 @@ def _categories_report(
             )
         )
 
-    body = render_table(["Category", "Amount", "Total"], "".join(trs), tfoot, sortable=False)
+    toggle_bar = (
+        "<div class='toggle-bar'>"
+        "<button type='button' onclick='collapseAllToggles()'>Collapse All</button>"
+        "<button type='button' onclick='expandAllToggles()'>Expand All</button>"
+        "</div>"
+    )
+    body = toggle_bar + render_table(["Category", "Amount", "Total"], "".join(trs), tfoot, sortable=False)
     return render_report_document(
         title=title,
         subtitle=f"Accounts: {acct_label}",
@@ -1205,6 +1310,7 @@ def _payees_report(conn, begin_date: Optional[str], end_date: Optional[str], sho
         f"""
         SELECT
             t.TRANSID,
+            COALESCE(t.PAYEEID, -1) AS PAYEEID,
             COALESCE(p.PAYEENAME, 'Unknown') AS PAYEE,
             t.TRANSCODE,
             t.TRANSAMOUNT,
@@ -1218,8 +1324,11 @@ def _payees_report(conn, begin_date: Optional[str], end_date: Optional[str], sho
         d_params,
     )
     by_payee: Dict[str, List[float]] = {}
+    payee_id_map: Dict[str, int] = {}
     for r in cur.fetchall():
         pname = str(r["PAYEE"])
+        pid = int(r["PAYEEID"]) if r["PAYEEID"] is not None else -1
+        payee_id_map.setdefault(pname, pid)
         tdate = str(r["TRANSDATE"] or "")[:10]
         tcode = str(r["TRANSCODE"] or "")
         rate = rate_resolver.get_rate(int(r["CURRENCYID"] or -1), tdate)
@@ -1242,13 +1351,20 @@ def _payees_report(conn, begin_date: Optional[str], end_date: Optional[str], sho
 
     tot_in = sum(v[0] for _, v in table_payees)
     tot_out = sum(v[1] for _, v in table_payees)
-    trs = [
-        f"<tr><td>{html.escape(pname)}</td>"
-        f"<td class='money'>{html.escape(format_currency(vals[0], base_cur))}</td>"
-        f"<td class='money'>{html.escape(format_currency(-vals[1] if vals[1] else 0.0, base_cur))}</td>"
-        f"<td class='money'>{html.escape(format_currency(vals[0] - vals[1], base_cur))}</td></tr>"
-        for pname, vals in table_payees
-    ]
+    trs = []
+    for pname, vals in table_payees:
+        pid = payee_id_map.get(pname, -1)
+        if pid > 0:
+            p_url = _build_drilldown_url(payee_id=pid, begin_date=begin_date, end_date=end_date)
+            p_cell = f"<a class='drill-link' href='{html.escape(p_url)}'>{html.escape(pname)}</a>"
+        else:
+            p_cell = html.escape(pname)
+        trs.append(
+            f"<tr><td>{p_cell}</td>"
+            f"<td class='money'>{html.escape(format_currency(vals[0], base_cur))}</td>"
+            f"<td class='money'>{html.escape(format_currency(-vals[1] if vals[1] else 0.0, base_cur))}</td>"
+            f"<td class='money'>{html.escape(format_currency(vals[0] - vals[1], base_cur))}</td></tr>"
+        )
     tfoot = (
         f"<tfoot><tr class='success'><td><strong>Total</strong></td>"
         f"<td class='money'><strong>{html.escape(format_currency(tot_in, base_cur))}</strong></td>"
@@ -1431,7 +1547,7 @@ def _budget_report(conn, title: str, show_chart: bool, settings: Dict[str, Any])
         return render_report_document(title, "", "<div class='shadow'><p>No budget entries configured.</p></div>", settings, show_chart=False)
     cur.execute(
         """
-        SELECT COALESCE(c.CATEGNAME, 'Uncategorized') AS CATEGORY, ROUND(SUM(b.AMOUNT), 2) AS BUDGET
+        SELECT COALESCE(b.CATEGID, -1) AS CATEGID, COALESCE(c.CATEGNAME, 'Uncategorized') AS CATEGORY, ROUND(SUM(b.AMOUNT), 2) AS BUDGET
         FROM BUDGETTABLE_V1 b
         LEFT JOIN CATEGORY_V1 c ON b.CATEGID = c.CATEGID
         GROUP BY b.CATEGID
@@ -1439,10 +1555,18 @@ def _budget_report(conn, title: str, show_chart: bool, settings: Dict[str, Any])
         """
     )
     rows = cur.fetchall()
-    trs = [
-        f"<tr><td>{html.escape(str(r['CATEGORY']))}</td><td class='money'>{html.escape(format_currency(float(r['BUDGET'] or 0), base_cur))}</td></tr>"
-        for r in rows
-    ]
+    trs = []
+    for r in rows:
+        cid = int(r["CATEGID"]) if r["CATEGID"] is not None else -1
+        cname = str(r["CATEGORY"])
+        if cid > 0:
+            b_url = _build_drilldown_url(category_id=cid, include_subcategories=True)
+            c_cell = f"<a class='drill-link' href='{html.escape(b_url)}'>{html.escape(cname)}</a>"
+        else:
+            c_cell = html.escape(cname)
+        trs.append(
+            f"<tr><td>{c_cell}</td><td class='money'>{html.escape(format_currency(float(r['BUDGET'] or 0), base_cur))}</td></tr>"
+        )
     chart_cfg = {
         "chart": {"type": "bar", "height": 280},
         "series": [{"name": "Budget", "data": [round(float(r["BUDGET"] or 0), 2) for r in rows]}],
@@ -1571,3 +1695,311 @@ def render_native_report(
     settings = load_db_settings(conn)
     show_chart = (chart or "show").strip().lower() != "hide"
     return handler(conn, begin_date, end_date, account, forward_months, show_chart, settings, month_shift, view_mode)
+
+
+def _collect_category_subtree(conn, root_cat_id: int) -> set:
+    cur = conn.cursor()
+    if not _table_exists(cur, "CATEGORY_V1"):
+        return {root_cat_id}
+    cur.execute("SELECT CATEGID, PARENTID FROM CATEGORY_V1")
+    children: Dict[int, List[int]] = defaultdict(list)
+    for r in cur.fetchall():
+        pid = int(r["PARENTID"]) if r["PARENTID"] is not None else -1
+        children[pid].append(int(r["CATEGID"]))
+
+    result = set()
+    stack = [root_cat_id]
+    while stack:
+        cid = stack.pop()
+        if cid in result:
+            continue
+        result.add(cid)
+        stack.extend(children.get(cid, []))
+    return result
+
+
+def render_transaction_details(
+    conn,
+    category_id: Optional[int] = None,
+    include_subcategories: bool = False,
+    payee_id: Optional[int] = None,
+    account: Optional[str] = None,
+    begin_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    trans_code: Optional[str] = None,
+    trans_id: Optional[int] = None,
+) -> Optional[str]:
+    """MMEX TrxFilter::getHTML() + single-transaction read-only detail card with nested drill-down."""
+    settings = load_db_settings(conn)
+    cur = conn.cursor()
+    base_cur = settings["base_currency"]
+    date_fmt = settings["date_format"]
+    start_day = int(settings.get("reporting_first_day") or 1)
+    rate_resolver = _CurrencyRateResolver(conn, settings)
+    cat_fullnames = _load_category_fullnames(conn)
+    trx_splits = _load_split_map(conn, "SPLITTRANSACTIONS_V1", "TRANSID")
+
+    back_bar = "<div class='toggle-bar'><a class='back-link' href='javascript:history.back()'>&laquo; Back</a></div>"
+
+    # 1. Single-transaction detail card (?trans_id=...)
+    if trans_id is not None:
+        cur.execute(
+            """
+            SELECT
+                t.*, a.ACCOUNTNAME, a.CURRENCYID,
+                COALESCE(p.PAYEENAME, '') AS PAYEENAME,
+                ta.ACCOUNTNAME AS TOACCOUNTNAME,
+                c.PFX_SYMBOL, c.SFX_SYMBOL, c.DECIMAL_POINT, c.GROUP_SEPARATOR, c.SCALE
+            FROM CHECKINGACCOUNT_V1 t
+            LEFT JOIN ACCOUNTLIST_V1 a ON t.ACCOUNTID = a.ACCOUNTID
+            LEFT JOIN ACCOUNTLIST_V1 ta ON t.TOACCOUNTID = ta.ACCOUNTID
+            LEFT JOIN PAYEE_V1 p ON t.PAYEEID = p.PAYEEID
+            LEFT JOIN CURRENCYFORMATS_V1 c ON a.CURRENCYID = c.CURRENCYID
+            WHERE t.TRANSID = ?
+            LIMIT 1
+            """,
+            (trans_id,),
+        )
+        r = cur.fetchone()
+        if not r:
+            return None
+
+        tdate = str(r["TRANSDATE"] or "")[:10]
+        tcode = str(r["TRANSCODE"] or "")
+        aid = int(r["ACCOUNTID"])
+        toid = int(r["TOACCOUNTID"]) if r["TOACCOUNTID"] is not None else -1
+        pid = int(r["PAYEEID"]) if r["PAYEEID"] is not None else -1
+        cid = int(r["CATEGID"]) if r["CATEGID"] is not None else -1
+        amt = float(r["TRANSAMOUNT"] or 0)
+        rate = rate_resolver.get_rate(int(r["CURRENCYID"] or -1), tdate)
+        row_cur = {k: r[k] for k in ("PFX_SYMBOL", "SFX_SYMBOL", "DECIMAL_POINT", "GROUP_SEPARATOR", "SCALE")}
+
+        acct_url = _build_drilldown_url(account=str(aid), begin_date=begin_date, end_date=end_date)
+        acct_html = f"<a class='drill-link' href='{html.escape(acct_url)}'>{html.escape(str(r['ACCOUNTNAME'] or ''))}</a>"
+        if tcode == "Transfer" and toid > 0:
+            payee_html = html.escape(f"> {r['TOACCOUNTNAME'] or ''}")
+        elif pid > 0:
+            p_url = _build_drilldown_url(payee_id=pid, begin_date=begin_date, end_date=end_date)
+            payee_html = f"<a class='drill-link' href='{html.escape(p_url)}'>{html.escape(str(r['PAYEENAME'] or ''))}</a>"
+        else:
+            payee_html = html.escape(str(r["PAYEENAME"] or ""))
+
+        sp_rows = trx_splits.get(trans_id)
+        if sp_rows:
+            cat_html = "Split Transaction"
+        elif cid > 0:
+            c_url = _build_drilldown_url(category_id=cid, begin_date=begin_date, end_date=end_date)
+            cat_html = f"<a class='drill-link' href='{html.escape(c_url)}'>{html.escape(cat_fullnames.get(cid, ''))}</a>"
+        else:
+            cat_html = "Uncategorized"
+
+        signed_amt = -amt if tcode == "Withdrawal" else amt
+        card_html = (
+            "<div class='shadow detail-card'><div class='detail-grid'>"
+            f"<div class='detail-item'><label>Date</label><span>{html.escape(format_mmex_date(tdate, date_fmt))}</span></div>"
+            f"<div class='detail-item'><label>Account</label><span>{acct_html}</span></div>"
+            f"<div class='detail-item'><label>Payee</label><span>{payee_html}</span></div>"
+            f"<div class='detail-item'><label>Category</label><span>{cat_html}</span></div>"
+            f"<div class='detail-item'><label>Type</label><span>{html.escape(tcode)}</span></div>"
+            f"<div class='detail-item'><label>Status</label><span>{html.escape(str(r['STATUS'] or ''))}</span></div>"
+            f"<div class='detail-item'><label>Number</label><span>{html.escape(str(r['TRANSACTIONNUMBER'] or '—'))}</span></div>"
+            f"<div class='detail-item'><label>Amount</label><span class='money'>{html.escape(format_currency(signed_amt, row_cur, with_symbol=True))}</span></div>"
+            f"<div class='detail-item'><label>Base Amount (Rate {rate:g})</label><span class='money'>{html.escape(format_currency(signed_amt * rate, base_cur, with_symbol=True))}</span></div>"
+            f"<div class='detail-item'><label>Notes</label><span>{html.escape(str(r['NOTES'] or '—'))}</span></div>"
+            "</div></div>"
+        )
+
+        splits_html = ""
+        if sp_rows:
+            cur.execute(
+                "SELECT CATEGID, SPLITTRANSAMOUNT, COALESCE(NOTES, '') AS NOTES FROM SPLITTRANSACTIONS_V1 WHERE TRANSID = ?",
+                (trans_id,),
+            )
+            sp_trs = []
+            for sr in cur.fetchall():
+                scid = int(sr["CATEGID"]) if sr["CATEGID"] is not None else -1
+                samt = float(sr["SPLITTRANSAMOUNT"] or 0)
+                if tcode == "Withdrawal":
+                    samt = -samt
+                scname = cat_fullnames.get(scid, "Uncategorized")
+                if scid > 0:
+                    sc_url = _build_drilldown_url(category_id=scid, begin_date=begin_date, end_date=end_date)
+                    sc_cell = f"<a class='drill-link' href='{html.escape(sc_url)}'>{html.escape(scname)}</a>"
+                else:
+                    sc_cell = html.escape(scname)
+                sp_trs.append(
+                    f"<tr><td>{sc_cell}</td>"
+                    f"<td class='money'>{html.escape(format_currency(samt, row_cur, with_symbol=True))}</td>"
+                    f"<td>{html.escape(str(sr['NOTES'] or ''))}</td></tr>"
+                )
+            splits_html = render_table(["Split Category", "Amount", "Notes"], "".join(sp_trs), sortable=False)
+
+        return render_report_document(
+            f"Transaction #{trans_id}",
+            "",
+            back_bar + card_html + splits_html,
+            settings,
+            show_chart=False,
+        )
+
+    # 2. Filtered Transaction Details list mode (TrxFilter::getHTML)
+    account_ids, acct_label = _resolve_accounts(conn, account)
+    clauses = ["t.STATUS != 'V'", "IFNULL(t.DELETEDTIME, '') = ''"]
+    params: List[Any] = []
+    if account and account != "all" and account_ids:
+        ph = ",".join("?" for _ in account_ids)
+        clauses.append(f"(t.ACCOUNTID IN ({ph}) OR t.TOACCOUNTID IN ({ph}))")
+        params.extend(account_ids + account_ids)
+    if payee_id is not None and payee_id > 0:
+        clauses.append("t.PAYEEID = ?")
+        params.append(payee_id)
+    if trans_code in ("Deposit", "Withdrawal"):
+        clauses.append("t.TRANSCODE = ?")
+        params.append(trans_code)
+    d_sql, d_params = _date_clause(begin_date, end_date, "t.TRANSDATE")
+    if d_sql:
+        clauses.append(d_sql.replace(" AND ", "", 1))
+        params.extend(d_params)
+
+    cat_filter_set: Optional[set] = None
+    if category_id is not None and category_id > 0:
+        cat_filter_set = _collect_category_subtree(conn, category_id) if include_subcategories else {category_id}
+
+    cur.execute(
+        f"""
+        SELECT
+            t.TRANSID, t.ACCOUNTID, t.TOACCOUNTID, t.PAYEEID, t.CATEGID,
+            t.TRANSCODE, t.TRANSAMOUNT, t.TOTRANSAMOUNT, t.STATUS,
+            t.TRANSACTIONNUMBER, t.NOTES, t.TRANSDATE,
+            a.ACCOUNTNAME, a.CURRENCYID,
+            ta.ACCOUNTNAME AS TOACCOUNTNAME,
+            COALESCE(p.PAYEENAME, '') AS PAYEENAME,
+            c.PFX_SYMBOL, c.SFX_SYMBOL, c.DECIMAL_POINT, c.GROUP_SEPARATOR, c.SCALE
+        FROM CHECKINGACCOUNT_V1 t
+        LEFT JOIN ACCOUNTLIST_V1 a ON t.ACCOUNTID = a.ACCOUNTID
+        LEFT JOIN ACCOUNTLIST_V1 ta ON t.TOACCOUNTID = ta.ACCOUNTID
+        LEFT JOIN PAYEE_V1 p ON t.PAYEEID = p.PAYEEID
+        LEFT JOIN CURRENCYFORMATS_V1 c ON a.CURRENCYID = c.CURRENCYID
+        WHERE {' AND '.join(clauses)}
+        ORDER BY substr(t.TRANSDATE, 1, 10) DESC, t.TRANSID DESC
+        """,
+        params,
+    )
+
+    trs: List[str] = []
+    grand_total_base = 0.0
+    for r in cur.fetchall():
+        tid = int(r["TRANSID"])
+        aid = int(r["ACCOUNTID"])
+        toid = int(r["TOACCOUNTID"]) if r["TOACCOUNTID"] is not None else -1
+        pid = int(r["PAYEEID"]) if r["PAYEEID"] is not None else -1
+        cid = int(r["CATEGID"]) if r["CATEGID"] is not None else -1
+        tcode = str(r["TRANSCODE"] or "")
+        tdate = str(r["TRANSDATE"] or "")[:10]
+        rate = rate_resolver.get_rate(int(r["CURRENCYID"] or -1), tdate)
+        row_cur = {k: r[k] for k in ("PFX_SYMBOL", "SFX_SYMBOL", "DECIMAL_POINT", "GROUP_SEPARATOR", "SCALE")}
+
+        sp_rows = trx_splits.get(tid)
+        items: List[Tuple[int, float]] = []
+        if sp_rows:
+            for sp_cid, sp_amt in sp_rows:
+                if cat_filter_set is None or sp_cid in cat_filter_set:
+                    items.append((sp_cid, float(sp_amt)))
+        else:
+            if cat_filter_set is None or cid in cat_filter_set:
+                items.append((cid, float(r["TRANSAMOUNT"] or 0)))
+
+        if not items:
+            continue
+
+        id_url = _build_drilldown_url(trans_id=tid, begin_date=begin_date, end_date=end_date)
+        acct_url = _build_drilldown_url(
+            category_id=category_id,
+            include_subcategories=include_subcategories,
+            payee_id=payee_id,
+            account=str(aid),
+            begin_date=begin_date,
+            end_date=end_date,
+            trans_code=trans_code,
+        )
+        if tcode == "Transfer" and toid > 0:
+            payee_cell = html.escape(f"> {r['TOACCOUNTNAME'] or ''}")
+        elif pid > 0:
+            p_url = _build_drilldown_url(
+                category_id=category_id,
+                include_subcategories=include_subcategories,
+                payee_id=pid,
+                account=account,
+                begin_date=begin_date,
+                end_date=end_date,
+                trans_code=trans_code,
+            )
+            payee_cell = f"<a class='drill-link' href='{html.escape(p_url)}'>{html.escape(str(r['PAYEENAME'] or ''))}</a>"
+        else:
+            payee_cell = html.escape(str(r["PAYEENAME"] or ""))
+
+        for item_cid, item_amt in items:
+            signed_amt = -item_amt if tcode == "Withdrawal" else (item_amt if tcode == "Deposit" else (
+                -item_amt if (account and account.isdigit() and int(account) == aid) else item_amt
+            ))
+            if tcode != "Transfer":
+                grand_total_base += signed_amt * rate
+
+            cname = cat_fullnames.get(item_cid, "Uncategorized")
+            if item_cid > 0:
+                c_url = _build_drilldown_url(
+                    category_id=item_cid,
+                    payee_id=payee_id,
+                    account=account,
+                    begin_date=begin_date,
+                    end_date=end_date,
+                    trans_code=trans_code,
+                )
+                cat_cell = f"<a class='drill-link' href='{html.escape(c_url)}'>{html.escape(cname)}</a>"
+            else:
+                cat_cell = html.escape(cname)
+
+            trs.append(
+                f"<tr>"
+                f"<td class='text-right'><a class='drill-link' href='{html.escape(id_url)}'>{tid}</a></td>"
+                f"<td>{html.escape(format_mmex_date(tdate, date_fmt))}</td>"
+                f"<td>{html.escape(str(r['TRANSACTIONNUMBER'] or ''))}</td>"
+                f"<td><a class='drill-link' href='{html.escape(acct_url)}'>{html.escape(str(r['ACCOUNTNAME'] or ''))}</a></td>"
+                f"<td>{payee_cell}</td>"
+                f"<td class='text-center'>{html.escape(str(r['STATUS'] or ''))}</td>"
+                f"<td>{cat_cell}</td>"
+                f"<td>{html.escape(tcode)}</td>"
+                f"<td class='money'>{html.escape(format_currency(signed_amt, row_cur))}</td>"
+                f"<td>{html.escape(str(r['NOTES'] or ''))}</td>"
+                f"</tr>"
+            )
+
+    tfoot = (
+        f"<tfoot><tr class='success'><td colspan='8'><strong>Grand Total:</strong></td>"
+        f"<td class='money'><strong>{html.escape(format_currency(grand_total_base, base_cur, with_symbol=True))}</strong></td>"
+        f"<td></td></tr></tfoot>"
+    )
+    subtitle_parts = [f"Accounts: {acct_label}"]
+    if category_id is not None and category_id > 0:
+        subtitle_parts.append(f"Category: {cat_fullnames.get(category_id, str(category_id))}")
+    if payee_id is not None and payee_id > 0:
+        cur.execute("SELECT PAYEENAME FROM PAYEE_V1 WHERE PAYEEID = ?", (payee_id,))
+        prow = cur.fetchone()
+        if prow:
+            subtitle_parts.append(f"Payee: {prow['PAYEENAME']}")
+
+    body = back_bar + render_table(
+        ["ID", "Date", "Number", "Account", "Payee", "Status", "Category", "Type", "Amount", "Notes"],
+        "".join(trs),
+        tfoot,
+        right_cols={"ID", "Amount"},
+    )
+    return render_report_document(
+        "Transaction Details",
+        " | ".join(subtitle_parts),
+        body,
+        settings,
+        show_chart=False,
+        date_heading=format_date_heading(begin_date, end_date, date_fmt),
+        start_day=start_day,
+    )
