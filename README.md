@@ -1,4 +1,4 @@
-# MMEX Web Reports
+# MMEX Web Viewer
 
 A read-only, self-hosted web viewer for encrypted **Money Manager Ex (`.mmb`)** databases. View your **Official MMEX Standard Reports** (`moneymanagerex/general-reports`) and **in-database Custom Reports (`REPORT_V1`)** on iPad, phone, or desktop browsers—without ever modifying or locking your `.mmb` file.
 
@@ -16,10 +16,10 @@ A read-only, self-hosted web viewer for encrypted **Money Manager Ex (`.mmb`)** 
 
 ## Option 1: Docker Compose (Recommended for Self-Hosting & Synced Databases)
 
-This is the easiest way to run MMEX Web Reports on a home server, NAS, or VPS while keeping your `.mmb` file synced from your desktop or mobile MMEX app.
+This is the easiest way to run MMEX Web Viewer on a home server, NAS, or VPS while keeping your `.mmb` file synced from your desktop or mobile MMEX app.
 
 ### 1. Sync your `.mmb` database to a host folder
-Because MMEX Web Reports mounts your folder **read-only (`:ro`)** and reads a temporary copy in RAM per request, it will **never lock or conflict** with your sync tool.
+Because MMEX Web Viewer mounts your folder **read-only (`:ro`)** and reads a temporary copy in RAM per request, it will **never lock or conflict** with your sync tool.
 
 Pick any sync method to place your `.mmb` file in a folder on the host (for example `/srv/mmex-data/my_finances.mmb`):
 - **Syncthing / Nextcloud / Dropbox / OneDrive:** Sync your desktop MMEX folder to `/srv/mmex-data` on your server.

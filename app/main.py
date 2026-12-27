@@ -40,7 +40,7 @@ NATIVE_MANIFEST_PATH = Path(
 VERSION_FILE = Path(__file__).resolve().parent.parent / "VERSION"
 APP_VERSION = VERSION_FILE.read_text(encoding="utf-8").strip() if VERSION_FILE.is_file() else "0.0.0"
 
-app = FastAPI(title="MMEX Web Reports", version=APP_VERSION)
+app = FastAPI(title="MMEX Web Viewer", version=APP_VERSION)
 app.mount("/static", StaticFiles(directory=str(Path(__file__).resolve().parent / "static")), name="static")
 templates = Jinja2Templates(directory="app/templates")
 

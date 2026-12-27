@@ -1573,6 +1573,8 @@ def test_credit_card_cash_term_account_sections_and_navigator_settings(auth_clie
 
     # 4. UI checks for generic sections loop and Credit Card usage bar
     idx_html = auth_client.get("/").text
+    assert "<title>MMEX Web Viewer</title>" in idx_html
+    assert "<strong>MMEX Web Viewer</strong>" in idx_html
     assert "bankData.sections" in idx_html
     assert "acct-credit-meter" in idx_html
     assert "Available Credit:" in idx_html

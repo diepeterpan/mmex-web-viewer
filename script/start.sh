@@ -16,5 +16,5 @@ if [[ ! -f "$MMB_PATH" ]]; then
   echo "Warning: MMB_PATH '$MMB_PATH' does not exist yet. Login will fail until a valid .mmb path is provided." >&2
 fi
 
-echo "Starting MMEX Web Reports on http://${HOST}:${PORT} (MMB_PATH=${MMB_PATH})"
+echo "Starting MMEX Web Viewer on http://${HOST}:${PORT} (MMB_PATH=${MMB_PATH})"
 exec .venv/bin/uvicorn app.main:app --host "$HOST" --port "$PORT"

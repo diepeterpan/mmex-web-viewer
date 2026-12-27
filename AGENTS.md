@@ -1,4 +1,4 @@
-# AGENTS.md — MMEX Web Reports
+# AGENTS.md — MMEX Web Viewer
 
 ## Overview & Versioning
 Read-only, self-hosted web viewer for encrypted Money Manager Ex (`.mmb`) SQLCipher databases. Serves synced official MMEX Standard Reports (`moneymanagerex/general-reports`) and in-database custom reports (`REPORT_V1`).
