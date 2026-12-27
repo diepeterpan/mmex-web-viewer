@@ -97,7 +97,20 @@
     .summary-link { flex: 1; cursor: pointer; }
     .summary-link.active { color: var(--mmex-green-dark); }
 
-    main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+    main { flex: 1; display: flex; flex-direction: column; min-width: 0; position: relative; }
+    .loading-veil {
+      display: none; align-items: center; justify-content: center; flex-direction: column; gap: 12px;
+      background: rgba(248, 250, 252, 0.78); backdrop-filter: blur(2px); -webkit-backdrop-filter: blur(2px);
+      color: #1e293b; font-size: 14px; font-weight: 600;
+    }
+    .loading-veil.open { display: flex; }
+    #global-veil { position: fixed; inset: 0; z-index: 9999; }
+    #content-veil { position: absolute; inset: 0; z-index: 50; }
+    .veil-spinner {
+      width: 34px; height: 34px; border: 3px solid #cbd5e1; border-top-color: var(--mmex-green);
+      border-radius: 50%; animation: veil-spin 0.75s linear infinite;
+    }
+    @keyframes veil-spin { to { transform: rotate(360deg); } }
     .date-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px; background: #f8fafc; border-bottom: 1px solid #e2e8f0; font-size: 13px; }
     .date-toolbar label { display: flex; align-items: center; gap: 6px; color: #475569; font-weight: 500; }
     .date-toolbar select, .date-toolbar input[type="date"], .date-toolbar input[type="number"] { padding: 5px 8px; border: 1px solid #cbd5e1; border-radius: 6px; background: #fff; color: #1e293b; font-size: 13px; font-family: inherit; }
@@ -294,9 +307,18 @@
     <div class="login-version">v{{ version }}</div>
   </div>
 
+  <div id="global-veil" class="loading-veil" aria-live="polite" aria-busy="true">
+    <div class="veil-spinner"></div>
+    <div id="global-veil-text">Unlocking database...</div>
+  </div>
+
   <div id="app-view">
     <aside id="sidebar"></aside>
     <main>
+      <div id="content-veil" class="loading-veil" aria-live="polite" aria-busy="true">
+        <div class="veil-spinner"></div>
+        <div id="content-veil-text">Loading...</div>
+      </div>
       <div id="report-toolbar" class="date-toolbar">
         <label id="ctrl-date-preset">
           Period:
@@ -554,6 +576,8 @@
       document.getElementById('ctrl-date-preset').style.display = showDates ? 'flex' : 'none';
       document.getElementById('ctrl-begin-date').style.display = showDates ? 'flex' : 'none';
       document.getElementById('ctrl-end-date').style.display = showDates ? 'flex' : 'none';
+      const tb = document.getElementById('report-toolbar');
+      if (tb) tb.style.display = p.size > 0 ? 'flex' : 'none';
     }
 
     function shiftMonths(delta, reset = false) {
@@ -596,9 +620,54 @@
       return qs ? `${baseUrl}?${qs}` : baseUrl;
     }
 
+    let contentVeilTimer = null;
+
+    function showGlobalVeil(msg) {
+      const veil = document.getElementById('global-veil');
+      const txt = document.getElementById('global-veil-text');
+      if (txt && msg) txt.textContent = msg;
+      if (veil) veil.classList.add('open');
+    }
+
+    function hideGlobalVeil() {
+      const veil = document.getElementById('global-veil');
+      if (veil) veil.classList.remove('open');
+    }
+
+    function showContentVeil(msg, delayMs = 150) {
+      if (contentVeilTimer) {
+        clearTimeout(contentVeilTimer);
+        contentVeilTimer = null;
+      }
+      const txt = document.getElementById('content-veil-text');
+      if (txt && msg) txt.textContent = msg;
+      const openIt = () => {
+        const veil = document.getElementById('content-veil');
+        if (veil) veil.classList.add('open');
+      };
+      if (delayMs > 0) {
+        contentVeilTimer = setTimeout(() => {
+          contentVeilTimer = null;
+          openIt();
+        }, delayMs);
+      } else {
+        openIt();
+      }
+    }
+
+    function hideContentVeil() {
+      if (contentVeilTimer) {
+        clearTimeout(contentVeilTimer);
+        contentVeilTimer = null;
+      }
+      const veil = document.getElementById('content-veil');
+      if (veil) veil.classList.remove('open');
+    }
+
     function showReportPane() {
       document.getElementById('account-view').style.display = 'none';
-      document.getElementById('report-toolbar').style.display = 'flex';
+      const hasParams = Array.isArray(activeReportParams) && activeReportParams.length > 0;
+      document.getElementById('report-toolbar').style.display = hasParams ? 'flex' : 'none';
       document.getElementById('report-frame').style.display = 'block';
     }
 
@@ -616,6 +685,9 @@
       const isNative = activeReportBaseUrl.startsWith('/api/reports/native/');
       frame.setAttribute('sandbox', isNative ? 'allow-scripts allow-same-origin' : 'allow-scripts');
       frame.removeAttribute('srcdoc');
+      frame.onload = () => hideContentVeil();
+      frame.onerror = () => hideContentVeil();
+      showContentVeil('Loading report...', 150);
       frame.src = buildReportUrl(activeReportBaseUrl);
     }
 
@@ -1117,17 +1189,26 @@
     async function login(e) {
       e.preventDefault();
       const pw = document.getElementById('db-password').value;
-      const res = await fetch('/api/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password: pw })
-      });
-      if (res.ok) {
-        document.getElementById('db-password').value = '';
-        await loadApp();
-      } else {
-        const err = await res.json();
-        document.getElementById('login-error').textContent = err.detail || 'Invalid password';
+      document.getElementById('login-error').textContent = '';
+      showGlobalVeil('Unlocking database...');
+      try {
+        const res = await fetch('/api/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ password: pw })
+        });
+        if (res.ok) {
+          document.getElementById('db-password').value = '';
+          showGlobalVeil('Loading accounts & reports...');
+          await loadApp();
+        } else {
+          const err = await res.json();
+          document.getElementById('login-error').textContent = err.detail || 'Invalid password';
+        }
+      } catch (err) {
+        document.getElementById('login-error').textContent = 'Connection error while unlocking database';
+      } finally {
+        hideGlobalVeil();
       }
     }
 
@@ -1245,13 +1326,15 @@
     }
 
     function showWelcomeFrame() {
+      hideContentVeil();
       const frame = document.getElementById('report-frame');
+      frame.removeAttribute('src');
       frame.srcdoc = `<!DOCTYPE html><html><head><link rel="stylesheet" href="/static/master.css"></head>
         <body style="display:flex;align-items:center;justify-content:center;min-height:70vh;text-align:center;color:#64748b;">
           <div>
             <img src="/static/mmex.svg" alt="MMEX" style="width:48px;height:48px;margin-bottom:12px;">
-            <h3 style="margin-bottom:6px;">Select a Report</h3>
-            <p style="font-size:14px;">Expand <strong>Reports</strong> or <strong>General Report Manager</strong> in the sidebar to run a report.</p>
+            <h3 style="margin-bottom:6px;">Select a Menu Item</h3>
+            <p style="font-size:14px;">Expand Menu in the sidebar to select account or report</p>
           </div>
         </body></html>`;
     }
@@ -1272,7 +1355,8 @@
       await loadSettings();
       await loadAccounts();
       await loadDateRanges();
-      updateToolbarVisibility(['date_range']);
+      activeReportParams = [];
+      updateToolbarVisibility([]);
 
       document.getElementById('login-view').style.display = 'none';
       document.getElementById('app-view').style.display = 'flex';
@@ -1893,43 +1977,52 @@
       } catch (err) {}
     }
 
+    let acctLoadSeq = 0;
+
     async function loadAccountTransactions() {
       if (!acctState.target) return;
-      const params = new URLSearchParams();
-      const b = document.getElementById('acct-begin-date').value;
-      const e = document.getElementById('acct-end-date').value;
-      if (b) params.set('begin_date', b);
-      if (e) params.set('end_date', e);
-      const q = document.getElementById('acct-search-input').value.trim();
-      if (q) params.set('search', q);
-      const f = acctState.filters;
-      if (f.status) params.set('status', f.status);
-      if (f.trans_code) params.set('trans_code', f.trans_code);
-      if (f.payee_id) params.set('payee_id', f.payee_id);
-      if (f.category_id) {
-        params.set('category_id', f.category_id);
-        if (f.include_subcategories) params.set('include_subcategories', 'true');
-      }
-      if (f.amount_min !== '') params.set('amount_min', f.amount_min);
-      if (f.amount_max !== '') params.set('amount_max', f.amount_max);
-      if (f.number) params.set('number', f.number);
-      if (f.notes) params.set('notes', f.notes);
-      if (f.tag_id) params.set('tag_id', f.tag_id);
-      if (f.color_id !== '') params.set('color_id', f.color_id);
-      if (acctState.sortCol !== null) params.set('sort_col', String(acctState.sortCol));
-      if (acctState.sortAsc !== null) params.set('sort_asc', String(acctState.sortAsc));
-      if (acctState.sortCol2 !== null) params.set('sort_col2', String(acctState.sortCol2));
-      if (acctState.sortAsc2 !== null) params.set('sort_asc2', String(acctState.sortAsc2));
-      params.set('page', String(acctState.page));
-      params.set('page_size', String(acctState.pageSize));
+      const seq = ++acctLoadSeq;
+      showContentVeil('Loading transactions...', 150);
+      try {
+        const params = new URLSearchParams();
+        const b = document.getElementById('acct-begin-date').value;
+        const e = document.getElementById('acct-end-date').value;
+        if (b) params.set('begin_date', b);
+        if (e) params.set('end_date', e);
+        const q = document.getElementById('acct-search-input').value.trim();
+        if (q) params.set('search', q);
+        const f = acctState.filters;
+        if (f.status) params.set('status', f.status);
+        if (f.trans_code) params.set('trans_code', f.trans_code);
+        if (f.payee_id) params.set('payee_id', f.payee_id);
+        if (f.category_id) {
+          params.set('category_id', f.category_id);
+          if (f.include_subcategories) params.set('include_subcategories', 'true');
+        }
+        if (f.amount_min !== '') params.set('amount_min', f.amount_min);
+        if (f.amount_max !== '') params.set('amount_max', f.amount_max);
+        if (f.number) params.set('number', f.number);
+        if (f.notes) params.set('notes', f.notes);
+        if (f.tag_id) params.set('tag_id', f.tag_id);
+        if (f.color_id !== '') params.set('color_id', f.color_id);
+        if (acctState.sortCol !== null) params.set('sort_col', String(acctState.sortCol));
+        if (acctState.sortAsc !== null) params.set('sort_asc', String(acctState.sortAsc));
+        if (acctState.sortCol2 !== null) params.set('sort_col2', String(acctState.sortCol2));
+        if (acctState.sortAsc2 !== null) params.set('sort_asc2', String(acctState.sortAsc2));
+        params.set('page', String(acctState.page));
+        params.set('page_size', String(acctState.pageSize));
 
-      const res = await fetch(`/api/accounts/${encodeURIComponent(acctState.target)}/transactions?${params.toString()}`);
-      if (!res.ok) return;
-      const data = await res.json();
-      if (data.checking_ranges && data.account && data.account.statement_date) {
-        populateAcctPeriodMenu(data.checking_ranges);
+        const res = await fetch(`/api/accounts/${encodeURIComponent(acctState.target)}/transactions?${params.toString()}`);
+        if (!res.ok || seq !== acctLoadSeq) return;
+        const data = await res.json();
+        if (seq !== acctLoadSeq) return;
+        if (data.checking_ranges && data.account && data.account.statement_date) {
+          populateAcctPeriodMenu(data.checking_ranges);
+        }
+        renderAccountGrid(data);
+      } finally {
+        if (seq === acctLoadSeq) hideContentVeil();
       }
-      renderAccountGrid(data);
     }
 
     function renderAccountGrid(data) {

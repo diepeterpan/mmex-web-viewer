@@ -1576,6 +1576,14 @@ def test_credit_card_cash_term_account_sections_and_navigator_settings(auth_clie
     assert "<title>MMEX Web Viewer</title>" in idx_html
     assert "<strong>MMEX Web Viewer</strong>" in idx_html
     assert "bankData.sections" in idx_html
+    assert 'id="global-veil"' in idx_html
+    assert 'id="content-veil"' in idx_html
+    assert "showGlobalVeil('Unlocking database...')" in idx_html
+    assert "showContentVeil('Loading report...', 150)" in idx_html
+    assert "showContentVeil('Loading transactions...', 150)" in idx_html
+    assert "updateToolbarVisibility([])" in idx_html
+    assert "Select a Menu Item" in idx_html
+    assert "Expand Menu in the sidebar to select account or report" in idx_html
     assert "acct-credit-meter" in idx_html
     assert "Available Credit:" in idx_html
 
