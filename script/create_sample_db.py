@@ -964,6 +964,38 @@ def create_sample_ini_db(output: str, force: bool = False) -> None:
                 (2, "REPORTING_RANGE", json.dumps(ini_ranges)),
             ],
         )
+
+        cur.execute(
+            """
+            CREATE TABLE USAGE_V1 (
+                USAGEID INTEGER NOT NULL PRIMARY KEY,
+                USAGEDATE TEXT NOT NULL,
+                JSONCONTENT TEXT NOT NULL
+            )
+            """
+        )
+        today_str = date.today().isoformat()
+        usage_doc_1 = json.dumps({
+            "usage": [
+                {"module": "Reports", "name": "Categories - Monthly", "seconds": 12.5},
+                {"module": "Reports", "name": "Payees", "seconds": 8.0},
+                {"module": "Reports", "name": "Cash Flow - Monthly", "seconds": 15.0},
+                {"module": "Reports", "name": "Categories - Monthly", "seconds": 5.2},
+            ]
+        })
+        usage_doc_2 = json.dumps({
+            "usage": [
+                {"module": "Account", "name": "Main Checking", "seconds": 45.0},
+                {"module": "Reports", "name": "Income vs. Expenses - Monthly", "seconds": 9.1},
+            ]
+        })
+        cur.executemany(
+            "INSERT INTO USAGE_V1 (USAGEID, USAGEDATE, JSONCONTENT) VALUES (?, ?, ?)",
+            [
+                (1, today_str, usage_doc_1),
+                (2, _months_ago(date.today(), 1, 15), usage_doc_2),
+            ],
+        )
         conn.commit()
     finally:
         conn.close()

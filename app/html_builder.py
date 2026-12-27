@@ -75,10 +75,11 @@ def build_mmex_chart(
     title: str = "",
     colors: Optional[List[str]] = None,
     currency: Optional[Dict[str, Any]] = None,
+    precision: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Build an MMEX mmHTMLBuilder::addChart()-compatible ApexCharts specification."""
     ctype = chart_type.upper()
-    precision = _currency_precision(currency)
+    prec = _currency_precision(currency) if precision is None else max(0, int(precision))
     lbls = list(labels or [])
     palette = list(colors) if colors else list(COLOR_PALETTE)
 
@@ -103,11 +104,10 @@ def build_mmex_chart(
     elif ctype == "BARLINE":
         gtype = "line"
 
-    pie_height = max(340, min(680, 90 + len(lbls) * 28))
     chart_obj: Dict[str, Any] = {
         "animations": {"enabled": False},
         "type": gtype,
-        "height": pie_height if ctype in ("PIE", "DONUT") else 320,
+        "height": 460 if ctype in ("PIE", "DONUT") else 320,
         "foreColor": COLOR_FORECOLOR,
         "toolbar": {"tools": {"download": False}},
     }
@@ -117,15 +117,15 @@ def build_mmex_chart(
     cfg: Dict[str, Any] = {
         "chart": chart_obj,
         "colors": palette,
-        "legend": {"show": True},
-        "_mmex_precision": precision,
+        "legend": {"show": True, "position": "right"} if ctype in ("PIE", "DONUT") else {"show": True},
+        "_mmex_precision": prec,
         "_mmex_ctype": ctype,
     }
     if title:
         cfg["title"] = {"text": title}
 
     if ctype in ("PIE", "DONUT"):
-        raw_vals = [round(float(v), precision) for v in series]
+        raw_vals = [round(float(v), prec) for v in series]
         abs_vals = [abs(v) for v in raw_vals]
         cfg["series"] = abs_vals
         cfg["labels"] = lbls
@@ -299,6 +299,7 @@ def render_report_document(
     body {{ font-size: {html_scale}%; margin: 8px; }}
     .container-fluid {{ width: 100%; }}
     .shadow {{ overflow-x: auto; -webkit-overflow-scrolling: touch; }}
+    .shadowGraph .apexcharts-legend {{ overflow-y: auto !important; max-height: 420px !important; }}
     .shadowTitle header h2 {{ margin-top: 4px; }}
     .shadowTitle aside {{ text-align: right; font-size: 13px; }}
     .shadowTitle aside h2 {{ margin: 4px 0 6px; font-size: 18px; }}

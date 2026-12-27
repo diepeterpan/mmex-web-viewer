@@ -1,11 +1,13 @@
 import calendar
 import html
+import json
 import re
 from bisect import bisect_left
 from collections import defaultdict
 from datetime import date, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
+from app.db import open_mmex_ini_readonly
 from app.html_builder import (
     COLOR_CREDIT,
     COLOR_DEBIT,
@@ -749,16 +751,6 @@ def _categories_monthly_over_time(
     )
 
 
-def _pie_top_slices(items: List[Tuple[str, float]], limit: int = 15) -> Tuple[List[str], List[float]]:
-    if len(items) <= limit:
-        return [k for k, _ in items], [v for _, v in items]
-    top = items[:limit]
-    other = sum(v for _, v in items[limit:])
-    labels = [k for k, _ in top] + ["Other"]
-    vals = [v for _, v in top] + [other]
-    return labels, vals
-
-
 def _categories_report(
     conn,
     mode: str,
@@ -908,11 +900,25 @@ def _categories_report(
     exp_items.sort(key=lambda kv: abs(kv[1]), reverse=True)
     inc_items.sort(key=lambda kv: abs(kv[1]), reverse=True)
     if mode in ("summary", "goes") and exp_items:
-        lbls, vals = _pie_top_slices(exp_items)
-        charts.append(build_mmex_chart("PIE", vals, labels=lbls, title="Expenses", currency=base_cur))
+        charts.append(
+            build_mmex_chart(
+                "PIE",
+                [v for _, v in exp_items],
+                labels=[k for k, _ in exp_items],
+                title="Expenses",
+                currency=base_cur,
+            )
+        )
     if mode in ("summary", "comes") and inc_items:
-        lbls, vals = _pie_top_slices(inc_items)
-        charts.append(build_mmex_chart("PIE", vals, labels=lbls, title="Income", currency=base_cur))
+        charts.append(
+            build_mmex_chart(
+                "PIE",
+                [v for _, v in inc_items],
+                labels=[k for k, _ in inc_items],
+                title="Income",
+                currency=base_cur,
+            )
+        )
 
     body = render_table(["Category", "Amount", "Total"], "".join(trs), tfoot, sortable=False)
     return render_report_document(
@@ -928,24 +934,56 @@ def _categories_report(
 
 
 def _forecast_report(conn, begin_date: Optional[str], end_date: Optional[str], settings: Dict[str, Any]) -> str:
-    _, events = _compute_flow_projection(conn, _resolve_accounts(conn, "all")[0], 12, settings)
-    cur = settings["base_currency"]
+    """MMEX ForecastReport.cpp: chart-only LINE_DATETIME plotting daily Deposit vs Withdrawal."""
+    cur = conn.cursor()
+    base_cur = settings["base_currency"]
     date_fmt = settings["date_format"]
     start_day = int(settings.get("reporting_first_day") or 1)
-    by_month: Dict[str, float] = defaultdict(float)
-    for ev in events:
-        by_month[ev["date"][:7]] += ev["amount"]
-    trs = "".join(
-        f"<tr><td>{html.escape(ym)}</td><td class='money'>{html.escape(format_currency(amt, cur))}</td></tr>"
-        for ym, amt in sorted(by_month.items())
+    d_sql, d_params = _date_clause(begin_date, end_date, "t.TRANSDATE")
+    rate_resolver = _CurrencyRateResolver(conn, settings)
+
+    cur.execute(
+        f"""
+        SELECT t.TRANSDATE, t.TRANSCODE, t.TRANSAMOUNT, a.CURRENCYID
+        FROM CHECKINGACCOUNT_V1 t
+        LEFT JOIN ACCOUNTLIST_V1 a ON t.ACCOUNTID = a.ACCOUNTID
+        WHERE t.STATUS != 'V' AND IFNULL(t.DELETEDTIME, '') = '' AND t.TRANSCODE != 'Transfer' {d_sql}
+        ORDER BY substr(t.TRANSDATE, 1, 10) ASC
+        """,
+        d_params,
     )
-    body = render_table(["Month", "Projected Net"], trs)
+
+    by_day: Dict[str, List[float]] = defaultdict(lambda: [0.0, 0.0])
+    for r in cur.fetchall():
+        tdate = str(r["TRANSDATE"] or "")[:10]
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", tdate):
+            continue
+        tcode = str(r["TRANSCODE"] or "")
+        rate = rate_resolver.get_rate(int(r["CURRENCYID"] or -1), tdate)
+        amt = float(r["TRANSAMOUNT"] or 0) * rate
+        if tcode == "Deposit":
+            by_day[tdate][0] += amt
+        elif tcode == "Withdrawal":
+            by_day[tdate][1] += amt
+
+    days = sorted(by_day.keys())
+    chart_cfg = build_mmex_chart(
+        "LINE_DATETIME",
+        [
+            {"name": "Deposit", "data": [round(by_day[d][0], 2) for d in days]},
+            {"name": "Withdrawal", "data": [round(by_day[d][1], 2) for d in days]},
+        ],
+        labels=days,
+        colors=[COLOR_CREDIT, COLOR_DEBIT],
+        currency=base_cur,
+    )
     return render_report_document(
-        "Forecast Report",
+        "Forecast",
         "",
-        body,
+        "",
         settings,
-        show_chart=False,
+        chart_config=chart_cfg,
+        show_chart=True,
         date_heading=format_date_heading(begin_date, end_date, date_fmt),
         start_day=start_day,
     )
@@ -1090,36 +1128,65 @@ def _income_vs_expenses(
 
 
 def _my_usage(conn, begin_date: Optional[str], end_date: Optional[str], show_chart: bool, settings: Dict[str, Any]) -> str:
-    cur = conn.cursor()
+    """MMEX UsageReport.cpp: reads USAGE_V1 from mmexini.db3 and renders PIE + Reports/Frequency table."""
     date_fmt = settings["date_format"]
     start_day = int(settings.get("reporting_first_day") or 1)
-    stats: List[Tuple[str, int]] = []
-    for label, table in [
-        ("Accounts", "ACCOUNTLIST_V1"),
-        ("Transactions", "CHECKINGACCOUNT_V1"),
-        ("Scheduled", "BILLSDEPOSITS_V1"),
-        ("Payees", "PAYEE_V1"),
-        ("Categories", "CATEGORY_V1"),
-        ("Currencies", "CURRENCYFORMATS_V1"),
-        ("Custom Reports (REPORT_V1)", "REPORT_V1"),
-    ]:
-        if _table_exists(cur, table):
-            cur.execute(f"SELECT COUNT(*) FROM {table}")
-            stats.append((label, int(cur.fetchone()[0])))
-    trs = "".join(f"<tr><td>{html.escape(k)}</td><td class='text-right'>{v}</td></tr>" for k, v in stats)
-    chart_cfg = {
-        "chart": {"type": "bar", "height": 280},
-        "series": [{"name": "Count", "data": [v for _, v in stats]}],
-        "xaxis": {"categories": [k for k, _ in stats]},
-    }
-    body = render_table(["Entity", "Count"], trs)
+    usage_by_module: Dict[str, int] = defaultdict(int)
+    ini_note = ""
+
+    with open_mmex_ini_readonly() as ini_conn:
+        if ini_conn is None:
+            ini_note = "<p style='margin:8px 10px;font-size:12px;color:#64748b;'>Usage history is stored in desktop MMEX's <code>mmexini.db3</code> (not currently loaded).</p>"
+        else:
+            icur = ini_conn.cursor()
+            if _table_exists(icur, "USAGE_V1"):
+                d_sql, d_params = _date_clause(begin_date, end_date, "USAGEDATE")
+                icur.execute(f"SELECT USAGEDATE, JSONCONTENT FROM USAGE_V1 WHERE 1=1 {d_sql}", d_params)
+                for row in icur.fetchall():
+                    raw_json = row["JSONCONTENT"]
+                    if not raw_json:
+                        continue
+                    try:
+                        doc = json.loads(raw_json)
+                    except (json.JSONDecodeError, TypeError):
+                        continue
+                    usage_arr = doc.get("usage") if isinstance(doc, dict) else None
+                    if not isinstance(usage_arr, list):
+                        continue
+                    for item in usage_arr:
+                        if not isinstance(item, dict):
+                            continue
+                        module = str(item.get("module") or "").strip()
+                        name = str(item.get("name") or "").strip()
+                        seconds = item.get("seconds")
+                        if not module or not name or not isinstance(seconds, (int, float)):
+                            continue
+                        key = f"{module} / {name}"
+                        usage_by_module[key] += 1
+
+    if not usage_by_module:
+        usage_by_module["Empty value"] = 0
+
+    sorted_usage = sorted(usage_by_module.items(), key=lambda kv: (-kv[1], kv[0].lower()))
+    chart_cfg = build_mmex_chart(
+        "PIE",
+        [v for _, v in sorted_usage],
+        labels=[k for k, _ in sorted_usage],
+        title="Reports",
+        precision=0,
+    )
+    trs = "".join(
+        f"<tr><td>{html.escape(k)}</td><td class='text-right'>{v}</td></tr>"
+        for k, v in sorted(usage_by_module.items(), key=lambda kv: kv[0].lower())
+    )
+    body = render_table(["Reports", "Frequency"], trs, sortable=False) + ini_note
     return render_report_document(
-        "My Usage",
+        "MMEX Usage Frequency",
         "",
         body,
         settings,
-        chart_cfg,
-        show_chart,
+        chart_config=chart_cfg,
+        show_chart=show_chart,
         date_heading=format_date_heading(begin_date, end_date, date_fmt),
         start_day=start_day,
     )
@@ -1132,9 +1199,12 @@ def _payees_report(conn, begin_date: Optional[str], end_date: Optional[str], sho
     start_day = int(settings.get("reporting_first_day") or 1)
     d_sql, d_params = _date_clause(begin_date, end_date, "t.TRANSDATE")
     rate_resolver = _CurrencyRateResolver(conn, settings)
+    trx_splits = _load_split_map(conn, "SPLITTRANSACTIONS_V1", "TRANSID")
+
     cur.execute(
         f"""
         SELECT
+            t.TRANSID,
             COALESCE(p.PAYEENAME, 'Unknown') AS PAYEE,
             t.TRANSCODE,
             t.TRANSAMOUNT,
@@ -1153,22 +1223,31 @@ def _payees_report(conn, begin_date: Optional[str], end_date: Optional[str], sho
         tdate = str(r["TRANSDATE"] or "")[:10]
         tcode = str(r["TRANSCODE"] or "")
         rate = rate_resolver.get_rate(int(r["CURRENCYID"] or -1), tdate)
-        amt = float(r["TRANSAMOUNT"] or 0) * rate
+        tid = int(r["TRANSID"])
+        sp_rows = trx_splits.get(tid)
+        amt = sum(float(sp_amt) for _, sp_amt in sp_rows) * rate if sp_rows else float(r["TRANSAMOUNT"] or 0) * rate
         entry = by_payee.setdefault(pname, [0.0, 0.0])
         if tcode == "Deposit":
             entry[0] += amt
         elif tcode == "Withdrawal":
             entry[1] += amt
 
-    sorted_payees = sorted(by_payee.items(), key=lambda kv: abs(kv[1][0] - kv[1][1]) + kv[1][0] + kv[1][1], reverse=True)
-    tot_in = sum(v[0] for _, v in sorted_payees)
-    tot_out = sum(v[1] for _, v in sorted_payees)
+    # Table ordered by net_flow ascending (PayeeReport.cpp:128-136)
+    table_payees = sorted(by_payee.items(), key=lambda kv: (kv[1][0] - kv[1][1], kv[0].lower()))
+    # Pie ordered by abs(net_flow) descending, all payees included (no "Other" grouping)
+    pie_payees = sorted(
+        [(pname, vals[0] - vals[1]) for pname, vals in by_payee.items() if abs(vals[0] - vals[1]) >= 1e-9],
+        key=lambda kv: (-abs(kv[1]), kv[0].lower()),
+    )
+
+    tot_in = sum(v[0] for _, v in table_payees)
+    tot_out = sum(v[1] for _, v in table_payees)
     trs = [
         f"<tr><td>{html.escape(pname)}</td>"
         f"<td class='money'>{html.escape(format_currency(vals[0], base_cur))}</td>"
         f"<td class='money'>{html.escape(format_currency(-vals[1] if vals[1] else 0.0, base_cur))}</td>"
         f"<td class='money'>{html.escape(format_currency(vals[0] - vals[1], base_cur))}</td></tr>"
-        for pname, vals in sorted_payees
+        for pname, vals in table_payees
     ]
     tfoot = (
         f"<tfoot><tr class='success'><td><strong>Total</strong></td>"
@@ -1176,8 +1255,13 @@ def _payees_report(conn, begin_date: Optional[str], end_date: Optional[str], sho
         f"<td class='money'><strong>{html.escape(format_currency(-tot_out if tot_out else 0.0, base_cur))}</strong></td>"
         f"<td class='money'><strong>{html.escape(format_currency(tot_in - tot_out, base_cur))}</strong></td></tr></tfoot>"
     )
-    pie_lbls, pie_vals = _pie_top_slices([(pname, vals[0] + vals[1]) for pname, vals in sorted_payees])
-    chart_cfg = build_mmex_chart("PIE", pie_vals, labels=pie_lbls, title="Payees", currency=base_cur)
+    chart_cfg = build_mmex_chart(
+        "PIE",
+        [v for _, v in pie_payees],
+        labels=[k for k, _ in pie_payees],
+        title="Payees",
+        currency=base_cur,
+    )
     body = render_table(["Payee", "Incomes", "Expenses", "Net flow"], "".join(trs), tfoot)
     return render_report_document(
         "Payees",

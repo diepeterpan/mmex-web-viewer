@@ -312,10 +312,12 @@ def test_html_builder_formatting_and_shadow_title():
     assert "shadowTitle" in doc and "shadowGraph" in doc and "Currency: ZAR" in doc
     assert "white-space: nowrap;" in doc
     assert ".shadow { overflow-x: auto; -webkit-overflow-scrolling: touch; }" in doc
+    assert ".apexcharts-legend { overflow-y: auto !important; max-height: 420px !important; }" in doc
 
     from app.html_builder import build_mmex_chart
     tall_pie = build_mmex_chart("PIE", [10.0] * 15, labels=[f"C{i}" for i in range(15)])
-    assert tall_pie["chart"]["height"] > 340
+    assert tall_pie["chart"]["height"] == 460
+    assert tall_pie["legend"]["position"] == "right"
 
 
 def test_native_conditional_budgets_and_stocks(tmp_path, monkeypatch):
@@ -462,6 +464,15 @@ def test_static_mmex_default_green_icons(auth_client):
     assert "mmex_sidebar_collapsed" in home.text
     assert "allow-scripts allow-same-origin" in home.text
     assert "'/api/reports/native/'" in home.text
+
+    # Toolbar control order matches ReportPanel.cpp: Period/Date -> Accounts -> Future Months -> Chart -> View
+    idx_period = home.text.index('id="ctrl-date-preset"')
+    idx_shift = home.text.index('id="ctrl-months-shift"')
+    idx_acct = home.text.index('id="ctrl-account"')
+    idx_fm = home.text.index('id="ctrl-forward-months"')
+    idx_chart = home.text.index('id="ctrl-chart"')
+    idx_view = home.text.index('id="ctrl-view-mode"')
+    assert idx_period < idx_shift < idx_acct < idx_fm < idx_chart < idx_view
     assert "More date ranges…" in home.text
     assert "General Report Manager" in home.text
     assert "/static/icons/PIE_CHART.svg" in home.text
@@ -964,3 +975,68 @@ def test_mmex_v195_charts_headers_and_pivot_reports(auth_client):
     assert "From " not in cf
     assert "User specified start day" not in cf
     assert "Accounts: All Accounts" in cf
+
+    # 7. Forecast: chart-only LINE_DATETIME (no table), Deposit vs Withdrawal
+    fc = auth_client.get("/api/reports/native/forecast").text
+    assert "<h2>Forecast</h2>" in fc
+    assert '"type": "datetime"' in fc
+    assert '"name": "Deposit"' in fc and '"name": "Withdrawal"' in fc
+    assert "<table" not in fc
+
+    # 8. My Usage without mmexini.db3 renders Empty value | 0 PIE + note
+    mu_empty = auth_client.get("/api/reports/native/my-usage?chart=show").text
+    assert "MMEX Usage Frequency" in mu_empty
+    assert '"type": "pie"' in mu_empty
+    assert "Empty value" in mu_empty
+
+
+def test_my_usage_from_ini_and_payees_no_other_grouping(tmp_path, monkeypatch):
+    reset_active_mmb_path()
+    mmb_file = tmp_path / "usage_test.mmb"
+    create_sample_db(str(mmb_file), "demo1234", compat=4, force=True)
+    create_sample_ini_db(str(tmp_path / "mmexini.db3"), force=True)
+    monkeypatch.setenv("MMB_PATH", str(mmb_file))
+    monkeypatch.delenv("MMEX_INI_PATH", raising=False)
+    SESSIONS.clear()
+
+    with open_mmb_readonly("demo1234") as conn:
+        mu = render_native_report(conn, "my-usage", chart="show")
+        assert "MMEX Usage Frequency" in mu
+        assert '"type": "pie"' in mu
+        assert "Reports / Categories - Monthly" in mu
+        assert "Empty value" not in mu
+
+        # Filter to today only -> excludes 1-month-old Account / Main Checking entry
+        today_iso = date.today().isoformat()
+        mu_today = render_native_report(conn, "my-usage", begin_date=today_iso, end_date=today_iso, chart="show")
+        assert "Reports / Categories - Monthly" in mu_today
+        assert "Account / Main Checking" not in mu_today
+
+    # Payees with >20 payees renders ALL of them in PIE with no "Other" grouping
+    mem = sqlite3.connect(":memory:")
+    mem.row_factory = sqlite3.Row
+    mem.executescript(
+        """
+        CREATE TABLE INFOTABLE_V1 (INFOID INT, INFONAME TEXT, INFOVALUE TEXT);
+        CREATE TABLE CURRENCYFORMATS_V1 (CURRENCYID INT, CURRENCYNAME TEXT, PFX_SYMBOL TEXT, SFX_SYMBOL TEXT, DECIMAL_POINT TEXT, GROUP_SEPARATOR TEXT, SCALE INT, BASECONVRATE REAL);
+        CREATE TABLE ACCOUNTLIST_V1 (ACCOUNTID INT, ACCOUNTNAME TEXT, ACCOUNTTYPE TEXT, STATUS TEXT, INITIALBAL REAL, CURRENCYID INT, FAVORITEACCT TEXT);
+        CREATE TABLE PAYEE_V1 (PAYEEID INT, PAYEENAME TEXT);
+        CREATE TABLE CHECKINGACCOUNT_V1 (TRANSID INT, ACCOUNTID INT, TOACCOUNTID INT, PAYEEID INT, TRANSCODE TEXT, TRANSAMOUNT REAL, TOTRANSAMOUNT REAL, STATUS TEXT, CATEGID INT, TRANSDATE TEXT, DELETEDTIME TEXT);
+        INSERT INTO INFOTABLE_V1 VALUES (1, 'BASECURRENCYID', '1');
+        INSERT INTO CURRENCYFORMATS_V1 VALUES (1, 'ZAR', 'R', '', '.', ' ', 100, 1.0);
+        INSERT INTO ACCOUNTLIST_V1 VALUES (1, 'Main', 'Checking', 'Open', 0.0, 1, 'TRUE');
+        """
+    )
+    for idx in range(1, 26):
+        mem.execute("INSERT INTO PAYEE_V1 VALUES (?, ?)", (idx, f"Vendor {idx:02d}"))
+        mem.execute(
+            "INSERT INTO CHECKINGACCOUNT_V1 VALUES (?, 1, -1, ?, 'Withdrawal', ?, ?, 'R', 1, '2026-12-01', '')",
+            (idx, idx, float(idx * 10), float(idx * 10)),
+        )
+    mem.commit()
+
+    pay_html = render_native_report(mem, "payees", chart="show")
+    assert '"Vendor 01"' in pay_html
+    assert '"Vendor 25"' in pay_html
+    assert '"Other"' not in pay_html
+    assert ".apexcharts-legend { overflow-y: auto !important; max-height: 420px !important; }" in pay_html
