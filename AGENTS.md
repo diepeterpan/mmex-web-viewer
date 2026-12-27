@@ -48,6 +48,7 @@ python3 -m venv .venv
 ```
 
 ## Coding Conventions
+- **No Auto-Commit:** Never run `git commit` or `git push` automatically after making changes; committing and pushing are always manual actions unless the user explicitly asks for them.
 - **Tests Required:** Create or update tests in `tests/` for every new feature or bugfix and run `.venv/bin/pytest -v` before finishing.
 - **Keep `README.md` Current:** Update `README.md` with user-friendly installation, usage, and configuration details on every feature or behavior change.
 - **Sample DB Rule:** Never edit `database.mmb` manually. All sample DB schema, data, custom range, and `REPORT_V1` changes must be made in `script/create_sample_db.py` so `./script/reset_sample_db.sh` reproduces 100% of it.
