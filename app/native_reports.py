@@ -6,7 +6,7 @@ from datetime import date, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.html_builder import format_currency, render_report_document, render_table
-from app.settings import format_mmex_date, load_db_settings
+from app.settings import extract_saved_report_defaults, format_mmex_date, load_db_settings
 
 
 def _table_exists(cur, table_name: str) -> bool:
@@ -711,10 +711,16 @@ def _evaluate_db_conditions(conn) -> Dict[str, bool]:
     return {"has_budgets": has_budgets, "has_investments": has_investments}
 
 
-def build_visible_native_tree(conn, manifest: Dict[str, Any], hidden_reports: List[str]) -> List[Dict[str, Any]]:
+def build_visible_native_tree(
+    conn,
+    manifest: Dict[str, Any],
+    hidden_reports: List[str],
+    infotable: Optional[Dict[str, str]] = None,
+) -> List[Dict[str, Any]]:
     """Filter the extracted MMEX native report tree by DB conditions and HIDDEN_REPORTS."""
     conditions = _evaluate_db_conditions(conn)
     hidden_lower = {h.strip().lower() for h in hidden_reports if h.strip()}
+    info = infotable or {}
 
     visible: List[Dict[str, Any]] = []
     for node in manifest.get("tree", []):
@@ -724,17 +730,26 @@ def build_visible_native_tree(conn, manifest: Dict[str, Any], hidden_reports: Li
         hidden_key = (node.get("hidden_key") or node.get("name") or "").strip().lower()
         if hidden_key in hidden_lower:
             continue
+        mmex_id = node.get("mmex_report_id")
         visible.append(
             {
                 "id": node.get("id"),
                 "name": node.get("name"),
                 "clickable": bool(node.get("clickable", False)),
                 "params": node.get("params", []),
+                "mmex_report_id": mmex_id,
+                "saved_defaults": extract_saved_report_defaults(info, mmex_id) if mmex_id is not None else {},
                 "children": [
                     {
                         "id": ch.get("id"),
                         "name": ch.get("name"),
                         "params": ch.get("params", []),
+                        "mmex_report_id": ch.get("mmex_report_id"),
+                        "saved_defaults": (
+                            extract_saved_report_defaults(info, ch.get("mmex_report_id"))
+                            if ch.get("mmex_report_id") is not None
+                            else {}
+                        ),
                     }
                     for ch in node.get("children", [])
                     if (ch.get("name") or "").strip().lower() not in hidden_lower

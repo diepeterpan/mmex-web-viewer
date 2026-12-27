@@ -1,7 +1,7 @@
 {
   "repo": "moneymanagerex/moneymanagerex",
   "tag": "v1.9.5",
-  "synced_at": "2026-12-27T10:52:01Z",
+  "synced_at": "2026-12-27T10:59:26Z",
   "default_date_ranges": [
     [
       "A",
@@ -136,7 +136,8 @@
             "forward_months",
             "chart"
           ],
-          "children": []
+          "children": [],
+          "mmex_report_id": 13
         },
         {
           "name": "Monthly",
@@ -147,7 +148,8 @@
             "forward_months",
             "chart"
           ],
-          "children": []
+          "children": [],
+          "mmex_report_id": 12
         },
         {
           "name": "Transactions",
@@ -158,7 +160,8 @@
             "forward_months",
             "chart"
           ],
-          "children": []
+          "children": [],
+          "mmex_report_id": 14
         }
       ],
       "hidden_key": "Cash Flow"
@@ -178,7 +181,8 @@
             "date_range",
             "chart"
           ],
-          "children": []
+          "children": [],
+          "mmex_report_id": 6
         },
         {
           "name": "Summary",
@@ -189,7 +193,8 @@
             "date_range",
             "chart"
           ],
-          "children": []
+          "children": [],
+          "mmex_report_id": 5
         },
         {
           "name": "Where the Money Goes",
@@ -200,7 +205,8 @@
             "date_range",
             "chart"
           ],
-          "children": []
+          "children": [],
+          "mmex_report_id": 3
         },
         {
           "name": "Where the Money Comes From",
@@ -211,7 +217,8 @@
             "date_range",
             "chart"
           ],
-          "children": []
+          "children": [],
+          "mmex_report_id": 4
         }
       ],
       "hidden_key": "Categories"
@@ -224,6 +231,7 @@
         "date_range"
       ],
       "children": [],
+      "mmex_report_id": 17,
       "hidden_key": "Forecast Report"
     },
     {
@@ -244,9 +252,11 @@
             "date_range",
             "chart"
           ],
-          "children": []
+          "children": [],
+          "mmex_report_id": 9
         }
       ],
+      "mmex_report_id": 8,
       "hidden_key": "Income vs Expenses"
     },
     {
@@ -258,6 +268,7 @@
         "chart"
       ],
       "children": [],
+      "mmex_report_id": 0,
       "hidden_key": "My Usage"
     },
     {
@@ -269,6 +280,7 @@
         "chart"
       ],
       "children": [],
+      "mmex_report_id": 7,
       "hidden_key": "Payees"
     },
     {
@@ -286,7 +298,8 @@
             "date_range",
             "chart"
           ],
-          "children": []
+          "children": [],
+          "mmex_report_id": 1
         },
         {
           "name": "Yearly",
@@ -297,7 +310,8 @@
             "date_range",
             "chart"
           ],
-          "children": []
+          "children": [],
+          "mmex_report_id": 2
         }
       ],
       "hidden_key": "Summary of Accounts"
@@ -315,7 +329,8 @@
           "params": [
             "account"
           ],
-          "children": []
+          "children": [],
+          "mmex_report_id": 10
         },
         {
           "name": "Budget Category Summary",
@@ -324,7 +339,8 @@
           "params": [
             "chart"
           ],
-          "children": []
+          "children": [],
+          "mmex_report_id": 11
         }
       ],
       "condition": "has_budgets",
@@ -343,9 +359,11 @@
           "id": "stocks-summary",
           "clickable": true,
           "params": [],
-          "children": []
+          "children": [],
+          "mmex_report_id": 16
         }
       ],
+      "mmex_report_id": 15,
       "condition": "has_investments",
       "hidden_key": "Stocks Report"
     }

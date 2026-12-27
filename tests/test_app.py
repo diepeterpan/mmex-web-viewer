@@ -11,11 +11,12 @@ from app.html_builder import format_currency, render_report_document
 from app.main import SESSIONS, app
 from app.native_reports import NATIVE_REPORT_HANDLERS
 from app.report_engine import render_grm_report
-from app.settings import format_mmex_date, load_db_settings
+from app.settings import extract_saved_report_defaults, format_mmex_date, load_db_settings
 from script.create_sample_db import create_sample_db
 from script.sync_mmex_native_reports import (
     parse_mmframe_reports,
     parse_report_base_params,
+    parse_report_id_enum,
     parse_reporting_range_defaults,
 )
 
@@ -133,6 +134,28 @@ def test_db_settings_loading_and_fallbacks(sample_mmb):
     assert format_mmex_date("not-a-date", "%d/%m/%Y") == "not-a-date"
     assert format_mmex_date("", "%d/%m/%Y") == ""
 
+    # Per-report saved defaults (REPORT_FILTER_DEDICATED_<id>/ALL + REPORT_<id>)
+    sample_info = {
+        "REPORT_FILTER_ALL": '{"FILTER_ID": 1, "FILTER_DATE": "Current year"}',
+        "REPORT_FILTER_DEDICATED_5": '{"FILTER_ID": 1, "FILTER_DATE": "Current month"}',
+        "REPORT_FILTER_DEDICATED_6": '{"FILTER_ID": 2, "FILTER_DATE_BEGIN": "2026-01-01", "FILTER_DATE_END": "2026-06-30"}',
+        "REPORT_13": '{"FORWARDMONTHS": 6, "CHART": 1}',
+        "REPORT_99": "{bad-json",
+    }
+    assert extract_saved_report_defaults(sample_info, 5) == {"filter_mode": "range", "filter_date": "Current month"}
+    assert extract_saved_report_defaults(sample_info, 6) == {
+        "filter_mode": "picker",
+        "begin_date": "2026-01-01",
+        "end_date": "2026-06-30",
+    }
+    assert extract_saved_report_defaults(sample_info, 13) == {
+        "filter_mode": "range",
+        "filter_date": "Current year",
+        "forward_months": 6,
+        "chart": "hide",
+    }
+    assert extract_saved_report_defaults(sample_info, 99) == {"filter_mode": "range", "filter_date": "Current year"}
+
 
 def test_date_ranges_db_defaults_and_custom_anchors(auth_client):
     res = auth_client.get("/api/date-ranges")
@@ -192,13 +215,31 @@ def test_native_tree_manifest_conditions_and_reports(auth_client, sample_mmb):
     ]
     inc_exp = next(n for n in reps["native_tree"] if n["id"] == "income-vs-expenses")
     assert inc_exp["clickable"] is True
+    assert inc_exp["mmex_report_id"] == 8
     assert [c["name"] for c in inc_exp["children"]] == ["Monthly"]
+
+    cf_daily = next(
+        c for n in reps["native_tree"] if n["id"] == "cash-flow" for c in n["children"] if c["id"] == "cash-flow-daily"
+    )
+    assert cf_daily["mmex_report_id"] == 13
+    assert cf_daily["saved_defaults"] == {"forward_months": 6, "chart": "show"}
 
     # Active REPORT_V1 only (7 seeded, 1 ACTIVE=0 -> 6); ungrouped keeps GROUPNAME == ""
     assert len(reps["custom"]) == 6
-    names = {r["REPORTNAME"]: r["GROUPNAME"] for r in reps["custom"]}
-    assert "Archived Inactive Report" not in names
-    assert names["Quick Account Snapshot"] == ""
+    by_name = {r["REPORTNAME"]: r for r in reps["custom"]}
+    assert "Archived Inactive Report" not in by_name
+    assert by_name["Quick Account Snapshot"]["GROUPNAME"] == ""
+    assert by_name["Quick Account Snapshot"]["params"] == []
+    assert by_name["Detailed Ledger & Section Subtotals"]["params"] == ["date_range"]
+    assert by_name["Detailed Ledger & Section Subtotals"]["saved_defaults"] == {
+        "filter_mode": "range",
+        "filter_date": "Current month",
+    }
+    assert by_name["Multi-Account Cash Flow Statement"]["saved_defaults"] == {
+        "filter_mode": "picker",
+        "begin_date": "2026-07-01",
+        "end_date": "2026-12-31",
+    }
 
     # Every native handler renders 200 OK (and unknown id -> 404)
     for rid in NATIVE_REPORT_HANDLERS:
@@ -325,6 +366,9 @@ def test_mmframe_source_parser_and_drift_detection():
     };
     '''
     assert parse_reporting_range_defaults(pref_cpp) == [["A", "All"], ["", ""], ["-1 Y", "Previous year"]]
+
+    rb_h = "enum REPORT_ID { MyUsage = 0, MonthlySummaryofAccounts, DailyCashFlow = 13, NONE = -1 };"
+    assert parse_report_id_enum(rb_h) == {"MyUsage": 0, "MonthlySummaryofAccounts": 1, "DailyCashFlow": 13, "NONE": -1}
 
 
 def test_custom_reports_and_date_filtering(auth_client):

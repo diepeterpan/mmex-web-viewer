@@ -97,6 +97,35 @@ def parse_reporting_range_defaults(pref_model_cpp: str) -> List[List[str]]:
     return pairs
 
 
+def parse_report_id_enum(report_base_h: str) -> Dict[str, int]:
+    """Parse ReportBase::REPORT_ID enum values from _ReportBase.h into {enum_name: int_id}."""
+    m = re.search(r"enum\s+REPORT_ID\s*\{(.*?)\};", report_base_h, re.DOTALL)
+    if not m:
+        return {}
+    body = m.group(1)
+    result: Dict[str, int] = {}
+    current = 0
+    for raw_line in body.splitlines():
+        line = re.sub(r"//.*", "", raw_line).strip().rstrip(",")
+        if not line:
+            continue
+        for part in line.split(","):
+            item = part.strip()
+            if not item:
+                continue
+            if "=" in item:
+                name, val_str = [x.strip() for x in item.split("=", 1)]
+                try:
+                    current = int(val_str)
+                except ValueError:
+                    continue
+            else:
+                name = item
+            result[name] = current
+            current += 1
+    return result
+
+
 def parse_report_base_params(report_base_cpp: str) -> Dict[str, List[str]]:
     """Parse ReportBase::setReportParameters from _ReportBase.cpp into {enum_name: [param_names]}."""
     params_by_enum: Dict[str, List[str]] = {}
@@ -109,8 +138,12 @@ def parse_report_base_params(report_base_cpp: str) -> Dict[str, List[str]]:
     return params_by_enum
 
 
-def parse_mmframe_reports(cpp_source: str, report_base_cpp: Optional[str] = None) -> Dict[str, Any]:
-    """Parse mmFrame::DoUpdateReportNavigation (and optional _ReportBase.cpp params) into a structured tree."""
+def parse_mmframe_reports(
+    cpp_source: str,
+    report_base_cpp: Optional[str] = None,
+    report_base_h: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Parse mmFrame::DoUpdateReportNavigation (and optional _ReportBase.cpp/.h) into a structured tree."""
     m = re.search(
         r"void\s+mmFrame::DoUpdateReportNavigation\s*\([^)]*\)\s*\{(.*?)\n[ \t]*\}\s*\n\s*void\s+mmFrame::DoUpdateGRMNavigation",
         cpp_source,
@@ -121,6 +154,7 @@ def parse_mmframe_reports(cpp_source: str, report_base_cpp: Optional[str] = None
 
     body = m.group(1)
     params_by_enum = parse_report_base_params(report_base_cpp) if report_base_cpp else {}
+    report_ids_by_enum = parse_report_id_enum(report_base_h) if report_base_h else {}
 
     block_re = re.compile(
         r'(?P<cond_budget>BudgetPeriodModel::instance\(\)\.find_count\(\)\s*>\s*0)?'
@@ -148,6 +182,12 @@ def parse_mmframe_reports(cpp_source: str, report_base_cpp: Optional[str] = None
         if enum_name and enum_name in params_by_enum:
             return params_by_enum[enum_name]
         return ["date_range"]
+
+    def _report_id_for(handler_id: Optional[str]) -> Optional[int]:
+        if not handler_id:
+            return None
+        enum_name = HANDLER_TO_REPORT_ID_ENUM.get(handler_id)
+        return report_ids_by_enum.get(enum_name) if enum_name else None
 
     for idx, bm in enumerate(matches):
         hidden_key = bm.group("hidden_key")
@@ -194,6 +234,9 @@ def parse_mmframe_reports(cpp_source: str, report_base_cpp: Optional[str] = None
                 var_to_node[var]["id"] = handler_id
                 var_to_node[var]["clickable"] = True
                 var_to_node[var]["params"] = _params_for(handler_id)
+                mmex_id = _report_id_for(handler_id)
+                if mmex_id is not None:
+                    var_to_node[var]["mmex_report_id"] = mmex_id
 
         if root_node is not None:
             if not root_node["id"]:
@@ -226,11 +269,12 @@ def sync_native_manifest(output_path: Path, tag: Optional[str] = None) -> Dict[s
         resolved_tag = rel["tag_name"]
 
     base_raw = f"https://raw.githubusercontent.com/{REPO}/{resolved_tag}"
-    print(f"Interrogating {REPO}@{resolved_tag} (mmFrame.cpp + _ReportBase.cpp + PrefModel.cpp)...")
+    print(f"Interrogating {REPO}@{resolved_tag} (mmFrame.cpp + _ReportBase.cpp/.h + PrefModel.cpp)...")
     cpp_source = _http_get_text(f"{base_raw}/src/app/mmFrame.cpp")
     report_base_cpp = _http_get_text(f"{base_raw}/src/report/_ReportBase.cpp")
+    report_base_h = _http_get_text(f"{base_raw}/src/report/_ReportBase.h")
     pref_model_cpp = _http_get_text(f"{base_raw}/src/model/PrefModel.cpp")
-    parsed = parse_mmframe_reports(cpp_source, report_base_cpp=report_base_cpp)
+    parsed = parse_mmframe_reports(cpp_source, report_base_cpp=report_base_cpp, report_base_h=report_base_h)
     default_date_ranges = parse_reporting_range_defaults(pref_model_cpp)
 
     manifest = {

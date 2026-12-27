@@ -24,7 +24,7 @@ from app.db import (
 )
 from app.native_reports import build_visible_native_tree, render_native_report
 from app.report_engine import render_grm_report
-from app.settings import load_db_settings
+from app.settings import extract_saved_report_defaults, load_db_settings
 
 NATIVE_MANIFEST_PATH = Path(
     os.getenv("NATIVE_MANIFEST_PATH", str(Path(__file__).resolve().parent / "native_reports_manifest.json"))
@@ -329,19 +329,35 @@ def list_reports(request: Request):
     manifest = _load_native_manifest()
     with open_mmb_readonly(password) as conn:
         settings = load_db_settings(conn)
-        native_tree = build_visible_native_tree(conn, manifest, settings["hidden_reports"])
+        infotable = settings["infotable"]
+        native_tree = build_visible_native_tree(
+            conn, manifest, settings["hidden_reports"], infotable=infotable
+        )
         cur = conn.cursor()
-        # Matches MMEX mmFrame::DoUpdateGRMNavigation: active reports only, ungrouped = ""
+        # Matches MMEX mmFrame::DoUpdateGRMNavigation & mmGeneralReport::extractParameters
         cur.execute("""
             SELECT
                 REPORTID,
                 REPORTNAME,
-                COALESCE(TRIM(GROUPNAME), '') AS GROUPNAME
+                COALESCE(TRIM(GROUPNAME), '') AS GROUPNAME,
+                COALESCE(SQLCONTENT, '') AS SQLCONTENT
             FROM REPORT_V1
             WHERE COALESCE(ACTIVE, 1) = 1
             ORDER BY GROUPNAME COLLATE NOCASE, REPORTNAME COLLATE NOCASE
         """)
-        custom = [dict(r) for r in cur.fetchall()]
+        custom = []
+        for r in cur.fetchall():
+            sql_lower = str(r["SQLCONTENT"] or "").lower()
+            has_date = any(tok in sql_lower for tok in ("&begin_date", "&end_date", "&single_date"))
+            custom.append(
+                {
+                    "REPORTID": r["REPORTID"],
+                    "REPORTNAME": r["REPORTNAME"],
+                    "GROUPNAME": r["GROUPNAME"],
+                    "params": ["date_range"] if has_date else [],
+                    "saved_defaults": extract_saved_report_defaults(infotable, int(r["REPORTID"])),
+                }
+            )
 
     return {
         "mmex_release": manifest.get("tag", ""),

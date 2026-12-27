@@ -184,15 +184,15 @@
       <div class="date-toolbar">
         <label id="ctrl-account" style="display:none;">
           Accounts:
-          <select id="account-filter" onchange="refreshActiveReport()"></select>
+          <select id="account-filter" onchange="saveActiveReportPrefs(); refreshActiveReport();"></select>
         </label>
         <label id="ctrl-forward-months" style="display:none;">
           Future Months:
-          <input type="number" id="forward-months" min="1" max="120" value="12" onchange="refreshActiveReport()">
+          <input type="number" id="forward-months" min="1" max="120" value="12" onchange="saveActiveReportPrefs(); refreshActiveReport();">
         </label>
         <label id="ctrl-chart" style="display:none;">
           Chart:
-          <select id="chart-toggle" onchange="refreshActiveReport()">
+          <select id="chart-toggle" onchange="saveActiveReportPrefs(); refreshActiveReport();">
             <option value="show" selected>Show</option>
             <option value="hide">Hide</option>
           </select>
@@ -216,6 +216,7 @@
           To:
           <input type="date" id="end-date" onchange="onManualDateChange()">
         </label>
+        <button type="button" id="reset-report-btn" class="btn-tree-toggle" style="display:none;" title="Reset to database saved defaults" onclick="resetActiveReportPrefs()">Reset</button>
         <span id="date-source" class="date-source-badge"></span>
       </div>
       <iframe id="report-frame" sandbox="allow-scripts"></iframe>
@@ -224,8 +225,13 @@
 
   <script>
     let activeReportBaseUrl = null;
+    let activeReportKey = null;
     let activeReportParams = ['date_range'];
+    let activeReportDefaults = {};
+    let activeDbFilename = 'default';
     let dateRangesById = {};
+    let dateRangesByName = {};
+    let firstRangeId = '';
     let activePresetId = '';
     let dbSettings = { date_format: '%Y-%m-%d', username: '', financial_year: { month: 7, day: 1 }, reporting_first_weekday: 'Mon' };
     let dateRangeSource = 'default';
@@ -328,6 +334,88 @@
       if (e.key === 'Escape') closePeriodMenu();
     });
 
+    function saveActiveReportPrefs() {
+      if (!activeReportKey) return;
+      const state = {
+        preset_id: activePresetId,
+        begin_date: document.getElementById('begin-date').value,
+        end_date: document.getElementById('end-date').value,
+        account: document.getElementById('account-filter').value,
+        forward_months: document.getElementById('forward-months').value,
+        chart: document.getElementById('chart-toggle').value
+      };
+      try {
+        localStorage.setItem(`mmex_report_prefs:${activeReportKey}`, JSON.stringify(state));
+        document.getElementById('reset-report-btn').style.display = 'inline-block';
+      } catch (err) {}
+    }
+
+    function applyReportPrefs(prefs, isLocalOverride) {
+      const defaults = prefs || {};
+      document.getElementById('account-filter').value = defaults.account || 'all';
+      document.getElementById('forward-months').value = String(defaults.forward_months || 12);
+      document.getElementById('chart-toggle').value = defaults.chart || 'show';
+
+      if (defaults.preset_id && defaults.preset_id === '__custom__') {
+        activePresetId = '__custom__';
+        document.getElementById('date-preset-label').textContent = 'Custom Dates';
+        document.getElementById('begin-date').value = defaults.begin_date || '';
+        document.getElementById('end-date').value = defaults.end_date || '';
+      } else if (defaults.preset_id && dateRangesById[defaults.preset_id]) {
+        const r = dateRangesById[defaults.preset_id];
+        activePresetId = r.id;
+        document.getElementById('date-preset-label').textContent = r.name;
+        document.getElementById('begin-date').value = r.start_date || '';
+        document.getElementById('end-date').value = r.end_date || '';
+      } else if (defaults.filter_mode === 'picker') {
+        activePresetId = '__custom__';
+        document.getElementById('date-preset-label').textContent = 'Custom Dates';
+        document.getElementById('begin-date').value = defaults.begin_date || '';
+        document.getElementById('end-date').value = defaults.end_date || '';
+      } else if (defaults.filter_date && dateRangesByName[defaults.filter_date.toLowerCase()]) {
+        const r = dateRangesByName[defaults.filter_date.toLowerCase()];
+        activePresetId = r.id;
+        document.getElementById('date-preset-label').textContent = r.name;
+        document.getElementById('begin-date').value = r.start_date || '';
+        document.getElementById('end-date').value = r.end_date || '';
+      } else if (firstRangeId && dateRangesById[firstRangeId]) {
+        const r = dateRangesById[firstRangeId];
+        activePresetId = r.id;
+        document.getElementById('date-preset-label').textContent = r.name;
+        document.getElementById('begin-date').value = r.start_date || '';
+        document.getElementById('end-date').value = r.end_date || '';
+      }
+
+      document.querySelectorAll('.period-item').forEach(b => {
+        b.classList.toggle('active', b.dataset.rangeId === activePresetId);
+      });
+      document.getElementById('reset-report-btn').style.display = isLocalOverride ? 'inline-block' : 'none';
+    }
+
+    function selectReport(reportKey, url, params, savedDefaults) {
+      activeReportBaseUrl = url;
+      activeReportKey = reportKey;
+      activeReportParams = params || [];
+      activeReportDefaults = savedDefaults || {};
+      updateToolbarVisibility(activeReportParams);
+
+      let localPrefs = null;
+      try {
+        const raw = localStorage.getItem(`mmex_report_prefs:${reportKey}`);
+        if (raw) localPrefs = JSON.parse(raw);
+      } catch (err) {}
+
+      applyReportPrefs(localPrefs || activeReportDefaults, Boolean(localPrefs));
+      refreshActiveReport();
+    }
+
+    function resetActiveReportPrefs() {
+      if (!activeReportKey) return;
+      try { localStorage.removeItem(`mmex_report_prefs:${activeReportKey}`); } catch (err) {}
+      applyReportPrefs(activeReportDefaults, false);
+      refreshActiveReport();
+    }
+
     function selectPeriodRange(rangeId) {
       const range = dateRangesById[rangeId];
       if (!range) return;
@@ -339,6 +427,7 @@
         b.classList.toggle('active', b.dataset.rangeId === rangeId);
       });
       closePeriodMenu();
+      saveActiveReportPrefs();
       refreshActiveReport();
     }
 
@@ -346,6 +435,7 @@
       activePresetId = '__custom__';
       document.getElementById('date-preset-label').textContent = 'Custom Dates';
       document.querySelectorAll('.period-item').forEach(b => b.classList.remove('active'));
+      saveActiveReportPrefs();
       refreshActiveReport();
     }
 
@@ -392,8 +482,12 @@
 
       const primaryRanges = [];
       const moreRanges = [];
+      dateRangesByName = {};
+      firstRangeId = '';
       (data.ranges || []).forEach(r => {
         dateRangesById[r.id] = r;
+        if (r.name) dateRangesByName[r.name.toLowerCase()] = r;
+        if (!firstRangeId) firstRangeId = r.id;
         if (r.group === 'more') {
           moreRanges.push(r);
         } else {
@@ -658,7 +752,7 @@
       return img;
     }
 
-    function createReportButton(label, iconSrc, url, searchText, params) {
+    function createReportButton(label, iconSrc, url, searchText, params, reportKey, savedDefaults) {
       const btn = document.createElement('button');
       btn.className = 'nav-item';
       btn.dataset.search = searchText.toLowerCase();
@@ -669,10 +763,7 @@
       btn.onclick = () => {
         document.querySelectorAll('.nav-item, .summary-link').forEach(b => b.classList.remove('active'));
         btn.classList.add('active');
-        activeReportBaseUrl = url;
-        activeReportParams = params || ['date_range'];
-        updateToolbarVisibility(activeReportParams);
-        refreshActiveReport();
+        selectReport(reportKey, url, params, savedDefaults);
         document.getElementById('sidebar').classList.remove('open');
       };
       return btn;
@@ -752,6 +843,11 @@
       }
       const data = await res.json();
 
+      const stRes = await fetch('/api/status');
+      if (stRes.ok) {
+        const stData = await stRes.json();
+        activeDbFilename = stData.db_filename || 'default';
+      }
       await loadSettings();
       await loadAccounts();
       await loadDateRanges();
@@ -801,7 +897,9 @@
                 '/static/icons/PIE_CHART.svg',
                 `/api/reports/native/${node.id}`,
                 node.name,
-                node.params
+                node.params,
+                `${activeDbFilename}:native:${node.id}`,
+                node.saved_defaults
               )
             );
           } else {
@@ -821,10 +919,12 @@
                   e.stopPropagation();
                   document.querySelectorAll('.nav-item, .summary-link').forEach(b => b.classList.remove('active'));
                   labelSpan.classList.add('active');
-                  activeReportBaseUrl = `/api/reports/native/${node.id}`;
-                  activeReportParams = node.params || ['date_range'];
-                  updateToolbarVisibility(activeReportParams);
-                  refreshActiveReport();
+                  selectReport(
+                    `${activeDbFilename}:native:${node.id}`,
+                    `/api/reports/native/${node.id}`,
+                    node.params,
+                    node.saved_defaults
+                  );
                   document.getElementById('sidebar').classList.remove('open');
                 };
               }
@@ -836,7 +936,9 @@
                   '/static/icons/PIE_CHART.svg',
                   `/api/reports/native/${ch.id}`,
                   `${node.name} ${ch.name}`,
-                  ch.params
+                  ch.params,
+                  `${activeDbFilename}:native:${ch.id}`,
+                  ch.saved_defaults
                 )
               );
             });
@@ -870,7 +972,10 @@
             r.REPORTNAME,
             '/static/icons/NAV_GRM.svg',
             `/api/reports/custom/${r.REPORTID}`,
-            `general report manager ${r.REPORTNAME}`
+            `general report manager ${r.REPORTNAME}`,
+            r.params,
+            `${activeDbFilename}:custom:${r.REPORTID}`,
+            r.saved_defaults
           )
         );
       });
@@ -882,7 +987,10 @@
               r.REPORTNAME,
               '/static/icons/NAV_GRM.svg',
               `/api/reports/custom/${r.REPORTID}`,
-              `${grp} ${r.REPORTNAME}`
+              `${grp} ${r.REPORTNAME}`,
+              r.params,
+              `${activeDbFilename}:custom:${r.REPORTID}`,
+              r.saved_defaults
             )
           );
         });

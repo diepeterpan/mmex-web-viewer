@@ -130,3 +130,55 @@ def load_db_settings(conn) -> Dict[str, Any]:
         "infotable": infotable,
         "infotable_loop": infotable_loop,
     }
+
+
+def extract_saved_report_defaults(infotable: Dict[str, str], report_id: Optional[int]) -> Dict[str, Any]:
+    """Read MMEX per-report saved filter (REPORT_FILTER_DEDICATED_<id>/ALL) & settings (REPORT_<id>)."""
+    if not infotable:
+        return {}
+    info_upper = {k.upper(): v for k, v in infotable.items()}
+    result: Dict[str, Any] = {}
+
+    raw_filter = None
+    if report_id is not None:
+        raw_filter = info_upper.get(f"REPORT_FILTER_DEDICATED_{report_id}")
+    if not raw_filter:
+        raw_filter = info_upper.get("REPORT_FILTER_ALL")
+
+    if raw_filter:
+        try:
+            doc = json.loads(raw_filter)
+            if isinstance(doc, dict):
+                fid = doc.get("FILTER_ID")
+                if fid == 2:
+                    result["filter_mode"] = "picker"
+                    b = str(doc.get("FILTER_DATE_BEGIN") or "").strip()
+                    e = str(doc.get("FILTER_DATE_END") or "").strip()
+                    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", b):
+                        result["begin_date"] = b
+                    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", e):
+                        result["end_date"] = e
+                elif fid == 1 or doc.get("FILTER_DATE"):
+                    fdate = str(doc.get("FILTER_DATE") or "").strip()
+                    if fdate:
+                        result["filter_mode"] = "range"
+                        result["filter_date"] = fdate
+        except (json.JSONDecodeError, TypeError):
+            pass
+
+    if report_id is not None:
+        raw_rep = info_upper.get(f"REPORT_{report_id}")
+        if raw_rep:
+            try:
+                rdoc = json.loads(raw_rep)
+                if isinstance(rdoc, dict):
+                    fm = rdoc.get("FORWARDMONTHS")
+                    if isinstance(fm, int) and 1 <= fm <= 120:
+                        result["forward_months"] = fm
+                    ch = rdoc.get("CHART")
+                    if ch in (0, 1):
+                        result["chart"] = "hide" if ch == 1 else "show"
+            except (json.JSONDecodeError, TypeError):
+                pass
+
+    return result

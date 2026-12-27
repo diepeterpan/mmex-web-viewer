@@ -796,6 +796,9 @@ def create_sample_db(output_path: str, password: str, compat: int = 4, force: bo
                 (6, "REPORTING_FIRSTDAY", "1"),
                 (7, "REPORTING_FIRST_WEEKDAY", "Mon"),
                 (8, "HIDDEN_REPORTS", json.dumps(["My Usage"])),
+                (9, "REPORT_13", json.dumps({"FORWARDMONTHS": 6, "CHART": 0})),
+                (10, "REPORT_FILTER_DEDICATED_5", json.dumps({"FILTER_ID": 1, "FILTER_DATE": "Current month"})),
+                (11, "REPORT_FILTER_DEDICATED_6", json.dumps({"FILTER_ID": 2, "FILTER_DATE_BEGIN": "2026-07-01", "FILTER_DATE_END": "2026-12-31"})),
             ],
         )
 
