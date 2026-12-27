@@ -372,6 +372,44 @@ def test_static_mmex_default_green_icons(auth_client):
     assert ".shadowTitle" in master_css and ".shadowGraph" in master_css
 
 
+def test_report_engine_lua_error_non_fatal_and_null_coercion():
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    sql = "SELECT 'Alice' AS NAME, NULL AS NOTES"
+    lua = """
+    function handle_record(rec)
+        rec:set("NOTE_LEN", tostring(#rec:get("NOTES")))
+        rec:set("MISSING_VAL", rec:get("DOES_NOT_EXIST"))
+    end
+    function complete(result)
+        result:set("BEFORE_ERR", "Preserved")
+        record:set("SHOULD_ERR", "Oops")
+    end
+    """
+    # 1. Template with TMPL_LOOP ERRORS renders rows, preserved result, COLUMNS, and ERRORS
+    tpl_with_err = (
+        "<html><head></head><body>"
+        "Cols:<TMPL_LOOP COLUMNS>[<TMPL_VAR COLUMN>]</TMPL_LOOP>|"
+        "Before:<TMPL_VAR BEFORE_ERR>|"
+        "<TMPL_LOOP CONTENTS><TMPL_VAR NAME>:<TMPL_VAR NOTE_LEN>:<TMPL_VAR MISSING_VAL></TMPL_LOOP>|"
+        "Errors:<TMPL_LOOP ERRORS><TMPL_VAR ERROR></TMPL_LOOP>"
+        "</body></html>"
+    )
+    out = render_grm_report(conn, sql, lua, tpl_with_err)
+    assert "Cols:[NAME][NOTES]|" in out
+    assert "Before:Preserved|" in out
+    assert "Alice:0:|" in out
+    assert "failed to call complete:" in out
+    assert "mmex-lua-warn" not in out
+
+    # 2. Template without TMPL_LOOP ERRORS shows dismissible warning banner + full report
+    tpl_no_err = "<html><head></head><body><TMPL_LOOP CONTENTS><span><TMPL_VAR NAME></span></TMPL_LOOP></body></html>"
+    out_banner = render_grm_report(conn, sql, lua, tpl_no_err)
+    assert "<span>Alice</span>" in out_banner
+    assert "mmex-lua-warn" in out_banner
+    assert "failed to call complete:" in out_banner
+
+
 def test_lua_sandbox_blocks_dangerous_globals(sample_mmb):
     with open_mmb_readonly("demo1234") as conn:
         for snippet in (
@@ -379,8 +417,9 @@ def test_lua_sandbox_blocks_dangerous_globals(sample_mmb):
             'function handle_record(r) io.open("/etc/passwd") end',
             'function handle_record(r) require("os") end',
         ):
-            with pytest.raises(Exception):
-                render_grm_report(conn, "SELECT 1 AS X", snippet, "")
+            out = render_grm_report(conn, "SELECT 1 AS X", snippet, "<html><head></head><body>OK</body></html>")
+            assert "failed to call handle_record:" in out
+            assert "mmex-lua-warn" in out
 
 
 def test_database_browser_upload_select_and_delete(tmp_path, monkeypatch):

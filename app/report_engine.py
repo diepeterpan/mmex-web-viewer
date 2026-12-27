@@ -1,6 +1,7 @@
 import html
+import os
 import re
-from datetime import date
+from datetime import date, datetime
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote_plus
 from lupa import LuaRuntime
@@ -159,7 +160,12 @@ def _lua_to_python(obj: Any) -> Any:
     return obj
 
 
-def _inject_mobile_viewport(rendered_html: str, html_scale: int = 100) -> str:
+def _inject_mobile_viewport(
+    rendered_html: str,
+    html_scale: int = 100,
+    errors: Optional[List[Dict[str, str]]] = None,
+    template_has_errors_loop: bool = False,
+) -> str:
     # Rewrite desktop wxWebView virtual memory: assets to locally served /static/ files
     for asset in ("ChartNew.js", "sorttable.js", "master.css", "apexcharts.min.js", "jquery.min.js"):
         rendered_html = re.sub(
@@ -176,8 +182,27 @@ def _inject_mobile_viewport(rendered_html: str, html_scale: int = 100) -> str:
         f"{scale_style}"
     )
     if "<head>" in rendered_html.lower():
-        return re.sub(r"(?i)<head>", f"<head>{mobile_shim}", rendered_html, count=1)
-    return mobile_shim + rendered_html
+        rendered_html = re.sub(r"(?i)<head>", f"<head>{mobile_shim}", rendered_html, count=1)
+    else:
+        rendered_html = mobile_shim + rendered_html
+
+    if errors and not template_has_errors_loop:
+        msgs = "<br>".join(html.escape(e.get("ERROR", "")) for e in errors)
+        banner = (
+            '<div id="mmex-lua-warn" style="background:#fef3c7;color:#92400e;border:1px solid #fcd34d;'
+            'padding:8px 12px;margin:8px;border-radius:6px;font-size:12px;display:flex;'
+            'justify-content:space-between;align-items:flex-start;gap:10px;">'
+            f'<div><strong>Lua Warning:</strong> {msgs}</div>'
+            '<button type="button" onclick="this.parentElement.remove()" '
+            'style="background:transparent;border:none;color:#92400e;cursor:pointer;font-weight:700;">✕</button>'
+            '</div>'
+        )
+        if re.search(r"<body[^>]*>", rendered_html, re.IGNORECASE):
+            rendered_html = re.sub(r"(<body[^>]*>)", rf"\1{banner}", rendered_html, count=1, flags=re.IGNORECASE)
+        else:
+            rendered_html = banner + rendered_html
+
+    return rendered_html
 
 
 def _sanitize_iso_date(value: Optional[str], fallback: str) -> str:
@@ -211,9 +236,12 @@ def render_grm_report(
     """Execute a REPORT_V1 SQL query, process rows via sandboxed Lua, and render the HTML template."""
     sql_to_run, disp_begin, disp_end, single_date = _substitute_grm_params(sql_content, begin_date, end_date)
     rows: List[Dict[str, Any]] = []
+    columns_loop: List[Dict[str, str]] = []
     if sql_to_run and sql_to_run.strip():
         cur = conn.cursor()
         cur.execute(sql_to_run)
+        if cur.description:
+            columns_loop = [{"COLUMN": col[0]} for col in cur.description]
         rows = [dict(r) for r in cur.fetchall()]
 
     lua = LuaRuntime(unpack_returned_tuples=True)
@@ -228,8 +256,15 @@ def render_grm_report(
 
         local _mmex_mt = {
             __index = {
-                get = function(self, k) return rawget(self, k) end,
-                set = function(self, k, v) rawset(self, k, v) end,
+                get = function(self, k)
+                    local v = rawget(self, k)
+                    if v == nil then return "" end
+                    return v
+                end,
+                set = function(self, k, v)
+                    if v == nil then v = "" end
+                    rawset(self, k, v)
+                end,
             }
         }
         function _mmex_wrap(t)
@@ -237,31 +272,46 @@ def render_grm_report(
         end
     """)
 
-    contents = []
+    contents: List[Dict[str, Any]] = []
+    errors: List[Dict[str, str]] = []
     g = lua.globals()
     wrap_fn = g._mmex_wrap
     result_table = wrap_fn(lua.table())
 
     if lua_content and lua_content.strip():
-        lua.execute(lua_content)
-        handle_record = g.handle_record
-        complete = g.complete
+        lua_ok = True
+        try:
+            lua.execute(lua_content)
+        except Exception as exc:
+            lua_ok = False
+            errors.append({"ERROR": f"failed to load lua: {exc}"})
+
+        handle_record = g.handle_record if lua_ok else None
+        complete = g.complete if lua_ok else None
 
         for row in rows:
-            lua_rec = wrap_fn(lua.table_from(row))
-            if handle_record:
-                handle_record(lua_rec)
+            # Match MMEX ReportModel.cpp (q.GetAsString): NULL -> "" and values as strings
+            str_row = {k: ("" if v is None else str(v)) for k, v in row.items()}
+            lua_rec = wrap_fn(lua.table_from(str_row))
+            if lua_ok and handle_record:
+                try:
+                    handle_record(lua_rec)
+                except Exception as exc:
+                    errors.append({"ERROR": f"failed to call handle_record: {exc}"})
             contents.append(_lua_to_python(lua_rec))
 
-        if complete:
-            complete(result_table)
+        if lua_ok and complete:
+            try:
+                complete(result_table)
+            except Exception as exc:
+                errors.append({"ERROR": f"failed to call complete: {exc}"})
     else:
-        contents = rows
+        contents = [{k: ("" if v is None else v) for k, v in r.items()} for r in rows]
 
     db_settings = load_db_settings(conn)
     date_fmt = db_settings["date_format"]
 
-    # Match MMEX mm_html_template::load_context(): INFOTABLE_V1 keys + loop + base currency fields
+    # Match MMEX mm_html_template::load_context() & ReportModel.cpp root variables
     context: Dict[str, Any] = {}
     context.update(db_settings["infotable"])
     for k, v in db_settings["base_currency"].items():
@@ -271,15 +321,29 @@ def render_grm_report(
     context.update(
         {
             "CONTENTS": contents,
+            "COLUMNS": columns_loop,
+            "ERRORS": errors,
             "REPORTNAME": report_name,
             "TODAY": format_mmex_date(date.today().isoformat(), date_fmt),
             "BEGIN_DATE": format_mmex_date(disp_begin, date_fmt) if disp_begin else "",
             "END_DATE": format_mmex_date(disp_end, date_fmt) if disp_end else "",
             "SINGLE_DATE": format_mmex_date(single_date, date_fmt),
+            "SINGLE_TIME": datetime.now().strftime("%H:%M:%S"),
+            "ONLY_YEARS": single_date[:4],
+            "HTMLSCALE": str(db_settings["html_scale"]),
+            "LANGUAGE": str(db_settings["infotable"].get("LANGUAGE", "english")),
+            "FILESEPARATOR": os.sep.replace("\\", "\\\\"),
+            "ATTACHMENTSFOLDER": "",
         }
     )
     for k, v in _lua_to_python(result_table).items():
         context[k] = v
 
     rendered_html = render_htmltmpl(template_content, context)
-    return _inject_mobile_viewport(rendered_html, html_scale=db_settings["html_scale"])
+    has_errors_loop = bool(re.search(r"TMPL_LOOP\b[^>]*\bERRORS\b", template_content, re.IGNORECASE))
+    return _inject_mobile_viewport(
+        rendered_html,
+        html_scale=db_settings["html_scale"],
+        errors=errors,
+        template_has_errors_loop=has_errors_loop,
+    )
