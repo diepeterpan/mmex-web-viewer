@@ -109,13 +109,16 @@ def render_report_document(
   <script src="/static/sorttable.js"></script>
   <script src="/static/jquery.min.js"></script>
   <style>
+    html, body {{ overflow-x: auto; -webkit-overflow-scrolling: touch; }}
     table.sortable thead {{ cursor: default; }}
     body {{ font-size: {html_scale}%; margin: 8px; }}
+    .container-fluid {{ min-width: 100%; width: max-content; }}
     .shadowTitle header h2 {{ margin-top: 4px; }}
     .shadowTitle aside {{ text-align: right; font-size: 13px; }}
     .shadowTitle aside h2 {{ margin: 4px 0 6px; font-size: 18px; }}
     .shadowTitle footer {{ font-size: 13px; margin-top: 12px; }}
     .report-table th {{ background-color: #d9e8e1; }}
+    table th, table td {{ white-space: nowrap; }}
     .money {{ text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }}
     .neg-money {{ color: #ff0000; }}
   </style>

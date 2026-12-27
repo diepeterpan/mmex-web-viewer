@@ -310,6 +310,9 @@ def test_html_builder_formatting_and_shadow_title():
         show_chart=True,
     )
     assert "shadowTitle" in doc and "shadowGraph" in doc and "Currency: ZAR" in doc
+    assert "white-space: nowrap;" in doc
+    assert "overflow-x: auto;" in doc
+    assert "-webkit-overflow-scrolling: touch;" in doc
 
 
 def test_native_conditional_budgets_and_stocks(tmp_path, monkeypatch):
@@ -427,6 +430,9 @@ def test_report_engine_infotable_currency_and_htmlscale():
     assert "User:Alice|Cur:€|Begin:01.05.2026|" in out
     assert "[USERNAME=Alice]" in out
     assert "zoom: 115%;" in out
+    assert "white-space: nowrap;" in out
+    assert "overflow-x: auto;" in out
+    assert "-webkit-overflow-scrolling: touch;" in out
 
 
 def test_static_mmex_default_green_icons(auth_client):

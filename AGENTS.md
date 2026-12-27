@@ -3,7 +3,7 @@
 ## Overview & Versioning
 Read-only, self-hosted web viewer for encrypted Money Manager Ex (`.mmb`) SQLCipher databases. Serves synced official MMEX Standard Reports (`moneymanagerex/general-reports`) and in-database custom reports (`REPORT_V1`).
 
-- **Version (`VERSION`):** SemVer (`0.1.15` at project root, exposed by `app/main.py`).
+- **Version (`VERSION`):** SemVer (`0.1.16` at project root, exposed by `app/main.py`).
 - **Version Bump Rule:** Increment the patch version in `VERSION` (e.g. `0.1.0` -> `0.1.1`) on every code change after all tests pass.
 
 ## Tech Stack
@@ -14,7 +14,7 @@ Read-only, self-hosted web viewer for encrypted Money Manager Ex (`.mmb`) SQLCip
 ## Folder Layout
 - `app/`
   - `main.py` — FastAPI routes (`/api/status`, `/api/databases`, `/api/databases/select`, `DELETE /api/databases/{filename}`, `/api/upload`, `/api/settings-db/upload`, `DELETE /api/settings-db`, `/api/login`, `/api/logout`, `/api/settings`, `/api/accounts`, `/api/date-ranges`, `/api/reports`, `/api/reports/native/{id}`, `/api/reports/custom/{id}`), in-memory `SESSIONS`.
-  - `html_builder.py` — shared MMEX `mmHTMLBuilder`-compatible renderer (`.shadowTitle`, `.shadowGraph` ApexCharts, `.shadow` `.report-table`, DB `GROUP_SEPARATOR`/`DECIMAL_POINT` formatting).
+  - `html_builder.py` — shared MMEX `mmHTMLBuilder`-compatible renderer (`.shadowTitle`, `.shadowGraph` ApexCharts, `.shadow` `.report-table`, DB `GROUP_SEPARATOR`/`DECIMAL_POINT` formatting, non-wrapping columns with horizontal pane scroll).
   - `native_reports.py` & `native_reports_manifest.json` — MMEX v1.9.5 native **Reports** tree renderer (full `BILLSDEPOSITS_V1` `REPEATS` `0`–`16` Cash Flow projections, `SPLITTRANSACTIONS_V1`/`BUDGETSPLITTRANSACTIONS_V1` expansion, `CURRENCYHISTORY_V1` nearest-date conversion, `Parent:Child` categories) + source-extracted tree & `PARAM_MASK` manifest.
   - `settings.py` — reads `INFOTABLE_V1`, `CURRENCYFORMATS_V1`, and `SETTING_V1` (`DATEFORMAT`, `USERNAME`, `BASECURRENCYID`, `FINANCIAL_YEAR_START_*`, `REPORTING_FIRSTDAY`, `REPORTING_FIRST_WEEKDAY`, `HIDDEN_REPORTS`, `HTMLSCALE` from optional `mmexini.db3` or DB).
   - `db.py` — `open_mmb_readonly()` and `open_mmex_ini_readonly()` copy `.mmb`/`.emb` or optional `mmexini.db3` (`MMEX_INI_PATH` or next to `.mmb`/`.emb`) to `/dev/shm` (or tempdir) with `PRAGMA query_only = ON;`, and delete the temp copy on exit; also manages `MMB_PATH` folder listing/selection/sanitization.

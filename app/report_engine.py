@@ -178,11 +178,18 @@ def _inject_mobile_viewport(
             flags=re.IGNORECASE,
         )
 
-    scale_style = f"    <style>body {{ zoom: {html_scale}%; }}</style>\n" if html_scale != 100 else ""
+    scale_style = f"body {{ zoom: {html_scale}%; }} " if html_scale != 100 else ""
+    report_layout_style = (
+        f"    <style>{scale_style}"
+        "html, body { overflow-x: auto; -webkit-overflow-scrolling: touch; } "
+        ".container, .container-fluid { min-width: 100%; width: max-content; max-width: none; } "
+        "table th, table td { white-space: nowrap; }"
+        "</style>\n"
+    )
     mobile_shim = (
         '\n    <meta name="viewport" content="width=device-width, initial-scale=1">\n'
         '    <link rel="stylesheet" href="/static/master.css">\n'
-        f"{scale_style}"
+        f"{report_layout_style}"
     )
     if "<head>" in rendered_html.lower():
         rendered_html = re.sub(r"(?i)<head>", f"<head>{mobile_shim}", rendered_html, count=1)
