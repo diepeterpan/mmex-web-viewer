@@ -3,7 +3,7 @@
 ## Overview & Versioning
 Read-only, self-hosted web viewer for encrypted Money Manager Ex (`.mmb`) SQLCipher databases. Serves synced official MMEX Standard Reports (`moneymanagerex/general-reports`) and in-database custom reports (`REPORT_V1`).
 
-- **Version (`VERSION`):** SemVer (`0.1.4` at project root, exposed by `app/main.py`).
+- **Version (`VERSION`):** SemVer (`0.1.5` at project root, exposed by `app/main.py`).
 - **Version Bump Rule:** Increment the patch version in `VERSION` (e.g. `0.1.0` -> `0.1.1`) on every code change after all tests pass.
 
 ## Tech Stack
@@ -13,17 +13,20 @@ Read-only, self-hosted web viewer for encrypted Money Manager Ex (`.mmb`) SQLCip
 
 ## Folder Layout
 - `app/`
-  - `main.py` — FastAPI routes (`/api/login`, `/api/logout`, `/api/settings`, `/api/date-ranges`, `/api/reports`, `/api/reports/native/{id}`, `/api/reports/custom/{id}`), in-memory `SESSIONS`.
-  - `native_reports.py` & `native_reports_manifest.json` — MMEX v1.9.5 native **Reports** tree renderer + source-extracted tree manifest.
+  - `main.py` — FastAPI routes (`/api/login`, `/api/logout`, `/api/settings`, `/api/accounts`, `/api/date-ranges`, `/api/reports`, `/api/reports/native/{id}`, `/api/reports/custom/{id}`), in-memory `SESSIONS`.
+  - `html_builder.py` — shared MMEX `mmHTMLBuilder`-compatible renderer (`.shadowTitle`, `.shadowGraph` ApexCharts, `.shadow` `.report-table`, DB `GROUP_SEPARATOR`/`DECIMAL_POINT` formatting).
+  - `native_reports.py` & `native_reports_manifest.json` — MMEX v1.9.5 native **Reports** tree renderer (including `BILLSDEPOSITS_V1` forward Cash Flow) + source-extracted tree & `PARAM_MASK` manifest.
   - `settings.py` — reads `INFOTABLE_V1`, `CURRENCYFORMATS_V1`, and `SETTING_V1` (`DATEFORMAT`, `USERNAME`, `BASECURRENCYID`, `FINANCIAL_YEAR_START_*`, `REPORTING_FIRSTDAY`, `REPORTING_FIRST_WEEKDAY`, `HIDDEN_REPORTS`, `HTMLSCALE`).
   - `db.py` — `open_mmb_readonly()` copies `.mmb` to `/dev/shm` (or tempdir), auto-detects SQLCipher v4/v3, enforces `PRAGMA query_only = ON;`, and deletes the temp copy on exit.
   - `date_ranges.py` — MMEX `mmDateRange2` evaluator + `REPORTING_RANGE_DEFAULT` (28 presets); loads `REPORTING_RANGE` from `SETTING_V1`/`INFOTABLE_V1` read-only if present.
   - `report_engine.py` — sandboxed Lua (`record:get`/`set`, `result:set`, safe `os.date`) + `htmltmpl` parser (`TMPL_VAR`, `TMPL_LOOP`, `TMPL_IF`, `TMPL_UNLESS`, `<!-- TMPL_* -->`) + `&begin_date`/`&end_date`/`&single_date`/`&only_years` substitution.
   - `templates/index.html` — mobile/iPad-responsive UI with login form, global date selector toolbar, and searchable grouped sidebar.
 - `script/`
-  - `start.sh` — starts Uvicorn on `0.0.0.0:8000` (accepts optional `.mmb` path arg).
+  - `start.sh` — starts Uvicorn on `0.0.0.0:8000` (accepts optional `.mmb`/`.emb` path arg).
+  - `test.sh` — runs `compileall`, `bash -n script/*.sh`, and `pytest -v -rA -s --tb=short` with per-test output.
   - `create_sample_db.py` & `reset_sample_db.sh` — generates/resets encrypted `database.mmb` (`demo1234`, SQLCipher v4).
-  - `sync_mmex_native_reports.py` & `sync_mmex_native_reports.sh` — interrogates `moneymanagerex/moneymanagerex` (`src/app/mmFrame.cpp`) to update `app/native_reports_manifest.json`.
+  - `sync_mmex_native_reports.py` & `sync_mmex_native_reports.sh` — interrogates `moneymanagerex/moneymanagerex` (`src/app/mmFrame.cpp` & `src/report/_ReportBase.cpp`) to update `app/native_reports_manifest.json`.
+  - `sync_mmex_assets.py` & `sync_mmex_assets.sh` — syncs official `master.css`, `apexcharts.min.js`, `jquery.min.js`, `sorttable.js`, `ChartNew.js`, logos, and icons from `moneymanagerex/moneymanagerex` + submodules into `app/static/`.
 - `tests/` — `pytest` suite (`tests/test_app.py`).
 
 ## Build, Lint & Test Commands
@@ -41,12 +44,16 @@ python3 -m venv .venv
 # 4. Regenerate sample database.mmb
 ./script/reset_sample_db.sh
 
-# 5. Refresh native MMEX Reports tree from moneymanagerex/moneymanagerex
+# 5. Refresh native MMEX Reports tree & params from moneymanagerex/moneymanagerex
 ./script/sync_mmex_native_reports.sh
+
+# 6. Refresh official MMEX CSS, JS libraries, logos & icons from GitHub
+./script/sync_mmex_assets.sh
 ```
 
 ## Coding Conventions
 - **No Auto-Commit:** Never run `git commit` or `git push` automatically after making changes; committing and pushing are always manual actions unless the user explicitly asks for them.
+- **Use MMEX GitHub Helper Scripts:** Always attempt to use or create helper `.sh` and `.py` scripts in `script/` (`sync_mmex_native_reports.*`, `sync_mmex_assets.*`, `create_sample_db.py`/`reset_sample_db.sh`, `test.sh`, `start.sh`) to extract, copy, and align code/assets directly from `moneymanagerex/moneymanagerex` on GitHub, and document any new helpers here.
 - **Tests Required:** Always write `pytest` tests in `tests/` covering all new code and code paths (success, error, fallback, and edge cases) for every feature or bugfix, and run `./script/test.sh` before finishing.
 - **Keep `README.md` Current:** Update `README.md` with user-friendly installation, usage, and configuration details on every feature or behavior change.
 - **Sample DB Rule:** Never edit `database.mmb` manually. All sample DB schema, data, custom range, and `REPORT_V1` changes must be made in `script/create_sample_db.py` so `./script/reset_sample_db.sh` reproduces 100% of it.

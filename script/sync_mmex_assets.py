@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""Sync official MMEX CSS, JS libraries, logos, and icons from moneymanagerex/moneymanagerex."""
+
+import argparse
+import json
+import sys
+import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, Optional
+
+REPO = "moneymanagerex/moneymanagerex"
+
+
+def _http_get_bytes(url: str) -> bytes:
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "mmex-web-reports-asset-sync/1.0",
+            "Accept": "application/vnd.github+json",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        return resp.read()
+
+
+def _http_get_json(url: str) -> Any:
+    return json.loads(_http_get_bytes(url).decode("utf-8", errors="replace"))
+
+
+def _get_submodule_sha(tag: str, path: str) -> str:
+    data = _http_get_json(f"https://api.github.com/repos/{REPO}/contents/{path}?ref={tag}")
+    return data["sha"]
+
+
+def sync_assets(output_dir: Path, tag: Optional[str] = None) -> Dict[str, Any]:
+    if tag:
+        resolved_tag = tag
+    else:
+        rel = _http_get_json(f"https://api.github.com/repos/{REPO}/releases/latest")
+        resolved_tag = rel["tag_name"]
+
+    print(f"Syncing official MMEX assets from {REPO}@{resolved_tag}...")
+    themes_sha = _get_submodule_sha(resolved_tag, "themes")
+    apex_sha = _get_submodule_sha(resolved_tag, "3rd/apexcharts.js")
+    chartnew_sha = _get_submodule_sha(resolved_tag, "3rd/ChartNew.js")
+
+    downloads = {
+        "master.css": f"https://raw.githubusercontent.com/moneymanagerex/themes/{themes_sha}/system-themes/default/master.css",
+        "icons/PIE_CHART.svg": f"https://raw.githubusercontent.com/moneymanagerex/themes/{themes_sha}/system-themes/default/light/navigation/PIE_CHART.svg",
+        "icons/NAV_GRM.svg": f"https://raw.githubusercontent.com/moneymanagerex/themes/{themes_sha}/system-themes/default/light/navigation/NAV_GRM.svg",
+        "apexcharts.min.js": f"https://raw.githubusercontent.com/apexcharts/apexcharts.js/{apex_sha}/dist/apexcharts.min.js",
+        "ChartNew.js": f"https://raw.githubusercontent.com/FVANCOP/ChartNew.js/{chartnew_sha}/ChartNew.js",
+        "jquery.min.js": f"https://raw.githubusercontent.com/{REPO}/{resolved_tag}/resources/jquery.min.js",
+        "sorttable.js": f"https://raw.githubusercontent.com/{REPO}/{resolved_tag}/resources/sorttable.js",
+        "mmex.svg": f"https://raw.githubusercontent.com/{REPO}/{resolved_tag}/resources/mmex.svg",
+        "mmex.ico": f"https://raw.githubusercontent.com/{REPO}/{resolved_tag}/resources/mmex.ico",
+        "mmex.png": f"https://raw.githubusercontent.com/{REPO}/{resolved_tag}/resources/mmex.png",
+        "mmexlogo.png": f"https://raw.githubusercontent.com/{REPO}/{resolved_tag}/resources/mmexlogo.png",
+    }
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    for rel_path, url in downloads.items():
+        dest = output_dir / rel_path
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(_http_get_bytes(url))
+
+    manifest = {
+        "repo": REPO,
+        "tag": resolved_tag,
+        "synced_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "submodules": {
+            "themes": themes_sha,
+            "apexcharts.js": apex_sha,
+            "ChartNew.js": chartnew_sha,
+        },
+        "files": sorted(downloads.keys()),
+    }
+    (output_dir / "assets_manifest.json").write_text(
+        json.dumps(manifest, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    print(f"Synced {len(downloads)} official MMEX assets ({resolved_tag}) -> {output_dir}")
+    return manifest
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Sync official MMEX static assets from GitHub.")
+    parser.add_argument("--tag", default=None, help="MMEX release tag (e.g. v1.9.5). Defaults to latest release.")
+    parser.add_argument("--output", default="app/static", help="Destination static directory (default: app/static)")
+    args = parser.parse_args()
+
+    try:
+        sync_assets(Path(args.output), tag=args.tag)
+    except Exception as exc:
+        print(f"Error syncing MMEX assets: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -7,12 +7,13 @@ from fastapi.testclient import TestClient
 
 from app.date_ranges import evaluate_range_label, load_date_ranges
 from app.db import open_mmb_readonly
+from app.html_builder import format_currency, render_report_document
 from app.main import SESSIONS, app
 from app.native_reports import NATIVE_REPORT_HANDLERS
 from app.report_engine import render_grm_report
 from app.settings import format_mmex_date, load_db_settings
 from script.create_sample_db import create_sample_db
-from script.sync_mmex_native_reports import parse_mmframe_reports
+from script.sync_mmex_native_reports import parse_mmframe_reports, parse_report_base_params
 
 
 @pytest.fixture()
@@ -183,9 +184,50 @@ def test_native_tree_manifest_conditions_and_reports(auth_client, sample_mmb):
     # Date filtering works on native reports
     today = date.today()
     qs = f"?begin_date={today.replace(day=1).isoformat()}&end_date={today.isoformat()}"
-    cf_m = auth_client.get(f"/api/reports/native/cash-flow-monthly{qs}")
-    assert cf_m.status_code == 200
-    assert today.strftime("%Y-%m") in cf_m.text
+    inc_m = auth_client.get(f"/api/reports/native/income-vs-expenses-monthly{qs}")
+    assert inc_m.status_code == 200
+    assert today.strftime("%Y-%m") in inc_m.text
+    assert "shadowTitle" in inc_m.text
+    assert "ApexCharts" in inc_m.text
+
+
+def test_accounts_endpoint_and_flow_report_params(auth_client):
+    accts = auth_client.get("/api/accounts").json()["accounts"]
+    assert len(accts) == 3
+    assert any(a["name"] == "Main Checking" and a["favorite"] is True for a in accts)
+
+    # Cash Flow Daily: forward_months=3, BILLSDEPOSITS_V1 projection, ApexCharts, Chart Show/Hide
+    cf_show = auth_client.get("/api/reports/native/cash-flow-daily?account=all&forward_months=3&chart=show")
+    assert cf_show.status_code == 200
+    assert "Cash Flow - Daily (3 months)" in cf_show.text
+    assert "Accounts: All Accounts" in cf_show.text
+    assert "Cumulative Difference" in cf_show.text
+    assert "mmex-chart" in cf_show.text and "ApexCharts" in cf_show.text
+
+    cf_hide = auth_client.get("/api/reports/native/cash-flow-daily?account=1&forward_months=2&chart=hide")
+    assert cf_hide.status_code == 200
+    assert "Accounts: Main Checking" in cf_hide.text
+    assert "mmex-chart" not in cf_hide.text
+
+    cf_tx = auth_client.get("/api/reports/native/cash-flow-transactions?account=favorites&forward_months=3")
+    assert cf_tx.status_code == 200
+    assert "Scheduled (Deposit)" in cf_tx.text
+
+
+def test_html_builder_formatting_and_shadow_title():
+    cur = {"PFX_SYMBOL": "R ", "SFX_SYMBOL": "", "DECIMAL_POINT": ".", "GROUP_SEPARATOR": " ", "SCALE": 100}
+    assert format_currency(5585421.4, cur) == "5 585 421.40"
+    assert format_currency(-450.0, cur, with_symbol=True) == "R -450.00"
+
+    doc = render_report_document(
+        title="Cash Flow - Daily (12 months)",
+        subtitle="Accounts: All Accounts",
+        body_html="<div class='shadow'><p>Body</p></div>",
+        settings={"username": "Demo", "date_format": "%d/%m/%Y", "base_currency": {"CURRENCY_SYMBOL": "ZAR"}, "html_scale": 100},
+        chart_config={"chart": {"type": "line"}, "series": []},
+        show_chart=True,
+    )
+    assert "shadowTitle" in doc and "shadowGraph" in doc and "Currency: ZAR" in doc
 
 
 def test_native_conditional_budgets_and_stocks(tmp_path, monkeypatch):
@@ -246,6 +288,9 @@ def test_mmframe_source_parser_and_drift_detection():
     assert parsed["tree"][0]["children"][0]["id"] == "cash-flow-daily"
     assert parsed["unmapped_classes"] == ["mmReportBrandNewFuture"]
 
+    rb_cpp = "case DailyCashFlow: m_parameters = M_FORWARD_MONTHS | M_ACCOUNT | M_CHART; break;"
+    assert parse_report_base_params(rb_cpp)["DailyCashFlow"] == ["account", "forward_months", "chart"]
+
 
 def test_custom_reports_and_date_filtering(auth_client):
     for rid in range(1, 7):
@@ -304,12 +349,18 @@ def test_static_mmex_default_green_icons(auth_client):
         "mmex.png",
         "mmexlogo.png",
         "master.css",
+        "apexcharts.min.js",
+        "jquery.min.js",
         "sorttable.js",
         "ChartNew.js",
+        "assets_manifest.json",
         "icons/PIE_CHART.svg",
         "icons/NAV_GRM.svg",
     ):
         assert auth_client.get(f"/static/{asset}").status_code == 200
+
+    master_css = auth_client.get("/static/master.css").text
+    assert ".shadowTitle" in master_css and ".shadowGraph" in master_css
 
 
 def test_lua_sandbox_blocks_dangerous_globals(sample_mmb):

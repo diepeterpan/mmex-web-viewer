@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Interrogate moneymanagerex/moneymanagerex source (mmFrame.cpp) to align native Reports tree."""
+"""Interrogate moneymanagerex/moneymanagerex source (mmFrame.cpp & _ReportBase.cpp) to align native Reports tree & params."""
 
 import argparse
 import json
@@ -37,6 +37,34 @@ CLASS_TO_HANDLER = {
     "StocksReport": "stocks-summary",
 }
 
+HANDLER_TO_REPORT_ID_ENUM = {
+    "cash-flow-daily": "DailyCashFlow",
+    "cash-flow-monthly": "MonthlyCashFlow",
+    "cash-flow-transactions": "TransactionsCashFlow",
+    "categories-monthly": "CategoriesMonthly",
+    "categories-summary": "CategoriesSummary",
+    "categories-goes": "WheretheMoneyGoes",
+    "categories-comes": "WheretheMoneyComesFrom",
+    "forecast": "ForecastReport",
+    "income-vs-expenses": "IncomevsExpensesSummary",
+    "income-vs-expenses-monthly": "IncomevsExpensesMonthly",
+    "my-usage": "MyUsage",
+    "payees": "Payees",
+    "summary-accounts-monthly": "MonthlySummaryofAccounts",
+    "summary-accounts-yearly": "YearlySummaryofAccounts",
+    "budget-performance": "BudgetPerformance",
+    "budget-category-summary": "BudgetCategorySummary",
+    "stocks-report": "StocksReportPerformance",
+    "stocks-summary": "StocksReportSummary",
+}
+
+MASK_TO_PARAM = [
+    ("M_ACCOUNT", "account"),
+    ("M_FORWARD_MONTHS", "forward_months"),
+    ("M_DATE_RANGE", "date_range"),
+    ("M_CHART", "chart"),
+]
+
 
 def _http_get_text(url: str) -> str:
     req = urllib.request.Request(
@@ -50,8 +78,20 @@ def _http_get_text(url: str) -> str:
         return resp.read().decode("utf-8", errors="replace")
 
 
-def parse_mmframe_reports(cpp_source: str) -> Dict[str, Any]:
-    """Parse mmFrame::DoUpdateReportNavigation from MMEX C++ source into a structured report tree."""
+def parse_report_base_params(report_base_cpp: str) -> Dict[str, List[str]]:
+    """Parse ReportBase::setReportParameters from _ReportBase.cpp into {enum_name: [param_names]}."""
+    params_by_enum: Dict[str, List[str]] = {}
+    case_re = re.compile(r"case\s+(\w+)\s*:\s*m_parameters\s*=\s*([^;]+);")
+    for m in case_re.finditer(report_base_cpp):
+        enum_name = m.group(1)
+        expr = m.group(2)
+        params = [param for mask, param in MASK_TO_PARAM if mask in expr]
+        params_by_enum[enum_name] = params
+    return params_by_enum
+
+
+def parse_mmframe_reports(cpp_source: str, report_base_cpp: Optional[str] = None) -> Dict[str, Any]:
+    """Parse mmFrame::DoUpdateReportNavigation (and optional _ReportBase.cpp params) into a structured tree."""
     m = re.search(
         r"void\s+mmFrame::DoUpdateReportNavigation\s*\([^)]*\)\s*\{(.*?)\n[ \t]*\}\s*\n\s*void\s+mmFrame::DoUpdateGRMNavigation",
         cpp_source,
@@ -61,15 +101,14 @@ def parse_mmframe_reports(cpp_source: str) -> Dict[str, Any]:
         raise ValueError("Could not locate mmFrame::DoUpdateReportNavigation in mmFrame.cpp")
 
     body = m.group(1)
+    params_by_enum = parse_report_base_params(report_base_cpp) if report_base_cpp else {}
 
-    # Split into blocks guarded by hidden_reports.Index("...") == wxNOT_FOUND
     block_re = re.compile(
         r'(?P<cond_budget>BudgetPeriodModel::instance\(\)\.find_count\(\)\s*>\s*0)?'
         r'(?P<cond_stock>AccountModel::instance\(\)\.find_count[^)]*\)[^&]*&&\s*)?'
         r'hidden_reports\.Index\("(?P<hidden_key>[^"]+)"\)\s*==\s*wxNOT_FOUND',
         re.DOTALL,
     )
-
     append_re = re.compile(
         r'wxTreeItemId\s+(?P<var>\w+)\s*=\s*m_nav_tree_ctrl->AppendItem\(\s*(?P<parent>\w+)\s*,\s*_t\("(?P<label>[^"]+)"\)',
         re.DOTALL,
@@ -79,10 +118,17 @@ def parse_mmframe_reports(cpp_source: str) -> Dict[str, Any]:
         re.DOTALL,
     )
 
-    # Find each if (... hidden_reports.Index(...) == wxNOT_FOUND) { ... } section
     matches = list(block_re.finditer(body))
     tree: List[Dict[str, Any]] = []
     unmapped_classes: List[str] = []
+
+    def _params_for(handler_id: Optional[str]) -> List[str]:
+        if not handler_id:
+            return []
+        enum_name = HANDLER_TO_REPORT_ID_ENUM.get(handler_id)
+        if enum_name and enum_name in params_by_enum:
+            return params_by_enum[enum_name]
+        return ["date_range"]
 
     for idx, bm in enumerate(matches):
         hidden_key = bm.group("hidden_key")
@@ -104,7 +150,7 @@ def parse_mmframe_reports(cpp_source: str) -> Dict[str, Any]:
             var = am.group("var")
             parent_var = am.group("parent")
             label = am.group("label")
-            node: Dict[str, Any] = {"name": label, "id": None, "clickable": False, "children": []}
+            node: Dict[str, Any] = {"name": label, "id": None, "clickable": False, "params": [], "children": []}
             var_to_node[var] = node
             if parent_var == "parent_item" and root_node is None:
                 root_node = node
@@ -114,9 +160,7 @@ def parse_mmframe_reports(cpp_source: str) -> Dict[str, Any]:
         for sm in setdata_re.finditer(chunk):
             var = sm.group("var")
             args = sm.group("args")
-            if var not in var_to_node:
-                continue
-            if "MENU_REPORT" in args:
+            if var not in var_to_node or "MENU_REPORT" in args:
                 continue
             handler_id: Optional[str] = None
             for cpp_cls, hid in CLASS_TO_HANDLER.items():
@@ -130,6 +174,7 @@ def parse_mmframe_reports(cpp_source: str) -> Dict[str, Any]:
             else:
                 var_to_node[var]["id"] = handler_id
                 var_to_node[var]["clickable"] = True
+                var_to_node[var]["params"] = _params_for(handler_id)
 
         if root_node is not None:
             if not root_node["id"]:
@@ -161,10 +206,11 @@ def sync_native_manifest(output_path: Path, tag: Optional[str] = None) -> Dict[s
         rel = json.loads(_http_get_text(f"https://api.github.com/repos/{REPO}/releases/latest"))
         resolved_tag = rel["tag_name"]
 
-    cpp_url = f"https://raw.githubusercontent.com/{REPO}/{resolved_tag}/src/app/mmFrame.cpp"
-    print(f"Interrogating {REPO}@{resolved_tag} (src/app/mmFrame.cpp)...")
-    cpp_source = _http_get_text(cpp_url)
-    parsed = parse_mmframe_reports(cpp_source)
+    base_raw = f"https://raw.githubusercontent.com/{REPO}/{resolved_tag}"
+    print(f"Interrogating {REPO}@{resolved_tag} (mmFrame.cpp + _ReportBase.cpp)...")
+    cpp_source = _http_get_text(f"{base_raw}/src/app/mmFrame.cpp")
+    report_base_cpp = _http_get_text(f"{base_raw}/src/report/_ReportBase.cpp")
+    parsed = parse_mmframe_reports(cpp_source, report_base_cpp=report_base_cpp)
 
     manifest = {
         "repo": REPO,
@@ -184,7 +230,7 @@ def sync_native_manifest(output_path: Path, tag: Optional[str] = None) -> Dict[s
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Sync native Reports tree from moneymanagerex/moneymanagerex.")
+    parser = argparse.ArgumentParser(description="Sync native Reports tree & params from moneymanagerex/moneymanagerex.")
     parser.add_argument("--tag", default=None, help="MMEX release tag (e.g. v1.9.5). Defaults to latest stable release.")
     parser.add_argument("--output", default="app/native_reports_manifest.json", help="Output manifest JSON path")
     args = parser.parse_args()

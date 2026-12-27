@@ -133,6 +133,30 @@ def get_settings(request: Request):
         }
 
 
+@app.get("/api/accounts")
+def list_accounts(request: Request):
+    password = _get_password(request)
+    with open_mmb_readonly(password) as conn:
+        cur = conn.cursor()
+        cur.execute("""
+            SELECT ACCOUNTID, ACCOUNTNAME, ACCOUNTTYPE, FAVORITEACCT
+            FROM ACCOUNTLIST_V1
+            WHERE STATUS = 'Open' AND ACCOUNTTYPE != 'Investment'
+            ORDER BY ACCOUNTTYPE COLLATE NOCASE, ACCOUNTNAME COLLATE NOCASE
+        """)
+        return {
+            "accounts": [
+                {
+                    "id": r["ACCOUNTID"],
+                    "name": r["ACCOUNTNAME"],
+                    "type": r["ACCOUNTTYPE"],
+                    "favorite": str(r["FAVORITEACCT"] or "").upper() == "TRUE",
+                }
+                for r in cur.fetchall()
+            ]
+        }
+
+
 @app.get("/api/date-ranges")
 def get_date_ranges(request: Request):
     password = _get_password(request)
@@ -206,11 +230,22 @@ def run_native_report(
     request: Request,
     begin_date: Optional[str] = None,
     end_date: Optional[str] = None,
+    account: Optional[str] = None,
+    forward_months: int = 12,
+    chart: Optional[str] = None,
 ):
     password = _get_password(request)
     with open_mmb_readonly(password) as conn:
         try:
-            rendered = render_native_report(conn, report_id, begin_date=begin_date, end_date=end_date)
+            rendered = render_native_report(
+                conn,
+                report_id,
+                begin_date=begin_date,
+                end_date=end_date,
+                account=account,
+                forward_months=forward_months,
+                chart=chart,
+            )
             if rendered is None:
                 raise HTTPException(status_code=404, detail="Native report not found")
             return HTMLResponse(content=rendered)

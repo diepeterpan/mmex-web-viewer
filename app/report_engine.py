@@ -161,7 +161,7 @@ def _lua_to_python(obj: Any) -> Any:
 
 def _inject_mobile_viewport(rendered_html: str, html_scale: int = 100) -> str:
     # Rewrite desktop wxWebView virtual memory: assets to locally served /static/ files
-    for asset in ("ChartNew.js", "sorttable.js", "master.css"):
+    for asset in ("ChartNew.js", "sorttable.js", "master.css", "apexcharts.min.js", "jquery.min.js"):
         rendered_html = re.sub(
             rf"memory:{re.escape(asset)}",
             f"/static/{asset}",

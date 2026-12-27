@@ -15,6 +15,9 @@ def _months_ago(base: date, months: int, day: int) -> str:
     while month <= 0:
         month += 12
         year -= 1
+    while month > 12:
+        month -= 12
+        year += 1
     clamped_day = min(day, 28)
     return date(year, month, clamped_day).isoformat()
 
@@ -127,6 +130,26 @@ CREATE TABLE SETTING_V1 (
     SETTINGID integer not null primary key,
     SETTINGNAME TEXT COLLATE NOCASE NOT NULL UNIQUE,
     SETTINGVALUE TEXT
+);
+
+CREATE TABLE BILLSDEPOSITS_V1 (
+    BDID integer primary key,
+    ACCOUNTID integer NOT NULL,
+    TOACCOUNTID integer,
+    PAYEEID integer NOT NULL,
+    TRANSCODE TEXT NOT NULL,
+    TRANSAMOUNT numeric NOT NULL,
+    STATUS TEXT,
+    TRANSACTIONNUMBER TEXT,
+    NOTES TEXT,
+    CATEGID integer,
+    TRANSDATE TEXT,
+    FOLLOWUPID integer,
+    TOTRANSAMOUNT numeric,
+    REPEATS integer,
+    NEXTOCCURRENCEDATE TEXT,
+    NUMOCCURRENCES integer,
+    COLOR integer DEFAULT -1
 );
 """
 
@@ -796,6 +819,25 @@ def create_sample_db(output_path: str, password: str, compat: int = 4, force: bo
         cur.execute(
             "INSERT INTO SETTING_V1 (SETTINGID, SETTINGNAME, SETTINGVALUE) VALUES (?, ?, ?)",
             (1, "REPORTING_RANGE", json.dumps(reporting_ranges)),
+        )
+
+        # BILLSDEPOSITS_V1: Scheduled recurring transactions for Cash Flow forward projections
+        next_month = _months_ago(today, -1, 1)
+        next_rent = _months_ago(today, -1, 3)
+        next_util = _months_ago(today, -1, 8)
+        cur.executemany(
+            """
+            INSERT INTO BILLSDEPOSITS_V1 (
+                BDID, ACCOUNTID, TOACCOUNTID, PAYEEID, TRANSCODE, TRANSAMOUNT,
+                STATUS, NOTES, CATEGID, TRANSDATE, TOTRANSAMOUNT, REPEATS,
+                NEXTOCCURRENCEDATE, NUMOCCURRENCES
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                (1, 1, -1, 1, "Deposit", 4200.00, "R", "Recurring salary", 2, today.isoformat(), 4200.00, 3, next_month, -1),
+                (2, 1, -1, 2, "Withdrawal", 1450.00, "R", "Recurring rent", 7, today.isoformat(), 1450.00, 3, next_rent, -1),
+                (3, 1, -1, 4, "Withdrawal", 170.00, "", "Recurring utilities", 8, today.isoformat(), 170.00, 3, next_util, -1),
+            ],
         )
 
         conn.commit()

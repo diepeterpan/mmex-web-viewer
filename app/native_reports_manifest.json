@@ -1,29 +1,45 @@
 {
   "repo": "moneymanagerex/moneymanagerex",
   "tag": "v1.9.5",
-  "synced_at": "2026-12-27T09:42:49Z",
+  "synced_at": "2026-12-27T09:58:38Z",
   "tree": [
     {
       "name": "Cash Flow",
       "id": "cash-flow",
       "clickable": false,
+      "params": [],
       "children": [
         {
           "name": "Daily",
           "id": "cash-flow-daily",
           "clickable": true,
+          "params": [
+            "account",
+            "forward_months",
+            "chart"
+          ],
           "children": []
         },
         {
           "name": "Monthly",
           "id": "cash-flow-monthly",
           "clickable": true,
+          "params": [
+            "account",
+            "forward_months",
+            "chart"
+          ],
           "children": []
         },
         {
           "name": "Transactions",
           "id": "cash-flow-transactions",
           "clickable": true,
+          "params": [
+            "account",
+            "forward_months",
+            "chart"
+          ],
           "children": []
         }
       ],
@@ -33,29 +49,50 @@
       "name": "Categories",
       "id": "categories",
       "clickable": false,
+      "params": [],
       "children": [
         {
           "name": "Monthly",
           "id": "categories-monthly",
           "clickable": true,
+          "params": [
+            "account",
+            "date_range",
+            "chart"
+          ],
           "children": []
         },
         {
           "name": "Summary",
           "id": "categories-summary",
           "clickable": true,
+          "params": [
+            "account",
+            "date_range",
+            "chart"
+          ],
           "children": []
         },
         {
           "name": "Where the Money Goes",
           "id": "categories-goes",
           "clickable": true,
+          "params": [
+            "account",
+            "date_range",
+            "chart"
+          ],
           "children": []
         },
         {
           "name": "Where the Money Comes From",
           "id": "categories-comes",
           "clickable": true,
+          "params": [
+            "account",
+            "date_range",
+            "chart"
+          ],
           "children": []
         }
       ],
@@ -65,6 +102,9 @@
       "name": "Forecast Report",
       "id": "forecast",
       "clickable": true,
+      "params": [
+        "date_range"
+      ],
       "children": [],
       "hidden_key": "Forecast Report"
     },
@@ -72,11 +112,20 @@
       "name": "Income vs. Expenses",
       "id": "income-vs-expenses",
       "clickable": true,
+      "params": [
+        "account",
+        "date_range"
+      ],
       "children": [
         {
           "name": "Monthly",
           "id": "income-vs-expenses-monthly",
           "clickable": true,
+          "params": [
+            "account",
+            "date_range",
+            "chart"
+          ],
           "children": []
         }
       ],
@@ -86,6 +135,10 @@
       "name": "My Usage",
       "id": "my-usage",
       "clickable": true,
+      "params": [
+        "date_range",
+        "chart"
+      ],
       "children": [],
       "hidden_key": "My Usage"
     },
@@ -93,6 +146,10 @@
       "name": "Payees",
       "id": "payees",
       "clickable": true,
+      "params": [
+        "date_range",
+        "chart"
+      ],
       "children": [],
       "hidden_key": "Payees"
     },
@@ -100,17 +157,28 @@
       "name": "Summary of Accounts",
       "id": "summary-of-accounts",
       "clickable": false,
+      "params": [],
       "children": [
         {
           "name": "Monthly",
           "id": "summary-accounts-monthly",
           "clickable": true,
+          "params": [
+            "account",
+            "date_range",
+            "chart"
+          ],
           "children": []
         },
         {
           "name": "Yearly",
           "id": "summary-accounts-yearly",
           "clickable": true,
+          "params": [
+            "account",
+            "date_range",
+            "chart"
+          ],
           "children": []
         }
       ],
@@ -120,17 +188,24 @@
       "name": "Budgets",
       "id": "budgets",
       "clickable": false,
+      "params": [],
       "children": [
         {
           "name": "Budget Performance",
           "id": "budget-performance",
           "clickable": true,
+          "params": [
+            "account"
+          ],
           "children": []
         },
         {
           "name": "Budget Category Summary",
           "id": "budget-category-summary",
           "clickable": true,
+          "params": [
+            "chart"
+          ],
           "children": []
         }
       ],
@@ -141,11 +216,15 @@
       "name": "Stocks Report",
       "id": "stocks-report",
       "clickable": true,
+      "params": [
+        "date_range"
+      ],
       "children": [
         {
           "name": "Summary",
           "id": "stocks-summary",
           "clickable": true,
+          "params": [],
           "children": []
         }
       ],

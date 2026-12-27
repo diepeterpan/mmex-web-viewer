@@ -6,7 +6,7 @@ A read-only, self-hosted web viewer for encrypted **Money Manager Ex (`.mmb`)** 
 
 ## Key Features
 - **100% Read-Only & Sync-Safe:** Copies your `.mmb` file into RAM (`/dev/shm`) per request, unlocks it with SQLCipher (`v4`/`v3` auto-detect), runs queries with `PRAGMA query_only = ON;`, and immediately deletes the temporary copy.
-- **Exact MMEX v1.9.5 Reports Tree & Official Icons:** Mirrors MMEX's desktop **Reports** (`PIE_CHART.svg`) and **General Report Manager** (`NAV_GRM.svg`) collapsible trees (collapsed by default), including conditional **Budgets** and **Stocks Report** visibility and `HIDDEN_REPORTS` filtering. Supports both `.mmb` and `.emb` encrypted database files.
+- **Exact MMEX v1.9.5 Reports Tree, Styling & Charts:** Mirrors MMEX's desktop **Reports** (`PIE_CHART.svg`) and **General Report Manager** (`NAV_GRM.svg`) trees using official `master.css` (`.shadowTitle`, `.shadowGraph`, `.report-table`), `apexcharts.min.js`, `BILLSDEPOSITS_V1` forward Cash Flow projections, and dynamic per-report toolbar controls (`Accounts`, `Future Months`, `Chart: Show/Hide`, `Period/Dates`). Supports both `.mmb` and `.emb` encrypted database files.
 - **Custom Reports (`REPORT_V1`):** Runs your active (`ACTIVE = 1`) database SQL + sandboxed Lua (`record:get`/`set`, `result:set`) + `htmltmpl` templates.
 - **MMEX Database Settings & Date Selector:** Automatically reads `INFOTABLE_V1`, `CURRENCYFORMATS_V1`, and `SETTING_V1` settings from your `.mmb`—including `DATEFORMAT`, `USERNAME`, `BASECURRENCYID`, `FINANCIAL_YEAR_START_DAY`/`MONTH`, `REPORTING_FIRSTDAY`, `REPORTING_FIRST_WEEKDAY`, `HIDDEN_REPORTS`, `HTMLSCALE`, and custom `REPORTING_RANGE` presets (with fallback to MMEX's 28 default ranges).
 
@@ -80,11 +80,14 @@ Generate a sample encrypted `database.mmb` (password: `demo1234`) with 4 account
 
 ---
 
-## Aligning Native Reports with Future MMEX Releases
-When a new version of Money Manager Ex is released, interrogate `src/app/mmFrame.cpp` and refresh `app/native_reports_manifest.json` with:
+## Aligning Native Reports & Assets with Future MMEX Releases
+When a new version of Money Manager Ex is released, refresh both the native report tree/parameters (`src/app/mmFrame.cpp` & `src/report/_ReportBase.cpp`) and official CSS/JS/icon assets with:
 ```bash
 ./script/sync_mmex_native_reports.sh               # pulls latest MMEX release
-./script/sync_mmex_native_reports.sh --tag v1.9.5  # or pin a specific MMEX release
+./script/sync_mmex_assets.sh                       # pulls official master.css, apexcharts, icons
+# Or pin a specific MMEX release tag:
+./script/sync_mmex_native_reports.sh --tag v1.9.5
+./script/sync_mmex_assets.sh --tag v1.9.5
 ```
 
 ---
