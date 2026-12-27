@@ -175,6 +175,7 @@ def load_db_settings(conn) -> Dict[str, Any]:
     do_not_color_future = _read_bool_setting("DO_NOT_COLOR_FUTURE_TRANSACTIONS", True)
     do_special_color_reconciled = _read_bool_setting("DO_SPECIAL_COLOR_RECONCILED", False)
     treat_date_as_sn = _read_bool_setting("TREAT_DATE_AS_SN", False)
+    use_per_account_filter = _read_bool_setting("USE_PER_ACCOUNT_FILTER", True)
 
     default_user_colors = {
         1: "#ff7675",
@@ -217,6 +218,7 @@ def load_db_settings(conn) -> Dict[str, Any]:
         "do_not_color_future": do_not_color_future,
         "do_special_color_reconciled": do_special_color_reconciled,
         "treat_date_as_sn": treat_date_as_sn,
+        "use_per_account_filter": use_per_account_filter,
         "user_colors": user_colors,
         "ini_loaded": ini_loaded,
         "infotable": infotable,

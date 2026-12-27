@@ -55,31 +55,134 @@ def best_font_color(bg_color: str) -> str:
     return "#000000" if k > 149000 else "#ffffff"
 
 
-def _extract_check_filter_defaults(infotable: Dict[str, str], account_group_id: int) -> Dict[str, Any]:
-    info_upper = {k.upper(): v for k, v in (infotable or {}).items()}
-    raw = info_upper.get(f"CHECK_FILTER_DEDICATED_{account_group_id}") or info_upper.get("CHECK_FILTER_ALL")
-    if not raw:
+def _parse_adv_filter(
+    raw_adv: Optional[str],
+    payee_id_by_name: Dict[str, int],
+    cat_id_by_fullname: Dict[str, int],
+) -> Dict[str, Any]:
+    """Parse MMEX CHECK_FILTER_ID_ADV_<id> JSON into web Filter modal fields."""
+    if not raw_adv:
         return {}
     try:
-        doc = json.loads(raw)
-        if not isinstance(doc, dict):
-            return {}
-        fid = doc.get("FILTER_ID")
-        if fid == 1:
-            res: Dict[str, Any] = {"filter_mode": "picker"}
-            b = str(doc.get("FILTER_DATE_BEGIN") or "").strip()
-            e = str(doc.get("FILTER_DATE_END") or "").strip()
-            if re.fullmatch(r"\d{4}-\d{2}-\d{2}", b):
-                res["begin_date"] = b
-            if re.fullmatch(r"\d{4}-\d{2}-\d{2}", e):
-                res["end_date"] = e
-            return res
-        fdate = str(doc.get("FILTER_DATE") or "").strip()
-        if fdate:
-            return {"filter_mode": "range", "filter_date": fdate}
+        doc = json.loads(raw_adv)
     except (json.JSONDecodeError, TypeError):
-        pass
-    return {}
+        return {}
+    if not isinstance(doc, dict) or not doc:
+        return {}
+
+    adv: Dict[str, Any] = {}
+    status_map = {
+        "none": "NONE",
+        "unreconciled": "NONE",
+        "reconciled": "R",
+        "void": "V",
+        "follow up": "F",
+        "followup": "F",
+        "duplicate": "D",
+        "all except reconciled": "NONE,V,F,D",
+    }
+    raw_status = str(doc.get("STATUS") or "").strip().lower()
+    if raw_status in status_map:
+        adv["status"] = status_map[raw_status]
+
+    raw_type = str(doc.get("TYPE") or "").upper()
+    if raw_type:
+        types: List[str] = []
+        if "W" in raw_type:
+            types.append("Withdrawal")
+        if "D" in raw_type:
+            types.append("Deposit")
+        if "T" in raw_type or "F" in raw_type:
+            types.append("Transfer")
+        if types:
+            adv["trans_code"] = ",".join(types)
+
+    raw_payee = str(doc.get("PAYEE") or "").strip().lower()
+    if raw_payee and raw_payee in payee_id_by_name:
+        adv["payee_id"] = str(payee_id_by_name[raw_payee])
+
+    raw_cat = str(doc.get("CATEGORY") or "").strip().lower()
+    if raw_cat and raw_cat in cat_id_by_fullname:
+        adv["category_id"] = str(cat_id_by_fullname[raw_cat])
+    if "SUBCATEGORYINCLUDE" in doc:
+        adv["include_subcategories"] = bool(doc.get("SUBCATEGORYINCLUDE"))
+
+    if doc.get("AMOUNT_MIN") is not None:
+        adv["amount_min"] = str(doc["AMOUNT_MIN"])
+    if doc.get("AMOUNT_MAX") is not None:
+        adv["amount_max"] = str(doc["AMOUNT_MAX"])
+    if doc.get("NUMBER"):
+        adv["number"] = str(doc["NUMBER"])
+    if doc.get("NOTES"):
+        adv["notes"] = str(doc["NOTES"])
+
+    raw_tags = doc.get("TAGS")
+    if isinstance(raw_tags, list):
+        for item in raw_tags:
+            if isinstance(item, int) and item > 0:
+                adv["tag_id"] = str(item)
+                break
+
+    if doc.get("COLOR") is not None:
+        try:
+            adv["color_id"] = str(int(doc["COLOR"]))
+        except (ValueError, TypeError):
+            pass
+
+    return adv
+
+
+def _extract_check_filter_defaults(
+    infotable: Dict[str, str],
+    account_group_id: int,
+    use_per_account_filter: bool = True,
+    checking_ranges: Optional[Dict[str, Any]] = None,
+    payee_id_by_name: Optional[Dict[str, int]] = None,
+    cat_id_by_fullname: Optional[Dict[str, int]] = None,
+) -> Dict[str, Any]:
+    """Mirror JournalPanel.cpp loadFilterSettings() & JournalPanel.h FILTER_ID (1=range, 2=picker)."""
+    info_upper = {k.upper(): v for k, v in (infotable or {}).items()}
+    if use_per_account_filter:
+        raw = info_upper.get(f"CHECK_FILTER_DEDICATED_{account_group_id}") or info_upper.get("CHECK_FILTER_ALL")
+    else:
+        raw = info_upper.get("CHECK_FILTER_ALL")
+
+    res: Dict[str, Any] = {}
+    if raw:
+        try:
+            doc = json.loads(raw)
+            if isinstance(doc, dict):
+                fid = doc.get("FILTER_ID")
+                if fid == 2:
+                    res["filter_mode"] = "picker"
+                    b = str(doc.get("FILTER_DATE_BEGIN") or "").strip()
+                    e = str(doc.get("FILTER_DATE_END") or "").strip()
+                    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", b):
+                        res["begin_date"] = b
+                    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", e):
+                        res["end_date"] = e
+                else:
+                    fdate = str(doc.get("FILTER_DATE") or "").strip()
+                    if fdate:
+                        res["filter_mode"] = "range"
+                        res["filter_date"] = fdate
+                        if checking_ranges:
+                            for rng in checking_ranges.get("ranges", []):
+                                if (rng.get("name") or "").strip().lower() == fdate.lower():
+                                    res["begin_date"] = rng.get("start_date", "")
+                                    res["end_date"] = rng.get("end_date", "")
+                                    break
+        except (json.JSONDecodeError, TypeError):
+            pass
+
+    adv = _parse_adv_filter(
+        info_upper.get(f"CHECK_FILTER_ID_ADV_{account_group_id}"),
+        payee_id_by_name or {},
+        cat_id_by_fullname or {},
+    )
+    if adv:
+        res["advanced_filters"] = adv
+    return res
 
 
 def get_bank_accounts_payload(conn) -> Dict[str, Any]:
@@ -87,7 +190,33 @@ def get_bank_accounts_payload(conn) -> Dict[str, Any]:
     settings = load_db_settings(conn)
     cur = conn.cursor()
     view_mode = (settings.get("view_accounts") or "All").strip().lower()
+    use_per_acct = bool(settings.get("use_per_account_filter", True))
     infotable = settings.get("infotable") or {}
+
+    payees: List[Dict[str, Any]] = []
+    payee_id_by_name: Dict[str, int] = {}
+    if _table_exists(cur, "PAYEE_V1"):
+        cur.execute("SELECT PAYEEID, PAYEENAME FROM PAYEE_V1 ORDER BY PAYEENAME COLLATE NOCASE")
+        for r in cur.fetchall():
+            pid = int(r["PAYEEID"])
+            pname = str(r["PAYEENAME"] or "")
+            payees.append({"id": pid, "name": pname})
+            if pname:
+                payee_id_by_name[pname.strip().lower()] = pid
+
+    cat_fullnames = _load_category_fullnames(conn)
+    categories = sorted(
+        [{"id": cid, "name": cname} for cid, cname in cat_fullnames.items()],
+        key=lambda x: x["name"].lower(),
+    )
+    cat_id_by_fullname = {cname.strip().lower(): cid for cid, cname in cat_fullnames.items()}
+
+    tags: List[Dict[str, Any]] = []
+    if _table_exists(cur, "TAG_V1"):
+        cur.execute("SELECT TAGID, TAGNAME FROM TAG_V1 WHERE IFNULL(ACTIVE, 1) = 1 ORDER BY TAGNAME COLLATE NOCASE")
+        tags = [{"id": int(r["TAGID"]), "name": str(r["TAGNAME"] or "")} for r in cur.fetchall()]
+
+    checking_ranges = load_checking_date_ranges(conn)
 
     accounts: List[Dict[str, Any]] = []
     if _table_exists(cur, "ACCOUNTLIST_V1"):
@@ -109,6 +238,8 @@ def get_bank_accounts_payload(conn) -> Dict[str, Any]:
             if view_mode == "favorites" and not fav:
                 continue
             aid = int(r["ACCOUNTID"])
+            stmt_date = str(r["STATEMENTDATE"] or "")[:10]
+            acct_ranges = load_checking_date_ranges(conn, stmt_date) if stmt_date else checking_ranges
             accounts.append(
                 {
                     "id": aid,
@@ -118,35 +249,31 @@ def get_bank_accounts_payload(conn) -> Dict[str, Any]:
                     "currency_id": int(r["CURRENCYID"] or -1),
                     "credit_limit": float(r["CREDITLIMIT"] or 0),
                     "favorite": fav,
-                    "statement_date": str(r["STATEMENTDATE"] or "")[:10],
-                    "saved_defaults": _extract_check_filter_defaults(infotable, aid),
+                    "statement_date": stmt_date,
+                    "saved_defaults": _extract_check_filter_defaults(
+                        infotable,
+                        aid,
+                        use_per_account_filter=use_per_acct,
+                        checking_ranges=acct_ranges,
+                        payee_id_by_name=payee_id_by_name,
+                        cat_id_by_fullname=cat_id_by_fullname,
+                    ),
                 }
             )
-
-    payees: List[Dict[str, Any]] = []
-    if _table_exists(cur, "PAYEE_V1"):
-        cur.execute("SELECT PAYEEID, PAYEENAME FROM PAYEE_V1 ORDER BY PAYEENAME COLLATE NOCASE")
-        payees = [{"id": int(r["PAYEEID"]), "name": str(r["PAYEENAME"] or "")} for r in cur.fetchall()]
-
-    cat_fullnames = _load_category_fullnames(conn)
-    categories = sorted(
-        [{"id": cid, "name": cname} for cid, cname in cat_fullnames.items()],
-        key=lambda x: x["name"].lower(),
-    )
-
-    tags: List[Dict[str, Any]] = []
-    if _table_exists(cur, "TAG_V1"):
-        cur.execute("SELECT TAGID, TAGNAME FROM TAG_V1 WHERE IFNULL(ACTIVE, 1) = 1 ORDER BY TAGNAME COLLATE NOCASE")
-        tags = [{"id": int(r["TAGID"]), "name": str(r["TAGNAME"] or "")} for r in cur.fetchall()]
-
-    checking_ranges = load_checking_date_ranges(conn)
 
     return {
         "section": {
             "id": "bank-all",
             "name": "Bank Accounts",
             "icon": "/static/icons/SAVINGS_NORMAL.svg",
-            "saved_defaults": _extract_check_filter_defaults(infotable, -5),
+            "saved_defaults": _extract_check_filter_defaults(
+                infotable,
+                -5,
+                use_per_account_filter=use_per_acct,
+                checking_ranges=checking_ranges,
+                payee_id_by_name=payee_id_by_name,
+                cat_id_by_fullname=cat_id_by_fullname,
+            ),
         },
         "accounts": accounts,
         "lookups": {

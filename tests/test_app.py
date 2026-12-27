@@ -1376,3 +1376,92 @@ def test_bank_account_viewer_columns_filters_sorting_coloring_and_modal(tmp_path
     assert det["attachments"] == ["Receipt"]
     assert det["custom_fields"] == [{"name": "InvoiceRef", "value": "INV-XYZ"}]
     assert client.get("/api/transactions/999999").status_code == 404
+
+
+def test_account_viewer_saved_filter_restoration_and_escape_html(tmp_path, monkeypatch):
+    import json
+    from sqlcipher3 import dbapi2 as sqlcipher
+    from app.db import reset_active_mmb_path
+
+    # 1. Verify escapeHtml is defined in index.html so renderAccountGrid/openTrxModal never throw ReferenceError
+    idx_html = (Path(__file__).resolve().parent.parent / "app" / "templates" / "index.html").read_text(encoding="utf-8")
+    assert "function escapeHtml(" in idx_html
+
+    # 2. Build MMB with CHECK_FILTER_DEDICATED_<id>, CHECK_FILTER_ALL, STATEMENTDATE, and CHECK_FILTER_ID_ADV_<id>
+    reset_active_mmb_path()
+    mmb_path = tmp_path / "filter_restore.mmb"
+    create_sample_db(str(mmb_path), "pass123", compat=4, force=True)
+    conn = sqlcipher.connect(str(mmb_path))
+    conn.execute("PRAGMA key = 'pass123';")
+    conn.execute("UPDATE ACCOUNTLIST_V1 SET STATEMENTDATE = '2026-04-15' WHERE ACCOUNTID = 1")
+    conn.execute(
+        "INSERT INTO INFOTABLE_V1 (INFOID, INFONAME, INFOVALUE) VALUES (200, 'CHECK_FILTER_DEDICATED_1', ?)",
+        (json.dumps({"FILTER_ID": 1, "FILTER_NAME": "Date Range", "FILTER_DATE": "From statement", "FILTER_DATE_BEGIN": "", "FILTER_DATE_END": ""}),),
+    )
+    conn.execute(
+        "INSERT INTO INFOTABLE_V1 (INFOID, INFONAME, INFOVALUE) VALUES (201, 'CHECK_FILTER_ALL', ?)",
+        (json.dumps({"FILTER_ID": 2, "FILTER_NAME": "Date Picker", "FILTER_DATE": "", "FILTER_DATE_BEGIN": "2026-01-01", "FILTER_DATE_END": "2026-03-31"}),),
+    )
+    conn.execute(
+        "INSERT INTO INFOTABLE_V1 (INFOID, INFONAME, INFOVALUE) VALUES (202, 'CHECK_FILTER_ID_ADV_1', ?)",
+        (json.dumps({
+            "STATUS": "Reconciled",
+            "TYPE": "W",
+            "PAYEE": "Fresh Market",
+            "CATEGORY": "Food:Groceries",
+            "SUBCATEGORYINCLUDE": True,
+            "AMOUNT_MIN": 10.0,
+            "AMOUNT_MAX": 500.0,
+            "NUMBER": "CHK-1",
+            "NOTES": "Weekly",
+            "TAGS": [1],
+            "COLOR": 2,
+        }),),
+    )
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setenv("MMB_PATH", str(mmb_path))
+    monkeypatch.delenv("MMEX_INI_PATH", raising=False)
+    SESSIONS.clear()
+
+    client = TestClient(app)
+    assert client.post("/api/login", json={"password": "pass123"}).status_code == 200
+
+    # With USE_PER_ACCOUNT_FILTER=True (default), account 1 uses CHECK_FILTER_DEDICATED_1 (FILTER_ID=1 -> range + STATEMENTDATE)
+    ba = client.get("/api/bank-accounts").json()
+    acct1 = next(a for a in ba["accounts"] if a["id"] == 1)
+    sd1 = acct1["saved_defaults"]
+    assert sd1["filter_mode"] == "range"
+    assert sd1["filter_date"] == "From statement"
+    assert sd1["begin_date"] == "2026-04-15"
+    assert sd1["end_date"] == ""
+    adv = sd1["advanced_filters"]
+    assert adv["status"] == "R"
+    assert adv["trans_code"] == "Withdrawal"
+    assert adv["include_subcategories"] is True
+    assert adv["amount_min"] == "10.0"
+    assert adv["amount_max"] == "500.0"
+    assert adv["number"] == "CHK-1"
+    assert adv["notes"] == "Weekly"
+    assert adv["tag_id"] == "1"
+    assert adv["color_id"] == "2"
+
+    # Section bank-all falls back to CHECK_FILTER_ALL (FILTER_ID=2 -> picker)
+    sec_sd = ba["section"]["saved_defaults"]
+    assert sec_sd["filter_mode"] == "picker"
+    assert sec_sd["begin_date"] == "2026-01-01"
+    assert sec_sd["end_date"] == "2026-03-31"
+
+    # With USE_PER_ACCOUNT_FILTER=0 in SETTING_V1, account 1 uses CHECK_FILTER_ALL instead of CHECK_FILTER_DEDICATED_1
+    conn2 = sqlcipher.connect(str(mmb_path))
+    conn2.execute("PRAGMA key = 'pass123';")
+    conn2.execute("CREATE TABLE IF NOT EXISTS SETTING_V1 (SETTINGID INT, SETTINGNAME TEXT, SETTINGVALUE TEXT)")
+    conn2.execute("INSERT INTO SETTING_V1 VALUES (1, 'USE_PER_ACCOUNT_FILTER', '0')")
+    conn2.commit()
+    conn2.close()
+
+    ba2 = client.get("/api/bank-accounts").json()
+    acct1_shared = next(a for a in ba2["accounts"] if a["id"] == 1)
+    assert acct1_shared["saved_defaults"]["filter_mode"] == "picker"
+    assert acct1_shared["saved_defaults"]["begin_date"] == "2026-01-01"

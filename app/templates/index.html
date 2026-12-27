@@ -436,7 +436,7 @@
         </div>
       </div>
       <div class="mmex-modal-foot">
-        <button type="button" class="btn-tree-toggle" onclick="resetAccountFilter(); closeAccountFilterModal();">Reset</button>
+        <button type="button" class="btn-tree-toggle" onclick="resetAccountFilter(true); closeAccountFilterModal();">Reset</button>
         <button type="button" class="btn-tree-toggle" onclick="closeAccountFilterModal()">Cancel</button>
         <button type="button" class="btn-open" onclick="applyAccountFilter()">Apply</button>
       </div>
@@ -1471,8 +1471,18 @@
     }
 
     // ===== Read-Only Account Transactions Viewer =====
+    function escapeHtml(str) {
+      return String(str == null ? '' : str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
     let acctState = {
       target: null,
+      savedDefaults: {},
       page: 1,
       pageSize: 200,
       totalPages: 1,
@@ -1606,6 +1616,7 @@
       });
       closeAcctPeriodMenu();
       if (reload) {
+        saveAccountPrefs();
         acctState.page = 1;
         loadAccountTransactions();
       }
@@ -1615,6 +1626,7 @@
       acctState.activePresetId = '';
       document.getElementById('acct-period-label').textContent = 'Custom';
       document.querySelectorAll('#acct-period-menu .period-item').forEach(el => el.classList.remove('active'));
+      saveAccountPrefs();
       acctState.page = 1;
       loadAccountTransactions();
     }
@@ -1622,6 +1634,7 @@
     function onAcctSearchInput() {
       clearTimeout(acctState.searchTimer);
       acctState.searchTimer = setTimeout(() => {
+        saveAccountPrefs();
         acctState.page = 1;
         loadAccountTransactions();
       }, 220);
@@ -1682,24 +1695,78 @@
       };
       updateFilterIcon();
       closeAccountFilterModal();
+      saveAccountPrefs();
       acctState.page = 1;
       loadAccountTransactions();
     }
 
-    function resetAccountFilter() {
-      acctState.filters = {
+    function emptyAcctFilters() {
+      return {
         status: '', trans_code: '', payee_id: '', category_id: '', include_subcategories: false,
         amount_min: '', amount_max: '', number: '', notes: '', tag_id: '', color_id: '',
       };
+    }
+
+    function saveAccountPrefs() {
+      if (!acctState.target) return;
+      const state = {
+        preset_id: acctState.activePresetId,
+        period_label: document.getElementById('acct-period-label').textContent,
+        begin_date: document.getElementById('acct-begin-date').value,
+        end_date: document.getElementById('acct-end-date').value,
+        search: document.getElementById('acct-search-input').value,
+        filters: acctState.filters,
+        sortCol: acctState.sortCol,
+        sortAsc: acctState.sortAsc,
+        sortCol2: acctState.sortCol2,
+        sortAsc2: acctState.sortAsc2,
+      };
+      try {
+        localStorage.setItem(`mmex_acct_prefs:${activeDbFilename}:${acctState.target}`, JSON.stringify(state));
+      } catch (err) {}
+    }
+
+    function applyAccountDefaults(sd) {
+      const defaults = sd || {};
+      acctState.filters = Object.assign(emptyAcctFilters(), defaults.advanced_filters || {});
       document.getElementById('acct-search-input').value = '';
-      const firstId = Object.keys(acctState.rangesById)[0];
-      if (firstId) selectAcctPeriodRange(firstId, false);
-      else {
-        document.getElementById('acct-begin-date').value = '';
-        document.getElementById('acct-end-date').value = '';
-        document.getElementById('acct-period-label').textContent = 'All';
-      }
       updateFilterIcon();
+
+      if (defaults.filter_mode === 'picker') {
+        acctState.activePresetId = '';
+        document.getElementById('acct-begin-date').value = defaults.begin_date || '';
+        document.getElementById('acct-end-date').value = defaults.end_date || '';
+        document.getElementById('acct-period-label').textContent = 'Custom';
+        document.querySelectorAll('#acct-period-menu .period-item').forEach(el => el.classList.remove('active'));
+      } else if (defaults.filter_date && acctState.rangesByName[defaults.filter_date.toLowerCase()]) {
+        selectAcctPeriodRange(acctState.rangesByName[defaults.filter_date.toLowerCase()].id, false);
+        if (defaults.begin_date !== undefined) document.getElementById('acct-begin-date').value = defaults.begin_date || '';
+        if (defaults.end_date !== undefined) document.getElementById('acct-end-date').value = defaults.end_date || '';
+      } else if (defaults.filter_date) {
+        acctState.activePresetId = '';
+        document.getElementById('acct-period-label').textContent = defaults.filter_date;
+        document.getElementById('acct-begin-date').value = defaults.begin_date || '';
+        document.getElementById('acct-end-date').value = defaults.end_date || '';
+      } else {
+        const firstId = Object.keys(acctState.rangesById)[0];
+        if (firstId) selectAcctPeriodRange(firstId, false);
+        else {
+          document.getElementById('acct-begin-date').value = '';
+          document.getElementById('acct-end-date').value = '';
+          document.getElementById('acct-period-label').textContent = 'All';
+        }
+      }
+    }
+
+    function resetAccountFilter(clearToAll = false) {
+      if (acctState.target) {
+        try { localStorage.removeItem(`mmex_acct_prefs:${activeDbFilename}:${acctState.target}`); } catch (err) {}
+      }
+      acctState.sortCol = null;
+      acctState.sortAsc = null;
+      acctState.sortCol2 = null;
+      acctState.sortAsc2 = null;
+      applyAccountDefaults(clearToAll ? {} : acctState.savedDefaults);
       acctState.page = 1;
       loadAccountTransactions();
     }
@@ -1707,6 +1774,7 @@
     async function selectAccountView(target, savedDefaults) {
       showAccountPane();
       acctState.target = target;
+      acctState.savedDefaults = savedDefaults || {};
       acctState.page = 1;
       acctState.sortCol = null;
       acctState.sortAsc = null;
@@ -1714,24 +1782,35 @@
       acctState.sortAsc2 = null;
       acctState.selectedId = null;
       document.getElementById('acct-view-trx-btn').disabled = true;
-      acctState.filters = {
-        status: '', trans_code: '', payee_id: '', category_id: '', include_subcategories: false,
-        amount_min: '', amount_max: '', number: '', notes: '', tag_id: '', color_id: '',
-      };
-      document.getElementById('acct-search-input').value = '';
-      updateFilterIcon();
 
-      // Apply DB saved filter defaults if present (CHECK_FILTER_DEDICATED_<id>)
-      const sd = savedDefaults || {};
-      if (sd.filter_mode === 'picker') {
-        document.getElementById('acct-begin-date').value = sd.begin_date || '';
-        document.getElementById('acct-end-date').value = sd.end_date || '';
-        document.getElementById('acct-period-label').textContent = 'Custom';
-      } else if (sd.filter_date && acctState.rangesByName[sd.filter_date.toLowerCase()]) {
-        selectAcctPeriodRange(acctState.rangesByName[sd.filter_date.toLowerCase()].id, false);
-      } else {
-        const firstId = Object.keys(acctState.rangesById)[0];
-        if (firstId) selectAcctPeriodRange(firstId, false);
+      let restoredLocal = false;
+      try {
+        const raw = localStorage.getItem(`mmex_acct_prefs:${activeDbFilename}:${target}`);
+        if (raw) {
+          const st = JSON.parse(raw);
+          if (st && typeof st === 'object') {
+            acctState.filters = Object.assign(emptyAcctFilters(), st.filters || {});
+            document.getElementById('acct-search-input').value = st.search || '';
+            updateFilterIcon();
+            if (st.preset_id && acctState.rangesById[st.preset_id]) {
+              selectAcctPeriodRange(st.preset_id, false);
+            } else {
+              acctState.activePresetId = '';
+              document.getElementById('acct-period-label').textContent = st.period_label || 'Custom';
+              document.getElementById('acct-begin-date').value = st.begin_date || '';
+              document.getElementById('acct-end-date').value = st.end_date || '';
+            }
+            if (st.sortCol !== undefined) acctState.sortCol = st.sortCol;
+            if (st.sortAsc !== undefined) acctState.sortAsc = st.sortAsc;
+            if (st.sortCol2 !== undefined) acctState.sortCol2 = st.sortCol2;
+            if (st.sortAsc2 !== undefined) acctState.sortAsc2 = st.sortAsc2;
+            restoredLocal = true;
+          }
+        }
+      } catch (err) {}
+
+      if (!restoredLocal) {
+        applyAccountDefaults(acctState.savedDefaults);
       }
       await loadAccountTransactions();
     }
@@ -1752,6 +1831,7 @@
         acctState.sortCol = colId;
         acctState.sortAsc = true;
       }
+      saveAccountPrefs();
       acctState.page = 1;
       loadAccountTransactions();
     }
