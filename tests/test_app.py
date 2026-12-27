@@ -1100,3 +1100,105 @@ def test_collapsible_categories_and_nested_drilldown_reports(auth_client, tmp_pa
     b_html = render_native_report(bconn, "budget-performance")
     assert "/api/reports/native/transaction-details?category_id=6&amp;include_subcategories=true" in b_html
     bconn.close()
+
+
+def test_mmex_v195_sort_group_colors_balance_clamp_and_chart_sizing(tmp_path):
+    from app.html_builder import build_mmex_chart
+    from app.native_reports import render_transaction_details
+
+    # 1. Chart sizing mirrors htmlbuilder.cpp: 70% when <5 labels, 95% when >=5, height='auto'
+    cfg_small = build_mmex_chart("STACKEDBARLINE", [{"name": "A", "type": "column", "data": [10]}], labels=["2026"])
+    assert cfg_small["chart"]["width"] == "70%"
+    assert cfg_small["chart"]["height"] == "auto"
+
+    cfg_large = build_mmex_chart(
+        "BARLINE",
+        [{"name": "A", "type": "column", "data": [1, 2, 3, 4, 5]}],
+        labels=["M1", "M2", "M3", "M4", "M5"],
+    )
+    assert cfg_large["chart"]["width"] == "95%"
+    assert cfg_large["chart"]["height"] == "auto"
+
+    # 2. In-memory DB testing:
+    # - Transaction Details ascending sort + TRANSACTION_USE_DATE_TIME
+    # - Single-item level-0 category still wrapped in tr.toggle + tr.xtoggle + #428bca hyperlink color
+    # - Summary of Accounts Yearly clamps future end_date to today (1 bar/row), honors INITIALDATE,
+    #   hides zero-only columns, formats 2026 / 2026 December, and includes Investment stock + Assets
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    today_d = date.today()
+    today_iso = today_d.isoformat()
+    next_year_iso = f"{today_d.year + 1}-01-11"
+
+    conn.executescript(
+        f"""
+        CREATE TABLE INFOTABLE_V1 (INFOID INT, INFONAME TEXT, INFOVALUE TEXT);
+        CREATE TABLE SETTING_V1 (SETTINGID INT, SETTINGNAME TEXT, SETTINGVALUE TEXT);
+        CREATE TABLE CURRENCYFORMATS_V1 (CURRENCYID INT, CURRENCYNAME TEXT, PFX_SYMBOL TEXT, SFX_SYMBOL TEXT, DECIMAL_POINT TEXT, GROUP_SEPARATOR TEXT, SCALE INT, BASECONVRATE REAL);
+        CREATE TABLE ACCOUNTLIST_V1 (ACCOUNTID INT, ACCOUNTNAME TEXT, ACCOUNTTYPE TEXT, STATUS TEXT, INITIALBAL REAL, INITIALDATE TEXT, CURRENCYID INT, FAVORITEACCT TEXT);
+        CREATE TABLE PAYEE_V1 (PAYEEID INT, PAYEENAME TEXT);
+        CREATE TABLE CATEGORY_V1 (CATEGID INT, CATEGNAME TEXT, PARENTID INT);
+        CREATE TABLE CHECKINGACCOUNT_V1 (TRANSID INT, ACCOUNTID INT, TOACCOUNTID INT, PAYEEID INT, TRANSCODE TEXT, TRANSAMOUNT REAL, TOTRANSAMOUNT REAL, STATUS TEXT, CATEGID INT, TRANSDATE TEXT, TRANSACTIONNUMBER TEXT, NOTES TEXT, DELETEDTIME TEXT);
+        CREATE TABLE STOCK_V1 (STOCKID INT, HELDAT INT, STOCKNAME TEXT, SYMBOL TEXT, NUMSHARES REAL, PURCHASEDATE TEXT, PURCHASEPRICE REAL, CURRENTPRICE REAL);
+        CREATE TABLE STOCKHISTORY_V1 (HISTID INT, SYMBOL TEXT, DATE TEXT, VALUE REAL, UPDTYPE INT);
+        CREATE TABLE ASSETS_V1 (ASSETID INT, STARTDATE TEXT, ASSETNAME TEXT, VALUE REAL, VALUECHANGE TEXT, VALUECHANGERATE REAL, CURRENCYID INT);
+
+        INSERT INTO INFOTABLE_V1 VALUES (1, 'BASECURRENCYID', '1'), (2, 'DATEFORMAT', '%Y-%m-%d');
+        INSERT INTO SETTING_V1 VALUES (1, 'TRANSACTION_USE_DATE_TIME', '1');
+        INSERT INTO CURRENCYFORMATS_V1 VALUES (1, 'ZAR', 'R', '', '.', ' ', 100, 1.0);
+        INSERT INTO ACCOUNTLIST_V1 VALUES (1, 'Main', 'Checking', 'Open', 1000.0, '{today_d.year}-01-01', 1, 'TRUE');
+        INSERT INTO ACCOUNTLIST_V1 VALUES (2, 'Zero Empty', 'Term', 'Open', 0.0, '{today_d.year}-01-01', 1, 'FALSE');
+        INSERT INTO ACCOUNTLIST_V1 VALUES (3, 'Brokerage', 'Investment', 'Open', 500.0, '{today_d.year}-01-01', 1, 'FALSE');
+        INSERT INTO PAYEE_V1 VALUES (1, 'Employer'), (2, 'SoloShop');
+        INSERT INTO CATEGORY_V1 VALUES (1, 'Salary', -1), (2, 'SoloCat', -1);
+        INSERT INTO CHECKINGACCOUNT_V1 VALUES (10, 1, -1, 1, 'Deposit', 200.0, 200.0, 'R', 1, '{today_d.year}-01-05T14:00:00', '', 'Later same day', '');
+        INSERT INTO CHECKINGACCOUNT_V1 VALUES (11, 1, -1, 1, 'Deposit', 100.0, 100.0, 'R', 1, '{today_d.year}-01-05T09:00:00', '', 'Earlier same day', '');
+        INSERT INTO CHECKINGACCOUNT_V1 VALUES (12, 1, -1, 2, 'Withdrawal', 50.0, 50.0, 'R', 2, '{today_d.year}-02-10T10:00:00', '', 'Solo item', '');
+        INSERT INTO STOCK_V1 VALUES (1, 3, 'Acme Corp', 'ACME', 10.0, '{today_d.year}-01-01', 20.0, 25.0);
+        INSERT INTO STOCKHISTORY_V1 VALUES (1, 'ACME', '{today_d.year}-06-01', 30.0, 1);
+        INSERT INTO ASSETS_V1 VALUES (1, '{today_d.year}-01-01', 'Car', 400.0, 'None', 0.0, 1);
+        """
+    )
+
+    # Transaction Details ascending sort (09:00 #11 before 14:00 #10) + sorttable_customkey
+    td_html = render_transaction_details(conn, category_id=1)
+    assert td_html.index("trans_id=11") < td_html.index("trans_id=10")
+    assert "sorttable_customkey='11'" in td_html
+    assert f"sorttable_customkey='{today_d.year}-01-05'" in td_html
+
+    # Single-item level-0 category SoloCat is still wrapped in tr.toggle + tr.xtoggle, and uses #428bca
+    cat_html = render_native_report(conn, "categories-summary", chart="hide")
+    assert "tr.toggle td a { cursor: pointer; color: #428bca;" in cat_html
+    assert "color: #1e293b" not in cat_html
+    assert "class='toggle' data-row-id='2.' data-row-pid='0.'" in cat_html
+    assert "class='xtoggle' data-row-id='2.' data-row-pid='2.'" in cat_html
+
+    # Summary of Accounts Yearly with end_date in next year clamps to today -> only 1 year row & 1 bar!
+    sa_yearly = render_native_report(
+        conn,
+        "summary-accounts-yearly",
+        begin_date=f"{today_d.year}-12-01",
+        end_date=next_year_iso,
+        chart="show",
+    )
+    assert f'"{today_d.year}"' in sa_yearly
+    assert f'"{today_d.year + 1}"' not in sa_yearly
+    assert f">{today_d.year}</td>" in sa_yearly
+    assert ">Term</th>" not in sa_yearly  # zero-only column hidden
+    assert ">Investment</th>" in sa_yearly
+    assert ">Asset</th>" in sa_yearly
+    # Checking: 1000 + 200 + 100 - 50 = 1250; Investment: 500 + 10*30 = 800; Asset: 400 -> Total = 2 450.00
+    assert "2 450.00" in sa_yearly
+    assert '"width": "70%"' in sa_yearly
+
+    # Summary of Accounts Monthly formats 'YYYY Month' with sorttable_customkey
+    sa_monthly = render_native_report(
+        conn,
+        "summary-accounts-monthly",
+        begin_date=today_iso,
+        end_date=next_year_iso,
+        chart="hide",
+    )
+    import calendar
+    expected_label = f"{today_d.year} {calendar.month_name[today_d.month]}"
+    assert expected_label in sa_monthly

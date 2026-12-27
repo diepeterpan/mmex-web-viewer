@@ -1,6 +1,7 @@
 import calendar
 import html
 import json
+import math
 import re
 from bisect import bisect_left
 from collections import defaultdict
@@ -15,8 +16,11 @@ from app.html_builder import (
     COLOR_DELTA,
     COLOR_PERF,
     build_mmex_chart,
+    date_cell,
     format_currency,
     format_date_heading,
+    money_cell,
+    month_cell,
     render_report_document,
     render_table,
 )
@@ -81,18 +85,23 @@ def _add_months(d: date, months: int) -> date:
     return date(year, month, min(d.day, calendar.monthrange(year, month)[1]))
 
 
-def _resolve_accounts(conn, account_filter: Optional[str]) -> Tuple[List[int], str]:
+def _resolve_accounts(
+    conn,
+    account_filter: Optional[str],
+    include_investment: bool = False,
+) -> Tuple[List[int], str]:
     """Resolve account filter ('all', 'open', 'favorites', or account_id) -> (account_ids, label)."""
     cur = conn.cursor()
     if not _table_exists(cur, "ACCOUNTLIST_V1"):
         return [], "All Accounts"
 
+    inv_clause = "" if include_investment else " AND ACCOUNTTYPE != 'Investment'"
     mode = (account_filter or "all").strip().lower()
     if mode == "favorites":
-        cur.execute("SELECT ACCOUNTID FROM ACCOUNTLIST_V1 WHERE STATUS = 'Open' AND ACCOUNTTYPE != 'Investment' AND UPPER(FAVORITEACCT) = 'TRUE'")
+        cur.execute(f"SELECT ACCOUNTID FROM ACCOUNTLIST_V1 WHERE STATUS = 'Open'{inv_clause} AND UPPER(FAVORITEACCT) = 'TRUE'")
         return [int(r["ACCOUNTID"]) for r in cur.fetchall()], "Favorite Accounts"
     if mode == "open":
-        cur.execute("SELECT ACCOUNTID FROM ACCOUNTLIST_V1 WHERE STATUS = 'Open' AND ACCOUNTTYPE != 'Investment'")
+        cur.execute(f"SELECT ACCOUNTID FROM ACCOUNTLIST_V1 WHERE STATUS = 'Open'{inv_clause}")
         return [int(r["ACCOUNTID"]) for r in cur.fetchall()], "Open Accounts"
     if mode.isdigit():
         aid = int(mode)
@@ -101,7 +110,7 @@ def _resolve_accounts(conn, account_filter: Optional[str]) -> Tuple[List[int], s
         if row:
             return [int(row["ACCOUNTID"])], str(row["ACCOUNTNAME"])
 
-    cur.execute("SELECT ACCOUNTID FROM ACCOUNTLIST_V1 WHERE STATUS != 'Closed' AND ACCOUNTTYPE != 'Investment'")
+    cur.execute(f"SELECT ACCOUNTID FROM ACCOUNTLIST_V1 WHERE STATUS != 'Closed'{inv_clause}")
     return [int(r["ACCOUNTID"]) for r in cur.fetchall()], "All Accounts"
 
 
@@ -619,7 +628,7 @@ def _flow_report(
         title = f"Cash Flow - Daily ({months} months)"
 
     chart_cfg = build_mmex_chart(
-        "LINE_DATETIME" if mode != "monthly" else "LINE",
+        "LINE_DATETIME",
         [{"name": "Projected Balance", "data": series}],
         labels=labels,
         colors=["#1e90ff"],
@@ -747,13 +756,15 @@ def _categories_monthly_over_time(
                     begin_date=ms,
                     end_date=me,
                 )
-                cell_parts.append(f"<td class='money'><a class='drill-link' href='{html.escape(m_url)}'>{formatted}</a></td>")
+                cell_parts.append(
+                    f"<td class='money' sorttable_customkey='{v:.6f}'><a class='drill-link' href='{html.escape(m_url)}'>{formatted}</a></td>"
+                )
             else:
-                cell_parts.append(f"<td class='money'>{formatted}</td>")
+                cell_parts.append(money_cell(v, base_cur))
         cells = "".join(cell_parts)
         trs.append(
             f"<tr><td>{cat_cell}</td>{cells}"
-            f"<td class='money'><strong>{html.escape(format_currency(overall, base_cur))}</strong></td></tr>"
+            f"{money_cell(overall, base_cur, bold=True)}</tr>"
         )
         for i, v in enumerate(vals):
             if v > 0:
@@ -933,19 +944,20 @@ def _categories_report(
         row_id = f"{row_pid}{cid}." if row_pid != "0." else f"{cid}."
         indent = "&nbsp;&nbsp;&nbsp;&nbsp;" * level
         has_children = _has_visible_child(cid)
+        is_group = (level == 0) or has_children
 
-        if has_children:
+        if is_group:
             trs.append(
                 f"<tr class='toggle' data-row-id='{row_id}' data-row-pid='{row_pid}'>"
                 f"<td>{indent}<a>+&nbsp;{html.escape(name)}</a></td>"
                 f"<td></td>"
-                f"<td class='money'><strong>{html.escape(format_currency(sub, base_cur))}</strong></td></tr>"
+                f"{money_cell(sub, base_cur)}</tr>"
             )
 
         if abs(direct) >= 1e-9:
-            leaf_indent = f"{indent}&nbsp;&nbsp;&nbsp;&nbsp;" if has_children else indent
-            leaf_pid = row_id if has_children else row_pid
-            cls_attr = " class='xtoggle'" if (level > 0 or has_children) else ""
+            leaf_indent = f"{indent}&nbsp;&nbsp;&nbsp;&nbsp;" if is_group else indent
+            leaf_pid = row_id if is_group else row_pid
+            cls_attr = " class='xtoggle'" if (level > 0 or is_group) else ""
             drill_url = _build_drilldown_url(
                 category_id=cid,
                 account=account_filter,
@@ -956,7 +968,7 @@ def _categories_report(
             trs.append(
                 f"<tr{cls_attr} data-row-id='{row_id}' data-row-pid='{leaf_pid}'>"
                 f"<td>{leaf_indent}<a class='drill-link' href='{html.escape(drill_url)}'>{html.escape(name)}</a></td>"
-                f"<td class='money'>{html.escape(format_currency(direct, base_cur))}</td>"
+                f"{money_cell(direct, base_cur)}"
                 f"<td></td></tr>"
             )
 
@@ -1155,11 +1167,11 @@ def _income_vs_expenses(
             diff_vals.append(round(net, 2))
             cum_vals.append(round(cum, 2))
             trs.append(
-                f"<tr><td>{html.escape(p)}</td>"
-                f"<td class='money'>{html.escape(format_currency(inc, base_cur))}</td>"
-                f"<td class='money'>{html.escape(format_currency(-exp if exp else 0.0, base_cur))}</td>"
-                f"<td class='money'>{html.escape(format_currency(net, base_cur))}</td>"
-                f"<td class='money'>{html.escape(format_currency(cum, base_cur))}</td></tr>"
+                f"<tr><td sorttable_customkey='{html.escape(p)}'>{html.escape(p)}</td>"
+                f"{money_cell(inc, base_cur)}"
+                f"{money_cell(-exp if exp else 0.0, base_cur)}"
+                f"{money_cell(net, base_cur)}"
+                f"{money_cell(cum, base_cur)}</tr>"
             )
         tfoot = (
             f"<tfoot><tr class='success'><td><strong>Total</strong></td>"
@@ -1361,9 +1373,9 @@ def _payees_report(conn, begin_date: Optional[str], end_date: Optional[str], sho
             p_cell = html.escape(pname)
         trs.append(
             f"<tr><td>{p_cell}</td>"
-            f"<td class='money'>{html.escape(format_currency(vals[0], base_cur))}</td>"
-            f"<td class='money'>{html.escape(format_currency(-vals[1] if vals[1] else 0.0, base_cur))}</td>"
-            f"<td class='money'>{html.escape(format_currency(vals[0] - vals[1], base_cur))}</td></tr>"
+            f"{money_cell(vals[0], base_cur)}"
+            f"{money_cell(-vals[1] if vals[1] else 0.0, base_cur)}"
+            f"{money_cell(vals[0] - vals[1], base_cur)}</tr>"
         )
     tfoot = (
         f"<tfoot><tr class='success'><td><strong>Total</strong></td>"
@@ -1391,6 +1403,156 @@ def _payees_report(conn, begin_date: Optional[str], end_date: Optional[str], sho
     )
 
 
+def _compute_stock_account_balance(conn, account_id: int, is_open: bool, cp_iso: str) -> float:
+    """Compute Investment account stock market balance at cp_iso matching StockModel::calculate_account_balance."""
+    cur = conn.cursor()
+    if not _table_exists(cur, "STOCK_V1"):
+        return 0.0
+    cur.execute(
+        "SELECT STOCKID, SYMBOL, NUMSHARES, PURCHASEDATE, PURCHASEPRICE FROM STOCK_V1 WHERE HELDAT = ?",
+        (account_id,),
+    )
+    stocks = cur.fetchall()
+    if not stocks:
+        return 0.0
+
+    hist_by_sym: Dict[str, List[Tuple[str, float]]] = defaultdict(list)
+    if _table_exists(cur, "STOCKHISTORY_V1"):
+        cur.execute("SELECT SYMBOL, DATE, VALUE FROM STOCKHISTORY_V1 ORDER BY SYMBOL, DATE DESC")
+        for hr in cur.fetchall():
+            d_str = str(hr["DATE"] or "")[:10]
+            if re.fullmatch(r"\d{4}-\d{2}-\d{2}", d_str):
+                hist_by_sym[str(hr["SYMBOL"] or "")].append((d_str, float(hr["VALUE"] or 0)))
+
+    has_links = _table_exists(cur, "TRANSLINK_V1") and _table_exists(cur, "SHAREINFO_V1")
+    total = 0.0
+    for st in stocks:
+        sid = int(st["STOCKID"])
+        sym = str(st["SYMBOL"] or "")
+        pdate = str(st["PURCHASEDATE"] or "")[:10]
+        pprice = float(st["PURCHASEPRICE"] or 0)
+        prev_date: Optional[str] = None
+        prev_price = 0.0
+        next_date: Optional[str] = None
+        for hd, hval in hist_by_sym.get(sym, []):
+            if hd == cp_iso:
+                prev_date, prev_price, next_date = hd, hval, hd
+                break
+            if hd < cp_iso:
+                prev_date, prev_price = hd, hval
+                break
+            next_date = hd
+        if prev_date is None and pdate and pdate <= cp_iso:
+            prev_date, prev_price = pdate, pprice
+        if next_date is None and is_open:
+            next_date = prev_date
+        if prev_date is None or next_date is None:
+            continue
+        if pdate and (prev_date < pdate or next_date < pdate):
+            continue
+
+        num_shares = 0.0
+        linked = False
+        if has_links:
+            cur.execute(
+                """
+                SELECT si.SHARENUMBER
+                FROM TRANSLINK_V1 tl
+                JOIN CHECKINGACCOUNT_V1 t ON t.TRANSID = tl.CHECKINGACCOUNTID
+                JOIN SHAREINFO_V1 si ON si.CHECKINGACCOUNTID = tl.CHECKINGACCOUNTID
+                WHERE tl.LINKTYPE = 'Stock' AND tl.LINKRECORDID = ?
+                  AND IFNULL(t.DELETEDTIME, '') = '' AND substr(t.TRANSDATE, 1, 10) <= ?
+                """,
+                (sid, cp_iso),
+            )
+            link_rows = cur.fetchall()
+            if link_rows:
+                linked = True
+                num_shares = sum(float(lr["SHARENUMBER"] or 0) for lr in link_rows)
+        if not linked and (not pdate or pdate <= cp_iso):
+            num_shares = float(st["NUMSHARES"] or 0)
+        total += num_shares * prev_price
+    return total
+
+
+def _compute_assets_balance(conn, cp_iso: str, rate_resolver: _CurrencyRateResolver) -> float:
+    """Compute total ASSETS_V1 value at cp_iso matching AssetModel::get_data_value_date."""
+    cur = conn.cursor()
+    if not _table_exists(cur, "ASSETS_V1"):
+        return 0.0
+    cur.execute(
+        "SELECT ASSETID, STARTDATE, VALUE, VALUECHANGE, VALUECHANGERATE, CURRENCYID FROM ASSETS_V1"
+    )
+    assets = cur.fetchall()
+    if not assets:
+        return 0.0
+    has_links = _table_exists(cur, "TRANSLINK_V1")
+    cp_d = date.fromisoformat(cp_iso)
+    total = 0.0
+    for ar in assets:
+        sdate_str = str(ar["STARTDATE"] or "")[:10]
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", sdate_str) and cp_iso < sdate_str:
+            continue
+        change_type = str(ar["VALUECHANGE"] or "None")
+        daily_rate = float(ar["VALUECHANGERATE"] or 0) / 36500.0
+        cid = int(ar["CURRENCYID"] or -1) if "CURRENCYID" in ar.keys() and ar["CURRENCYID"] is not None else -1
+        rate = rate_resolver.get_rate(cid, cp_iso)
+
+        def _apply_change(val: float, from_d: date, to_d: date) -> float:
+            days = (to_d - from_d).days
+            if change_type == "Appreciates":
+                return val * math.exp(daily_rate * days)
+            if change_type == "Depreciates":
+                return val * math.exp(-daily_rate * days)
+            return val
+
+        linked_rows = []
+        if has_links:
+            cur.execute(
+                """
+                SELECT t.ACCOUNTID, t.TOACCOUNTID, t.TRANSCODE, t.TRANSAMOUNT, t.TOTRANSAMOUNT,
+                       substr(t.TRANSDATE, 1, 10) AS TDATE, a.CURRENCYID AS ACUR
+                FROM TRANSLINK_V1 tl
+                JOIN CHECKINGACCOUNT_V1 t ON t.TRANSID = tl.CHECKINGACCOUNTID
+                LEFT JOIN ACCOUNTLIST_V1 a ON a.ACCOUNTID = t.ACCOUNTID
+                WHERE tl.LINKTYPE = 'Asset' AND tl.LINKRECORDID = ?
+                  AND IFNULL(t.DELETEDTIME, '') = '' AND substr(t.TRANSDATE, 1, 10) <= ?
+                ORDER BY substr(t.TRANSDATE, 1, 10) ASC, t.TRANSID ASC
+                """,
+                (int(ar["ASSETID"]), cp_iso),
+            )
+            linked_rows = cur.fetchall()
+
+        if linked_rows:
+            market = 0.0
+            last_d: Optional[date] = None
+            for lr in linked_rows:
+                td_str = str(lr["TDATE"] or "")[:10]
+                if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", td_str):
+                    continue
+                td = date.fromisoformat(td_str)
+                if last_d is not None and last_d < td:
+                    market = _apply_change(market, last_d, td)
+                last_d = td
+                tcode = str(lr["TRANSCODE"] or "")
+                amt = float(lr["TRANSAMOUNT"] or 0)
+                if tcode == "Transfer" and lr["ACCOUNTID"] == lr["TOACCOUNTID"]:
+                    market = float(lr["TOTRANSAMOUNT"] or amt)
+                else:
+                    flow = amt if tcode == "Deposit" else (-amt if tcode == "Withdrawal" else -amt)
+                    acur_rate = rate_resolver.get_rate(int(lr["ACUR"] or -1), td_str)
+                    market += -(flow * acur_rate)
+            if last_d is not None:
+                market = _apply_change(market, last_d, cp_d)
+            total += market * rate
+        else:
+            val = float(ar["VALUE"] or 0)
+            if re.fullmatch(r"\d{4}-\d{2}-\d{2}", sdate_str):
+                val = _apply_change(val, date.fromisoformat(sdate_str), cp_d)
+            total += val * rate
+    return total
+
+
 def _summary_of_accounts(
     conn,
     period: str,
@@ -1406,7 +1568,7 @@ def _summary_of_accounts(
     base_cur = settings["base_currency"]
     date_fmt = settings["date_format"]
     start_day = int(settings.get("reporting_first_day") or 1)
-    account_ids, acct_label = _resolve_accounts(conn, account_filter)
+    account_ids, acct_label = _resolve_accounts(conn, account_filter, include_investment=True)
     rate_resolver = _CurrencyRateResolver(conn, settings)
     by_accounts = (view_mode or "account_types").strip().lower() == "accounts"
 
@@ -1416,36 +1578,20 @@ def _summary_of_accounts(
     if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", e_iso):
         e_date = today
     else:
-        e_date = date.fromisoformat(e_iso)
+        e_date = min(date.fromisoformat(e_iso), today)
     if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", s_iso):
         s_date = _add_months(e_date, -60 if period == "Yearly" else -12)
     else:
         s_date = date.fromisoformat(s_iso)
-    if s_date > e_date:
-        s_date = e_date
-
-    # Build period-end checkpoint dates matching BalanceReport.cpp
-    checkpoints: List[Tuple[str, str]] = []
-    if period == "Yearly":
-        for yr in range(s_date.year, e_date.year + 1):
-            d = min(date(yr, 12, 31), e_date)
-            if d >= s_date:
-                checkpoints.append((d.isoformat(), str(yr)))
-    else:
-        cursor_m = s_date.replace(day=1)
-        while cursor_m <= e_date:
-            last_dom = date(cursor_m.year, cursor_m.month, calendar.monthrange(cursor_m.year, cursor_m.month)[1])
-            d = min(last_dom, e_date)
-            checkpoints.append((d.isoformat(), d.strftime("%b %Y")))
-            cursor_m = _add_months(cursor_m, 1)
-    if not checkpoints:
-        checkpoints.append((e_date.isoformat(), e_date.strftime("%Y-%m-%d")))
 
     acct_set = set(account_ids)
     placeholders = ",".join("?" for _ in acct_set) if acct_set else "-1"
+    cur.execute("PRAGMA table_info(ACCOUNTLIST_V1)")
+    acct_cols = {str(r[1]).upper() for r in cur.fetchall()}
+    init_date_sel = "INITIALDATE" if "INITIALDATE" in acct_cols else "'' AS INITIALDATE"
     cur.execute(
         f"""
-        SELECT ACCOUNTID, ACCOUNTNAME, ACCOUNTTYPE, INITIALBAL, CURRENCYID
+        SELECT ACCOUNTID, ACCOUNTNAME, ACCOUNTTYPE, STATUS, INITIALBAL, {init_date_sel}, CURRENCYID
         FROM ACCOUNTLIST_V1
         WHERE ACCOUNTID IN ({placeholders})
         ORDER BY ACCOUNTTYPE COLLATE NOCASE, ACCOUNTNAME COLLATE NOCASE
@@ -1453,8 +1599,40 @@ def _summary_of_accounts(
         list(acct_set) if acct_set else [],
     )
     accts = [dict(r) for r in cur.fetchall()]
-    max_cp = checkpoints[-1][0]
 
+    # BalanceReport.cpp:207-208: skip leading periods before earliest account INITIALDATE
+    open_dates = [
+        date.fromisoformat(str(a["INITIALDATE"])[:10])
+        for a in accts
+        if a.get("INITIALDATE") and re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(a["INITIALDATE"])[:10])
+    ]
+    if open_dates:
+        earliest_open = min(open_dates)
+        if s_date < earliest_open:
+            s_date = earliest_open
+    if s_date > e_date:
+        s_date = e_date
+
+    # Build period-end checkpoints stepping back from Dec 31 / month-end (BalanceReport.cpp:211-226)
+    checkpoints: List[Tuple[str, str, int, int]] = []
+    if period == "Yearly":
+        cp = date(e_date.year, 12, 31)
+        while s_date <= cp:
+            checkpoints.append((cp.isoformat(), str(cp.year), cp.year, cp.month))
+            cp = date(cp.year - 1, 12, 31)
+    else:
+        cp = date(e_date.year, e_date.month, calendar.monthrange(e_date.year, e_date.month)[1])
+        while s_date <= cp:
+            checkpoints.append((cp.isoformat(), f"{cp.strftime('%B')} {cp.year}", cp.year, cp.month))
+            prev_m = _add_months(cp.replace(day=1), -1)
+            cp = date(prev_m.year, prev_m.month, calendar.monthrange(prev_m.year, prev_m.month)[1])
+    checkpoints.reverse()
+    if not checkpoints:
+        cp = date(e_date.year, 12, 31) if period == "Yearly" else date(e_date.year, e_date.month, calendar.monthrange(e_date.year, e_date.month)[1])
+        lbl = str(cp.year) if period == "Yearly" else f"{cp.strftime('%B')} {cp.year}"
+        checkpoints.append((cp.isoformat(), lbl, cp.year, cp.month))
+
+    max_cp = checkpoints[-1][0]
     tx_by_acct: Dict[int, List[Tuple[str, float]]] = defaultdict(list)
     if acct_set:
         cur.execute(
@@ -1483,50 +1661,68 @@ def _summary_of_accounts(
                 if toid in acct_set and toid != aid:
                     tx_by_acct[toid].append((tdate, to_amt))
 
+    include_assets = (account_filter or "all").strip().lower() in ("all", "open", "")
+    has_assets_table = include_assets and _table_exists(cur, "ASSETS_V1")
+
     if by_accounts:
         col_keys = [str(a["ACCOUNTNAME"]) for a in accts]
+        if has_assets_table:
+            col_keys.append("Assets")
     else:
         col_keys = list(dict.fromkeys(str(a["ACCOUNTTYPE"]) for a in accts))
+        if has_assets_table and "Asset" not in col_keys:
+            col_keys.append("Asset")
 
     series_data: Dict[str, List[float]] = {k: [] for k in col_keys}
     bal_line: List[float] = []
-    trs = []
-    for cp_iso, cp_label in checkpoints:
+    cp_rows: List[Tuple[int, int, Dict[str, float], float]] = []
+    for cp_iso, _, cp_yr, cp_mo in checkpoints:
         row_vals: Dict[str, float] = {k: 0.0 for k in col_keys}
         for a in accts:
             aid = int(a["ACCOUNTID"])
+            open_iso = str(a.get("INITIALDATE") or "")[:10]
+            if re.fullmatch(r"\d{4}-\d{2}-\d{2}", open_iso) and cp_iso < open_iso:
+                continue
             bal = float(a["INITIALBAL"] or 0)
             for tdate, delta in tx_by_acct.get(aid, []):
                 if tdate <= cp_iso:
                     bal += delta
                 else:
                     break
+            if str(a["ACCOUNTTYPE"]) == "Investment":
+                bal += _compute_stock_account_balance(conn, aid, str(a["STATUS"] or "") == "Open", cp_iso)
             rate = rate_resolver.get_rate(int(a["CURRENCYID"] or -1), cp_iso)
             key = str(a["ACCOUNTNAME"]) if by_accounts else str(a["ACCOUNTTYPE"])
             row_vals[key] += bal * rate
 
+        if has_assets_table:
+            asset_key = "Assets" if by_accounts else "Asset"
+            row_vals[asset_key] += _compute_assets_balance(conn, cp_iso, rate_resolver)
+
         tot = sum(row_vals.values())
         bal_line.append(round(tot, 2))
-        cells = "".join(
-            f"<td class='money'>{html.escape(format_currency(row_vals[k], base_cur))}</td>"
-            for k in col_keys
-        )
         for k in col_keys:
             series_data[k].append(round(row_vals[k], 2))
-        trs.append(
-            f"<tr><td>{html.escape(format_mmex_date(cp_iso, date_fmt))}</td>{cells}"
-            f"<td class='money'><strong>{html.escape(format_currency(tot, base_cur))}</strong></td></tr>"
-        )
+        cp_rows.append((cp_yr, cp_mo, row_vals, tot))
 
-    chart_series = [{"name": k, "type": "column", "data": series_data[k]} for k in col_keys]
+    # Hide all-zero columns/series matching BalanceReport.cpp:290-303
+    visible_keys = [k for k in col_keys if any(abs(v) >= 1e-9 for v in series_data[k])]
+
+    trs = []
+    for cp_yr, cp_mo, row_vals, tot in cp_rows:
+        date_td = f"<td sorttable_customkey='{cp_yr}'>{cp_yr}</td>" if period == "Yearly" else month_cell(cp_yr, cp_mo)
+        cells = "".join(money_cell(row_vals[k], base_cur) for k in visible_keys)
+        trs.append(f"<tr>{date_td}{cells}{money_cell(tot, base_cur, bold=True)}</tr>")
+
+    chart_series = [{"name": k, "type": "column", "data": series_data[k]} for k in visible_keys]
     chart_series.append({"name": "Balance", "type": "line", "data": bal_line})
     chart_cfg = build_mmex_chart(
         "STACKEDBARLINE",
         chart_series,
-        labels=[lbl for _, lbl in checkpoints],
+        labels=[lbl for _, lbl, _, _ in checkpoints],
         currency=base_cur,
     )
-    headers = ["Date"] + col_keys + ["Balance"]
+    headers = ["Date"] + visible_keys + ["Balance"]
     body = render_table(headers, "".join(trs), right_cols=set(headers[1:]))
     return render_report_document(
         f"Accounts Balance - {period} Report",
@@ -1565,13 +1761,14 @@ def _budget_report(conn, title: str, show_chart: bool, settings: Dict[str, Any])
         else:
             c_cell = html.escape(cname)
         trs.append(
-            f"<tr><td>{c_cell}</td><td class='money'>{html.escape(format_currency(float(r['BUDGET'] or 0), base_cur))}</td></tr>"
+            f"<tr><td>{c_cell}</td>{money_cell(float(r['BUDGET'] or 0), base_cur)}</tr>"
         )
-    chart_cfg = {
-        "chart": {"type": "bar", "height": 280},
-        "series": [{"name": "Budget", "data": [round(float(r["BUDGET"] or 0), 2) for r in rows]}],
-        "xaxis": {"categories": [str(r["CATEGORY"]) for r in rows]},
-    }
+    chart_cfg = build_mmex_chart(
+        "BAR",
+        [{"name": "Budget", "data": [round(float(r["BUDGET"] or 0), 2) for r in rows]}],
+        labels=[str(r["CATEGORY"]) for r in rows],
+        currency=base_cur,
+    )
     body = render_table(["Category", "Budget"], "".join(trs))
     return render_report_document(title, "", body, settings, chart_cfg, show_chart)
 
@@ -1585,8 +1782,8 @@ def _stocks_report(conn, title: str, settings: Dict[str, Any]) -> str:
     rows = cur.fetchall()
     trs = [
         f"<tr><td>{html.escape(str(r['STOCKNAME'] or ''))}</td><td>{html.escape(str(r['SYMBOL'] or ''))}</td>"
-        f"<td class='text-right'>{float(r['NUMSHARES'] or 0):,.4f}</td>"
-        f"<td class='money'>{html.escape(format_currency(float(r['VALUE'] or 0), base_cur))}</td></tr>"
+        f"<td class='text-right' sorttable_customkey='{float(r['NUMSHARES'] or 0):.6f}'>{float(r['NUMSHARES'] or 0):,.4f}</td>"
+        f"{money_cell(float(r['VALUE'] or 0), base_cur)}</tr>"
         for r in rows
     ]
     body = render_table(["Stock", "Symbol", "Shares", "Value"], "".join(trs))
@@ -1865,6 +2062,7 @@ def render_transaction_details(
     if category_id is not None and category_id > 0:
         cat_filter_set = _collect_category_subtree(conn, category_id) if include_subcategories else {category_id}
 
+    order_sql = "t.TRANSDATE ASC, t.TRANSID ASC" if settings.get("use_trans_datetime") else "substr(t.TRANSDATE, 1, 10) ASC, t.TRANSID ASC"
     cur.execute(
         f"""
         SELECT
@@ -1881,7 +2079,7 @@ def render_transaction_details(
         LEFT JOIN PAYEE_V1 p ON t.PAYEEID = p.PAYEEID
         LEFT JOIN CURRENCYFORMATS_V1 c ON a.CURRENCYID = c.CURRENCYID
         WHERE {' AND '.join(clauses)}
-        ORDER BY substr(t.TRANSDATE, 1, 10) DESC, t.TRANSID DESC
+        ORDER BY {order_sql}
         """,
         params,
     )
@@ -1961,15 +2159,15 @@ def render_transaction_details(
 
             trs.append(
                 f"<tr>"
-                f"<td class='text-right'><a class='drill-link' href='{html.escape(id_url)}'>{tid}</a></td>"
-                f"<td>{html.escape(format_mmex_date(tdate, date_fmt))}</td>"
+                f"<td class='text-right' sorttable_customkey='{tid}'><a class='drill-link' href='{html.escape(id_url)}'>{tid}</a></td>"
+                f"{date_cell(tdate, date_fmt)}"
                 f"<td>{html.escape(str(r['TRANSACTIONNUMBER'] or ''))}</td>"
                 f"<td><a class='drill-link' href='{html.escape(acct_url)}'>{html.escape(str(r['ACCOUNTNAME'] or ''))}</a></td>"
                 f"<td>{payee_cell}</td>"
                 f"<td class='text-center'>{html.escape(str(r['STATUS'] or ''))}</td>"
                 f"<td>{cat_cell}</td>"
                 f"<td>{html.escape(tcode)}</td>"
-                f"<td class='money'>{html.escape(format_currency(signed_amt, row_cur))}</td>"
+                f"{money_cell(signed_amt, row_cur)}"
                 f"<td>{html.escape(str(r['NOTES'] or ''))}</td>"
                 f"</tr>"
             )

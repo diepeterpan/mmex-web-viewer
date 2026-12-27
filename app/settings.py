@@ -134,6 +134,7 @@ def load_db_settings(conn) -> Dict[str, Any]:
 
     html_scale = 100
     ini_html_scale = read_ini_setting("HTMLSCALE")
+    ini_use_dt = read_ini_setting("TRANSACTION_USE_DATE_TIME")
     ini_loaded = False
     with open_mmex_ini_readonly() as ini_conn:
         ini_loaded = ini_conn is not None
@@ -144,6 +145,14 @@ def load_db_settings(conn) -> Dict[str, Any]:
         row = cur.fetchone()
         if row and row["SETTINGVALUE"] is not None:
             html_scale = _safe_int(row["SETTINGVALUE"], 100, 50, 200)
+
+    raw_use_dt = ini_use_dt
+    if raw_use_dt is None and _table_exists(cur, "SETTING_V1"):
+        cur.execute("SELECT SETTINGVALUE FROM SETTING_V1 WHERE SETTINGNAME = 'TRANSACTION_USE_DATE_TIME' LIMIT 1")
+        row = cur.fetchone()
+        if row and row["SETTINGVALUE"] is not None:
+            raw_use_dt = str(row["SETTINGVALUE"])
+    use_trans_datetime = str(raw_use_dt or "").strip().lower() in ("1", "true", "yes")
 
     return {
         "username": username,
@@ -156,6 +165,7 @@ def load_db_settings(conn) -> Dict[str, Any]:
         "base_currency_id": base_currency.get("CURRENCYID", base_currency_id),
         "base_currency": base_currency,
         "html_scale": html_scale,
+        "use_trans_datetime": use_trans_datetime,
         "ini_loaded": ini_loaded,
         "infotable": infotable,
         "infotable_loop": infotable_loop,

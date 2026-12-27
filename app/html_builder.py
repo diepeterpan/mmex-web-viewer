@@ -68,6 +68,33 @@ def format_date_heading(
     return f"From {b_disp} till {e_disp}"
 
 
+def money_cell(
+    value: float,
+    currency: Optional[Dict[str, Any]] = None,
+    with_symbol: bool = False,
+    bold: bool = False,
+) -> str:
+    """Render a right-aligned money <td> with MMEX sorttable_customkey."""
+    formatted = html.escape(format_currency(value, currency, with_symbol=with_symbol))
+    inner = f"<strong>{formatted}</strong>" if bold else formatted
+    return f"<td class='money' sorttable_customkey='{value:.6f}'>{inner}</td>"
+
+
+def date_cell(iso_date: str, date_format: str = "%Y-%m-%d") -> str:
+    """Render a date <td> with ISO sorttable_customkey."""
+    disp = html.escape(format_mmex_date(iso_date, date_format))
+    key = html.escape((iso_date or "")[:10])
+    return f"<td class='text-left' sorttable_customkey='{key}'>{disp}</td>"
+
+
+def month_cell(year: int, month: int) -> str:
+    """Render a 'YYYY Month' <td> with YYYYMM sorttable_customkey matching mmHTMLBuilder::addTableCellMonth."""
+    import calendar as _cal
+    m_name = _cal.month_name[month] if 1 <= month <= 12 else ""
+    key = year * 100 + (month - 1)
+    return f"<td sorttable_customkey='{key}'>{year} {html.escape(m_name)}</td>"
+
+
 def build_mmex_chart(
     chart_type: str,
     series: List[Any],
@@ -86,31 +113,51 @@ def build_mmex_chart(
     gtype = "line"
     gseries_type = "category"
     stacked = False
+    chart_width = "95%"
     if ctype == "PIE":
         gtype = "pie"
+        chart_width = "100%"
     elif ctype == "DONUT":
         gtype = "donut"
+        if len(lbls) < 5:
+            chart_width = "70%"
     elif ctype == "BAR":
         gtype = "bar"
+        if len(lbls) < 5:
+            chart_width = "70%"
     elif ctype == "LINE_DATETIME":
         gtype = "line"
         gseries_type = "datetime"
     elif ctype == "STACKEDAREA":
         gtype = "area"
         stacked = True
+        if len(lbls) < 5:
+            chart_width = "70%"
     elif ctype == "STACKEDBARLINE":
         gtype = "line"
         stacked = True
+        if len(lbls) < 5:
+            chart_width = "70%"
     elif ctype == "BARLINE":
         gtype = "line"
+        if len(lbls) < 5:
+            chart_width = "70%"
+    elif ctype == "RADAR":
+        gtype = "radar"
+        if len(lbls) < 5:
+            chart_width = "70%"
 
     chart_obj: Dict[str, Any] = {
         "animations": {"enabled": False},
         "type": gtype,
-        "height": 460 if ctype in ("PIE", "DONUT") else 320,
+        "width": chart_width,
         "foreColor": COLOR_FORECOLOR,
         "toolbar": {"tools": {"download": False}},
     }
+    if ctype in ("PIE", "DONUT"):
+        chart_obj["height"] = 460
+    else:
+        chart_obj["height"] = "auto"
     if stacked:
         chart_obj["stacked"] = True
 
@@ -280,8 +327,11 @@ def render_report_document(
     chart_scripts = []
     for idx, cfg in enumerate(chart_list):
         div_id = "mmex-chart" if idx == 0 else f"mmex-chart-{idx}"
-        min_h = int((cfg.get("chart") or {}).get("height") or 320)
-        chart_blocks.append(f'<div class="shadowGraph"><div id="{div_id}" style="min-height:{min_h}px;"></div></div>')
+        ctype = str(cfg.get("_mmex_ctype") or "").upper()
+        if ctype in ("PIE", "DONUT"):
+            chart_blocks.append(f'<div class="shadowGraph"><div id="{div_id}" class="chart-pie"></div></div>')
+        else:
+            chart_blocks.append(f'<div class="shadowGraph"><div id="{div_id}" class="chart-wrap"></div></div>')
         chart_scripts.append(_render_chart_script(div_id, cfg))
 
     return f"""<!DOCTYPE html>
@@ -300,6 +350,11 @@ def render_report_document(
     .container-fluid {{ width: 100%; }}
     .shadow {{ overflow-x: auto; -webkit-overflow-scrolling: touch; }}
     .shadowGraph .apexcharts-legend {{ overflow-y: auto !important; max-height: 420px !important; }}
+    .chart-wrap {{ max-width: 1100px; margin: 0 auto; }}
+    .chart-pie {{ max-width: 800px; min-height: 460px; margin: 0 auto; }}
+    @media (max-width: 768px) {{
+      .chart-wrap, .chart-pie {{ max-width: 100%; }}
+    }}
     .shadowTitle header h2 {{ margin-top: 4px; }}
     .shadowTitle aside {{ text-align: right; font-size: 13px; }}
     .shadowTitle aside h2 {{ margin: 4px 0 6px; font-size: 18px; }}
@@ -316,10 +371,10 @@ def render_report_document(
       border-radius: 4px; padding: 4px 10px; font-size: 12px; cursor: pointer; text-decoration: none;
     }}
     .toggle-bar button:hover, .back-link:hover {{ background: #398439; color: #fff; text-decoration: none; }}
-    tr.toggle td a {{ cursor: pointer; font-weight: 600; color: #1e293b; text-decoration: none; }}
-    tr.toggle td a:hover {{ color: #2e7d32; }}
-    .report-table td a.drill-link {{ color: #1d4ed8; text-decoration: none; }}
-    .report-table td a.drill-link:hover {{ text-decoration: underline; }}
+    tr.toggle td a {{ cursor: pointer; color: #428bca; text-decoration: none; }}
+    tr.toggle td a:hover {{ color: #2a6496; text-decoration: underline; }}
+    .report-table td a.drill-link {{ color: #428bca; text-decoration: none; }}
+    .report-table td a.drill-link:hover {{ color: #2a6496; text-decoration: underline; }}
     .detail-card {{ padding: 12px 16px; }}
     .detail-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px 18px; font-size: 13px; }}
     .detail-item label {{ display: block; font-size: 11px; color: #64748b; text-transform: uppercase; letter-spacing: 0.03em; }}
