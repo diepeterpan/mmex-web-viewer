@@ -1457,7 +1457,7 @@ def test_account_viewer_saved_filter_restoration_and_escape_html(tmp_path, monke
     conn2 = sqlcipher.connect(str(mmb_path))
     conn2.execute("PRAGMA key = 'pass123';")
     conn2.execute("CREATE TABLE IF NOT EXISTS SETTING_V1 (SETTINGID INT, SETTINGNAME TEXT, SETTINGVALUE TEXT)")
-    conn2.execute("INSERT INTO SETTING_V1 VALUES (1, 'USE_PER_ACCOUNT_FILTER', '0')")
+    conn2.execute("INSERT INTO SETTING_V1 (SETTINGNAME, SETTINGVALUE) VALUES ('USE_PER_ACCOUNT_FILTER', '0')")
     conn2.commit()
     conn2.close()
 
@@ -1465,3 +1465,22 @@ def test_account_viewer_saved_filter_restoration_and_escape_html(tmp_path, monke
     acct1_shared = next(a for a in ba2["accounts"] if a["id"] == 1)
     assert acct1_shared["saved_defaults"]["filter_mode"] == "picker"
     assert acct1_shared["saved_defaults"]["begin_date"] == "2026-01-01"
+
+    # 3. Virtual scrolling (page_size=0 returns all rows) + MMEX mmImage.cpp list colors
+    all_tx = client.get("/api/accounts/1/transactions?page_size=0").json()
+    assert all_tx["pagination"]["page_size"] == 0
+    assert len(all_tx["rows"]) == all_tx["pagination"]["total_count"]
+    assert all_tx["rows"][1]["style"]["bg_color"] == "#F0F5EB"
+
+    bank_all_tx = client.get("/api/accounts/bank-all/transactions?page_size=0").json()
+    assert bank_all_tx["rows"][1]["style"]["bg_color"] == "#E0E7F0"
+
+    paged_tx = client.get("/api/accounts/1/transactions?page=1&page_size=2").json()
+    assert len(paged_tx["rows"]) <= 2
+
+    # 4. UI parity checks: empty white bullet, Highlight selection, virtual scroller, bottom auto-scroll, vertical modal
+    assert "status-bullet-empty" in idx_html
+    assert "HighlightText" in idx_html and "Highlight" in idx_html
+    assert "renderVirtualRows" in idx_html and "acct-spacer-row" in idx_html
+    assert "sort.asc1 ? gridWrap.scrollHeight : 0" in idx_html
+    assert '<fieldset class="trx-fieldset"><legend>Transaction Details</legend>' in idx_html

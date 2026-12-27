@@ -726,15 +726,23 @@ def get_account_transactions(
     filtered.sort(key=_sort_key(s_sort_col), reverse=not s_sort_asc)
     filtered.sort(key=_sort_key(p_sort_col), reverse=not p_sort_asc)
 
-    # Pagination
-    p_size = max(1, min(1000, int(page_size)))
+    # Pagination (page_size <= 0 returns all rows for virtual scrolling)
     total_count = len(filtered)
-    total_pages = max(1, (total_count + p_size - 1) // p_size)
-    cur_page = max(1, min(total_pages, int(page)))
-    start_idx = (cur_page - 1) * p_size
-    page_rows = filtered[start_idx:start_idx + p_size]
+    if int(page_size) <= 0:
+        p_size = 0
+        total_pages = 1
+        cur_page = 1
+        page_rows = filtered
+    else:
+        p_size = max(1, min(1000, int(page_size)))
+        total_pages = max(1, (total_count + p_size - 1) // p_size)
+        cur_page = max(1, min(total_pages, int(page)))
+        start_idx = (cur_page - 1) * p_size
+        page_rows = filtered[start_idx:start_idx + p_size]
 
-    # Row coloring matching JournalList::OnGetItemAttr
+    # Row coloring matching JournalList::OnGetItemAttr & mmImage.cpp:191-196
+    alt_bg = "#E0E7F0" if is_bank_all else "#F0F5EB"
+    future_fg = "#7486A8"
     out_rows: List[Dict[str, Any]] = []
     for idx, row in enumerate(page_rows):
         in_future = row["is_future"]
@@ -744,8 +752,8 @@ def get_account_transactions(
         bold = False
 
         if in_future and do_not_color_future:
-            fg_color = "#4e565e"
-            bg_color = "#f8fafc" if idx % 2 else "#ffffff"
+            fg_color = future_fg
+            bg_color = alt_bg if idx % 2 else "#FFFFFF"
         else:
             not_rec = do_special_reconciled and (not in_future) and (row["status"].upper() != "R")
             bold = not_rec
@@ -754,8 +762,8 @@ def get_account_transactions(
                 fg_color = best_font_color(bg_color) if bg_color else ""
             else:
                 if in_future:
-                    fg_color = "#4e565e"
-                bg_color = "#f8fafc" if idx % 2 else "#ffffff"
+                    fg_color = future_fg
+                bg_color = alt_bg if idx % 2 else "#FFFFFF"
 
         out_rows.append(
             {

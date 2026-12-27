@@ -164,17 +164,36 @@
     .acct-table thead th.align-center { text-align: center; }
     .col-resizer { position: absolute; top: 0; right: 0; width: 6px; height: 100%; cursor: col-resize; z-index: 3; }
     .col-resizer:hover, .col-resizer.resizing { background: rgba(46,125,50,0.35); }
-    .acct-table tbody tr { cursor: pointer; }
+    .acct-table tbody tr.acct-data-row { cursor: pointer; height: 29px; }
     .acct-table tbody td {
-      border: 1px solid #e2e8f0; padding: 5px 8px; white-space: nowrap;
-      overflow: hidden; text-overflow: ellipsis; vertical-align: middle;
+      border: 1px solid #e2e8f0; padding: 4px 8px; white-space: nowrap;
+      overflow: hidden; text-overflow: ellipsis; vertical-align: middle; height: 29px;
     }
+    .acct-table tbody tr.acct-spacer-row td { border: none; padding: 0; height: auto; pointer-events: none; background: transparent !important; }
     .acct-table tbody td.align-right { text-align: right; font-variant-numeric: tabular-nums; }
     .acct-table tbody td.align-center { text-align: center; }
-    .acct-table tbody tr.acct-row-selected td { outline: 2px solid #2e7d32; outline-offset: -2px; background-color: #dcfce7 !important; color: #0f172a !important; }
+    .acct-table tbody tr.acct-row-selected td {
+      background-color: #0078d7 !important;
+      background-color: Highlight !important;
+      color: #ffffff !important;
+      color: HighlightText !important;
+    }
     .status-cell-icon { width: 16px; height: 16px; vertical-align: middle; }
+    .status-bullet-empty { display: inline-block; width: 14px; height: 14px; border-radius: 50%; background: #ffffff; border: 1px solid #cbd5e1; vertical-align: middle; }
     .acct-footer { display: flex; align-items: center; justify-content: space-between; padding: 7px 14px; background: #f8fafc; border-top: 1px solid #e2e8f0; font-size: 12px; color: #475569; }
-    .acct-pager { display: flex; align-items: center; gap: 6px; }
+    .trx-fieldset { border: 1px solid #cbd5e1; border-radius: 6px; padding: 12px 14px; margin: 0; }
+    .trx-fieldset legend { font-size: 12px; font-weight: 700; color: #334155; padding: 0 6px; }
+    .trx-form-row { display: grid; grid-template-columns: 125px 1fr; align-items: center; gap: 8px 12px; margin-bottom: 8px; }
+    .trx-form-row.top-align { align-items: start; }
+    .trx-form-label { font-size: 12px; font-weight: 600; color: #334155; }
+    .trx-form-control {
+      width: 100%; padding: 5px 8px; border: 1px solid #cbd5e1; border-radius: 5px;
+      background: #f8fafc; color: #0f172a; font-size: 13px; font-family: inherit;
+    }
+    textarea.trx-form-control { min-height: 68px; resize: vertical; line-height: 1.4; }
+    .trx-inline-group { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .trx-inline-group .trx-form-control { flex: 1; min-width: 120px; }
+    .trx-split-check { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: #334155; white-space: nowrap; }
     .mmex-modal-backdrop {
       display: none; position: fixed; inset: 0; z-index: 100;
       background: rgba(15, 23, 42, 0.48); align-items: center; justify-content: center; padding: 16px;
@@ -343,7 +362,7 @@
           <span id="acct-sort-badge" class="acct-sort-badge">Sorted by: Date ▲ / ID ▲</span>
           <button type="button" id="acct-view-trx-btn" class="acct-icon-btn" disabled onclick="viewSelectedTransaction()">View</button>
         </div>
-        <div class="acct-grid-wrap">
+        <div class="acct-grid-wrap" id="acct-grid-wrap">
           <table class="acct-table" id="acct-table">
             <thead id="acct-thead"></thead>
             <tbody id="acct-tbody"></tbody>
@@ -351,11 +370,6 @@
         </div>
         <div class="acct-footer">
           <span id="acct-page-info">0 transactions</span>
-          <div class="acct-pager">
-            <button type="button" id="acct-prev-btn" class="btn-tree-toggle" onclick="changeAccountPage(-1)">◀ Prev</button>
-            <span id="acct-page-num">1 / 1</span>
-            <button type="button" id="acct-next-btn" class="btn-tree-toggle" onclick="changeAccountPage(1)">Next ▶</button>
-          </div>
         </div>
       </div>
     </main>
@@ -1484,8 +1498,11 @@
       target: null,
       savedDefaults: {},
       page: 1,
-      pageSize: 200,
-      totalPages: 1,
+      pageSize: 0,
+      allRows: [],
+      columns: [],
+      vScrollRaf: null,
+      rowHeight: 29,
       sortCol: null,
       sortAsc: null,
       sortCol2: null,
@@ -1903,8 +1920,9 @@
       acctState.sortAsc = sort.asc1;
       acctState.sortCol2 = sort.col2;
       acctState.sortAsc2 = sort.asc2;
-      acctState.totalPages = pag.total_pages || 1;
       acctState.settingName = acct.has_credit ? 'TRANS3' : (acct.is_account ? 'TRANS1' : 'TRANS2');
+      acctState.columns = cols;
+      acctState.allRows = data.rows || [];
 
       document.getElementById('acct-view-title').textContent = acct.name || 'Bank Accounts';
       const balBox = document.getElementById('acct-view-balances');
@@ -1947,10 +1965,64 @@
       });
       thead.appendChild(htr);
 
+      const gridWrap = document.getElementById('acct-grid-wrap');
+      gridWrap.onscroll = scheduleVirtualRender;
+      renderVirtualRows();
+
+      if (acctState.allRows.length > 0) {
+        gridWrap.scrollTop = sort.asc1 ? gridWrap.scrollHeight : 0;
+        renderVirtualRows();
+      }
+
+      const total = pag.total_count != null ? pag.total_count : acctState.allRows.length;
+      document.getElementById('acct-page-info').textContent = `${total} transaction${total === 1 ? '' : 's'}`;
+    }
+
+    function scheduleVirtualRender() {
+      if (acctState.vScrollRaf) return;
+      acctState.vScrollRaf = requestAnimationFrame(() => {
+        acctState.vScrollRaf = null;
+        renderVirtualRows();
+      });
+    }
+
+    function renderVirtualRows() {
+      const gridWrap = document.getElementById('acct-grid-wrap');
       const tbody = document.getElementById('acct-tbody');
-      tbody.innerHTML = '';
-      (data.rows || []).forEach(row => {
+      const rows = acctState.allRows || [];
+      const cols = acctState.columns || [];
+      const total = rows.length;
+      if (!gridWrap || !tbody) return;
+      if (total === 0) {
+        tbody.innerHTML = '';
+        return;
+      }
+
+      const rh = acctState.rowHeight || 29;
+      const overscan = 15;
+      const viewTop = gridWrap.scrollTop;
+      const viewH = gridWrap.clientHeight || 500;
+      const startIdx = Math.max(0, Math.floor(viewTop / rh) - overscan);
+      const endIdx = Math.min(total, Math.ceil((viewTop + viewH) / rh) + overscan);
+      const topPad = startIdx * rh;
+      const bottomPad = (total - endIdx) * rh;
+      const colSpan = Math.max(1, cols.length);
+
+      const frag = document.createDocumentFragment();
+      if (topPad > 0) {
+        const spTop = document.createElement('tr');
+        spTop.className = 'acct-spacer-row';
+        const tdTop = document.createElement('td');
+        tdTop.colSpan = colSpan;
+        tdTop.style.height = `${topPad}px`;
+        spTop.appendChild(tdTop);
+        frag.appendChild(spTop);
+      }
+
+      for (let i = startIdx; i < endIdx; i++) {
+        const row = rows[i];
         const tr = document.createElement('tr');
+        tr.className = 'acct-data-row';
         tr.dataset.trxId = String(row.id);
         if (acctState.selectedId === row.id) tr.classList.add('acct-row-selected');
         const st = row.style || {};
@@ -1970,11 +2042,18 @@
           const td = document.createElement('td');
           td.className = c.align === 'right' ? 'align-right' : (c.align === 'center' ? 'align-center' : '');
           if (c.key === 'icon') {
-            const img = document.createElement('img');
-            img.src = row.icon;
-            img.className = 'status-cell-icon';
-            img.alt = row.status || '';
-            td.appendChild(img);
+            if (!row.status) {
+              const dot = document.createElement('span');
+              dot.className = 'status-bullet-empty';
+              dot.title = 'Unreconciled';
+              td.appendChild(dot);
+            } else {
+              const img = document.createElement('img');
+              img.src = row.icon;
+              img.className = 'status-cell-icon';
+              img.alt = row.status || '';
+              td.appendChild(img);
+            }
           } else {
             const val = row[c.key] != null ? String(row[c.key]) : '';
             td.textContent = val;
@@ -1982,16 +2061,21 @@
           }
           tr.appendChild(td);
         });
-        tbody.appendChild(tr);
-      });
+        frag.appendChild(tr);
+      }
 
-      const total = pag.total_count || 0;
-      const startN = total === 0 ? 0 : ((pag.page - 1) * pag.page_size + 1);
-      const endN = Math.min(total, pag.page * pag.page_size);
-      document.getElementById('acct-page-info').textContent = `Showing ${startN}–${endN} of ${total} transactions`;
-      document.getElementById('acct-page-num').textContent = `${pag.page || 1} / ${pag.total_pages || 1}`;
-      document.getElementById('acct-prev-btn').disabled = (pag.page || 1) <= 1;
-      document.getElementById('acct-next-btn').disabled = (pag.page || 1) >= (pag.total_pages || 1);
+      if (bottomPad > 0) {
+        const spBot = document.createElement('tr');
+        spBot.className = 'acct-spacer-row';
+        const tdBot = document.createElement('td');
+        tdBot.colSpan = colSpan;
+        tdBot.style.height = `${bottomPad}px`;
+        spBot.appendChild(tdBot);
+        frag.appendChild(spBot);
+      }
+
+      tbody.innerHTML = '';
+      tbody.appendChild(frag);
     }
 
     function startColResize(e, th, colKey, settingName) {
@@ -2024,37 +2108,55 @@
       const res = await fetch(`/api/transactions/${trxId}`);
       if (!res.ok) return;
       const d = await res.json();
-      document.getElementById('trx-modal-title').textContent = `View Transaction #${d.id} (Read-Only)`;
+      document.getElementById('trx-modal-title').textContent = `Transaction Details (#${d.id})`;
       const body = document.getElementById('trx-modal-body');
+      const hasSplits = Boolean(d.splits && d.splits.length);
+      const dateVal = `${d.date || ''}${d.time ? ' ' + d.time : ''}`;
       const colorBadge = d.color_hex
         ? `<span style="display:inline-block;width:14px;height:14px;border-radius:3px;vertical-align:middle;background:${escapeHtml(d.color_hex)};margin-right:6px;"></span>Color ${d.color_id}`
         : 'Default';
-      let htmlStr = `<div class="trx-detail-grid">
-        <div class="trx-detail-item"><label>Date</label><div>${escapeHtml(d.date)}${d.time ? ' ' + escapeHtml(d.time) : ''}</div></div>
-        <div class="trx-detail-item"><label>Status</label><div>${escapeHtml(d.status_label)}</div></div>
-        <div class="trx-detail-item"><label>Type</label><div>${escapeHtml(d.type)}</div></div>
-        <div class="trx-detail-item"><label>Account</label><div>${escapeHtml(d.account_name)}</div></div>
-        ${d.to_account_name ? `<div class="trx-detail-item"><label>To Account</label><div>${escapeHtml(d.to_account_name)}</div></div>` : ''}
-        <div class="trx-detail-item"><label>Payee</label><div>${escapeHtml(d.payee_name || '—')}</div></div>
-        <div class="trx-detail-item"><label>Category</label><div>${escapeHtml(d.category_name || '—')}</div></div>
-        <div class="trx-detail-item"><label>Amount</label><div>${escapeHtml(d.amount)}${d.to_amount ? ' → ' + escapeHtml(d.to_amount) : ''}</div></div>
-        ${d.fx_rate ? `<div class="trx-detail-item"><label>FX Rate</label><div>${escapeHtml(d.fx_rate)}</div></div>` : ''}
-        <div class="trx-detail-item"><label>Number</label><div>${escapeHtml(d.number || '—')}</div></div>
-        <div class="trx-detail-item"><label>Color</label><div>${colorBadge}</div></div>
-        <div class="trx-detail-item"><label>Tags</label><div>${escapeHtml((d.tags || []).join(', ') || '—')}</div></div>
-        <div class="trx-detail-item"><label>Attachments</label><div>${escapeHtml((d.attachments || []).join(', ') || '—')}</div></div>
-        <div class="trx-detail-item" style="grid-column:1 / -1;"><label>Notes</label><div>${escapeHtml(d.notes || '—')}</div></div>
-      </div>`;
-      if (d.custom_fields && d.custom_fields.length) {
-        htmlStr += '<div class="trx-detail-grid" style="margin-top:10px;">' +
-          d.custom_fields.map(cf => `<div class="trx-detail-item"><label>${escapeHtml(cf.name)}</label><div>${escapeHtml(cf.value || '—')}</div></div>`).join('') +
-          '</div>';
+
+      const formRow = (label, ctrlHtml, topAlign = false) =>
+        `<div class="trx-form-row${topAlign ? ' top-align' : ''}"><label class="trx-form-label">${escapeHtml(label)}</label><div>${ctrlHtml}</div></div>`;
+      const roInput = (val, alignRight = false) =>
+        `<input type="text" class="trx-form-control" readonly value="${escapeHtml(val || '')}"${alignRight ? ' style="text-align:right;font-variant-numeric:tabular-nums;"' : ''}>`;
+
+      let htmlStr = `<fieldset class="trx-fieldset"><legend>Transaction Details</legend>`;
+      htmlStr += formRow('Date', roInput(dateVal));
+      htmlStr += formRow('Status', roInput(d.status_label));
+      htmlStr += formRow('Type', roInput(d.type));
+      htmlStr += formRow('Account', roInput(d.account_name));
+      if (d.type === 'Transfer' && d.to_account_name) {
+        htmlStr += formRow('To', roInput(d.to_account_name));
+      } else {
+        htmlStr += formRow('Payee', roInput(d.payee_name || ''));
       }
-      if (d.splits && d.splits.length) {
+      if (d.type === 'Transfer' && d.to_amount) {
+        const amtHtml = `<div class="trx-inline-group">${roInput(d.amount, true)}<span style="font-size:12px;color:#475569;">→</span>${roInput(d.to_amount, true)}${d.fx_rate ? `<span style="font-size:12px;color:#475569;">Rate: ${escapeHtml(d.fx_rate)}</span>` : ''}</div>`;
+        htmlStr += formRow('Amount', amtHtml);
+      } else {
+        htmlStr += formRow('Amount', roInput(d.amount, true));
+      }
+      const catHtml = `<div class="trx-inline-group">${roInput(d.category_name || '')}<label class="trx-split-check"><input type="checkbox" disabled${hasSplits ? ' checked' : ''}> Split</label></div>`;
+      htmlStr += formRow('Category', catHtml);
+      htmlStr += formRow('Tags', roInput((d.tags || []).join(', ')));
+      htmlStr += formRow('Number', roInput(d.number || ''));
+      htmlStr += formRow('Color', `<div class="trx-form-control">${colorBadge}</div>`);
+      htmlStr += formRow('Notes', `<textarea class="trx-form-control" readonly>${escapeHtml(d.notes || '')}</textarea>`, true);
+      if (d.attachments && d.attachments.length) {
+        htmlStr += formRow('Attachments', roInput(d.attachments.join(', ')));
+      }
+      if (d.custom_fields && d.custom_fields.length) {
+        d.custom_fields.forEach(cf => {
+          htmlStr += formRow(cf.name, roInput(cf.value || ''));
+        });
+      }
+      if (hasSplits) {
         htmlStr += '<table class="trx-splits-table"><thead><tr><th>Split Category</th><th style="text-align:right;">Amount</th><th>Notes</th></tr></thead><tbody>' +
           d.splits.map(sp => `<tr><td>${escapeHtml(sp.category)}</td><td style="text-align:right;">${escapeHtml(sp.amount)}</td><td>${escapeHtml(sp.notes)}</td></tr>`).join('') +
           '</tbody></table>';
       }
+      htmlStr += '</fieldset>';
       body.innerHTML = htmlStr;
       document.getElementById('trx-view-modal').classList.add('open');
     }
