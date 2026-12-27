@@ -49,6 +49,7 @@ python3 -m venv .venv
 
 ## Coding Conventions
 - **Tests Required:** Create or update tests in `tests/` for every new feature or bugfix and run `.venv/bin/pytest -v` before finishing.
+- **Keep `README.md` Current:** Update `README.md` with user-friendly installation, usage, and configuration details on every feature or behavior change.
 - **Sample DB Rule:** Never edit `database.mmb` manually. All sample DB schema, data, custom range, and `REPORT_V1` changes must be made in `script/create_sample_db.py` so `./script/reset_sample_db.sh` reproduces 100% of it.
 - **Read-Only & Sandbox:** Always open `.mmb` files via `open_mmb_readonly()`. Never enable `os.execute`, `io`, `package`, `require`, `dofile`, or `loadfile` in `app/report_engine.py`.
 - **HTML Escaping:** Escape DB/user strings in rendered HTML (`html.escape` or `ESCAPE="HTML"`).
