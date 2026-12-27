@@ -368,6 +368,8 @@
       updatePeriodBadge();
       if (!activeReportBaseUrl) return;
       const frame = document.getElementById('report-frame');
+      const isNative = activeReportBaseUrl.startsWith('/api/reports/native/');
+      frame.setAttribute('sandbox', isNative ? 'allow-scripts allow-same-origin' : 'allow-scripts');
       frame.removeAttribute('srcdoc');
       frame.src = buildReportUrl(activeReportBaseUrl);
     }

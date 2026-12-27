@@ -598,8 +598,6 @@ def _flow_report(
         settings=settings,
         chart_config=chart_cfg,
         show_chart=show_chart,
-        date_heading=format_date_heading(today.isoformat(), end_date.isoformat(), date_fmt),
-        start_day=int(settings.get("reporting_first_day") or 1),
     )
 
 
@@ -930,7 +928,27 @@ def _categories_report(
 
 
 def _forecast_report(conn, begin_date: Optional[str], end_date: Optional[str], settings: Dict[str, Any]) -> str:
-    return _flow_report(conn, "monthly", "all", 12, False, settings).replace("Cash Flow - Monthly (12 months)", "Forecast Report")
+    _, events = _compute_flow_projection(conn, _resolve_accounts(conn, "all")[0], 12, settings)
+    cur = settings["base_currency"]
+    date_fmt = settings["date_format"]
+    start_day = int(settings.get("reporting_first_day") or 1)
+    by_month: Dict[str, float] = defaultdict(float)
+    for ev in events:
+        by_month[ev["date"][:7]] += ev["amount"]
+    trs = "".join(
+        f"<tr><td>{html.escape(ym)}</td><td class='money'>{html.escape(format_currency(amt, cur))}</td></tr>"
+        for ym, amt in sorted(by_month.items())
+    )
+    body = render_table(["Month", "Projected Net"], trs)
+    return render_report_document(
+        "Forecast Report",
+        "",
+        body,
+        settings,
+        show_chart=False,
+        date_heading=format_date_heading(begin_date, end_date, date_fmt),
+        start_day=start_day,
+    )
 
 
 def _income_vs_expenses(
@@ -1071,8 +1089,10 @@ def _income_vs_expenses(
     )
 
 
-def _my_usage(conn, show_chart: bool, settings: Dict[str, Any]) -> str:
+def _my_usage(conn, begin_date: Optional[str], end_date: Optional[str], show_chart: bool, settings: Dict[str, Any]) -> str:
     cur = conn.cursor()
+    date_fmt = settings["date_format"]
+    start_day = int(settings.get("reporting_first_day") or 1)
     stats: List[Tuple[str, int]] = []
     for label, table in [
         ("Accounts", "ACCOUNTLIST_V1"),
@@ -1093,7 +1113,16 @@ def _my_usage(conn, show_chart: bool, settings: Dict[str, Any]) -> str:
         "xaxis": {"categories": [k for k, _ in stats]},
     }
     body = render_table(["Entity", "Count"], trs)
-    return render_report_document("My Usage", "", body, settings, chart_cfg, show_chart)
+    return render_report_document(
+        "My Usage",
+        "",
+        body,
+        settings,
+        chart_cfg,
+        show_chart,
+        date_heading=format_date_heading(begin_date, end_date, date_fmt),
+        start_day=start_day,
+    )
 
 
 def _payees_report(conn, begin_date: Optional[str], end_date: Optional[str], show_chart: bool, settings: Dict[str, Any]) -> str:
@@ -1367,7 +1396,7 @@ NATIVE_REPORT_HANDLERS = {
     "forecast": lambda conn, b, e, a, fm, ch, s, ms, vm: _forecast_report(conn, b, e, s),
     "income-vs-expenses": lambda conn, b, e, a, fm, ch, s, ms, vm: _income_vs_expenses(conn, False, a, b, e, ch, s),
     "income-vs-expenses-monthly": lambda conn, b, e, a, fm, ch, s, ms, vm: _income_vs_expenses(conn, True, a, b, e, ch, s),
-    "my-usage": lambda conn, b, e, a, fm, ch, s, ms, vm: _my_usage(conn, ch, s),
+    "my-usage": lambda conn, b, e, a, fm, ch, s, ms, vm: _my_usage(conn, b, e, ch, s),
     "payees": lambda conn, b, e, a, fm, ch, s, ms, vm: _payees_report(conn, b, e, ch, s),
     "summary-accounts-monthly": lambda conn, b, e, a, fm, ch, s, ms, vm: _summary_of_accounts(conn, "Monthly", a, b, e, ch, s, vm),
     "summary-accounts-yearly": lambda conn, b, e, a, fm, ch, s, ms, vm: _summary_of_accounts(conn, "Yearly", a, b, e, ch, s, vm),

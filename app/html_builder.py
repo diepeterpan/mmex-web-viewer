@@ -103,10 +103,11 @@ def build_mmex_chart(
     elif ctype == "BARLINE":
         gtype = "line"
 
+    pie_height = max(340, min(680, 90 + len(lbls) * 28))
     chart_obj: Dict[str, Any] = {
         "animations": {"enabled": False},
         "type": gtype,
-        "height": 340 if ctype in ("PIE", "DONUT") else 320,
+        "height": pie_height if ctype in ("PIE", "DONUT") else 320,
         "foreColor": COLOR_FORECOLOR,
         "toolbar": {"tools": {"download": False}},
     }
@@ -294,10 +295,10 @@ def render_report_document(
   <script src="/static/sorttable.js"></script>
   <script src="/static/jquery.min.js"></script>
   <style>
-    html, body {{ overflow-x: auto; -webkit-overflow-scrolling: touch; }}
     table.sortable thead {{ cursor: default; }}
     body {{ font-size: {html_scale}%; margin: 8px; }}
-    .container-fluid {{ min-width: 100%; width: max-content; }}
+    .container-fluid {{ width: 100%; }}
+    .shadow {{ overflow-x: auto; -webkit-overflow-scrolling: touch; }}
     .shadowTitle header h2 {{ margin-top: 4px; }}
     .shadowTitle aside {{ text-align: right; font-size: 13px; }}
     .shadowTitle aside h2 {{ margin: 4px 0 6px; font-size: 18px; }}

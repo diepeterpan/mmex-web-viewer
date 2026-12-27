@@ -311,8 +311,11 @@ def test_html_builder_formatting_and_shadow_title():
     )
     assert "shadowTitle" in doc and "shadowGraph" in doc and "Currency: ZAR" in doc
     assert "white-space: nowrap;" in doc
-    assert "overflow-x: auto;" in doc
-    assert "-webkit-overflow-scrolling: touch;" in doc
+    assert ".shadow { overflow-x: auto; -webkit-overflow-scrolling: touch; }" in doc
+
+    from app.html_builder import build_mmex_chart
+    tall_pie = build_mmex_chart("PIE", [10.0] * 15, labels=[f"C{i}" for i in range(15)])
+    assert tall_pie["chart"]["height"] > 340
 
 
 def test_native_conditional_budgets_and_stocks(tmp_path, monkeypatch):
@@ -457,6 +460,8 @@ def test_static_mmex_default_green_icons(auth_client):
     assert "toggleSidebar()" in home.text
     assert "aside.collapsed" in home.text
     assert "mmex_sidebar_collapsed" in home.text
+    assert "allow-scripts allow-same-origin" in home.text
+    assert "'/api/reports/native/'" in home.text
     assert "More date ranges…" in home.text
     assert "General Report Manager" in home.text
     assert "/static/icons/PIE_CHART.svg" in home.text
@@ -953,3 +958,9 @@ def test_mmex_v195_charts_headers_and_pivot_reports(auth_client):
     sa_accts = auth_client.get("/api/reports/native/summary-accounts-yearly?view_mode=accounts").text
     assert "Accounts Balance - Yearly Report" in sa_accts
     assert ">Main Checking</th>" in sa_accts
+
+    # 6. Cash Flow omits From...till... & User specified start day (matching FlowReport.cpp)
+    cf = auth_client.get("/api/reports/native/cash-flow-monthly").text
+    assert "From " not in cf
+    assert "User specified start day" not in cf
+    assert "Accounts: All Accounts" in cf
