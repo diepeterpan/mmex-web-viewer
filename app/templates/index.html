@@ -233,6 +233,14 @@
       width: 100%; max-width: 640px; max-height: 90vh; display: flex; flex-direction: column; overflow: hidden;
     }
     .mmex-modal.trx-modal-compact { max-width: 440px; }
+    .mmex-modal.trx-modal-sched { max-width: 780px; }
+    .trx-sched-grid { display: grid; grid-template-columns: 270px 1fr; gap: 12px; align-items: start; }
+    @media (max-width: 720px) { .trx-sched-grid { grid-template-columns: 1fr; } }
+    .trx-sched-checks { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; font-size: 13px; color: #1e293b; }
+    .trx-sched-checks label { display: inline-flex; align-items: center; gap: 6px; }
+    #sched-view { display: none; flex: 1; flex-direction: column; min-height: 0; background: #fff; }
+    .sched-infobar { display: flex; flex-direction: column; gap: 2px; padding: 7px 14px; background: #f8fafc; border-top: 1px solid #e2e8f0; font-size: 12px; color: #475569; min-height: 44px; }
+    .sched-infobar strong { color: #0f172a; }
     .mmex-modal-head { display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; background: #0f172a; color: #fff; border-bottom: 3px solid var(--mmex-green); }
     .mmex-modal-head h3 { font-size: 15px; }
     .mmex-modal-body { padding: 14px 16px; overflow-y: auto; font-size: 13px; }
@@ -410,6 +418,27 @@
         </div>
         <div class="acct-footer">
           <span id="acct-page-info">0 transactions</span>
+        </div>
+      </div>
+
+      <div id="sched-view">
+        <div class="acct-header">
+          <h3 id="sched-view-title">Scheduled Transactions</h3>
+          <div class="acct-balances" id="sched-view-summary"></div>
+        </div>
+        <div class="acct-toolbar">
+          <span id="sched-sort-badge" class="acct-sort-badge">Sorted by: Date Paid ▲</span>
+          <button type="button" id="sched-view-btn" class="acct-icon-btn" disabled onclick="viewSelectedScheduled()">View</button>
+        </div>
+        <div class="acct-grid-wrap" id="sched-grid-wrap">
+          <table class="acct-table" id="sched-table">
+            <thead id="sched-thead"></thead>
+            <tbody id="sched-tbody"></tbody>
+          </table>
+        </div>
+        <div class="sched-infobar" id="sched-infobar">
+          <div><strong id="sched-info-category"></strong></div>
+          <div id="sched-info-notes"></div>
         </div>
       </div>
     </main>
@@ -666,6 +695,7 @@
 
     function showReportPane() {
       document.getElementById('account-view').style.display = 'none';
+      document.getElementById('sched-view').style.display = 'none';
       const hasParams = Array.isArray(activeReportParams) && activeReportParams.length > 0;
       document.getElementById('report-toolbar').style.display = hasParams ? 'flex' : 'none';
       document.getElementById('report-frame').style.display = 'block';
@@ -674,7 +704,15 @@
     function showAccountPane() {
       document.getElementById('report-toolbar').style.display = 'none';
       document.getElementById('report-frame').style.display = 'none';
+      document.getElementById('sched-view').style.display = 'none';
       document.getElementById('account-view').style.display = 'flex';
+    }
+
+    function showSchedPane() {
+      document.getElementById('report-toolbar').style.display = 'none';
+      document.getElementById('report-frame').style.display = 'none';
+      document.getElementById('account-view').style.display = 'none';
+      document.getElementById('sched-view').style.display = 'flex';
     }
 
     function refreshActiveReport() {
@@ -1385,12 +1423,34 @@
       controls.appendChild(toggleBtn);
       sidebar.appendChild(controls);
 
-      // 0. Account Viewer sections above Reports (Bank, Credit Card, Cash, Term — mirrors MMEX Desktop)
+      // 0. Scheduled Transactions + Account Viewer sections above Reports (mirrors MMEX Desktop)
       try {
         const bankRes = await fetch('/api/bank-accounts');
         if (bankRes.ok) {
           const bankData = await bankRes.json();
           initAccountLookups(bankData.lookups || {});
+          const schedMeta = bankData.scheduled;
+          if (schedMeta && schedMeta.active !== false) {
+            const schedBtn = document.createElement('button');
+            schedBtn.className = 'nav-item';
+            schedBtn.style.marginBottom = '4px';
+            schedBtn.dataset.search = (schedMeta.name || 'Scheduled Transactions').toLowerCase();
+            schedBtn.appendChild(createIconImg(schedMeta.icon || '/static/icons/RECURRING.svg'));
+            const schedSpan = document.createElement('span');
+            schedSpan.textContent = schedMeta.name || 'Scheduled Transactions';
+            schedBtn.appendChild(schedSpan);
+            const schedPill = document.createElement('span');
+            schedPill.className = 'count-pill';
+            schedPill.textContent = String(schedMeta.count || 0);
+            schedBtn.appendChild(schedPill);
+            schedBtn.onclick = () => {
+              document.querySelectorAll('.nav-item, .summary-link').forEach(b => b.classList.remove('active'));
+              schedBtn.classList.add('active');
+              selectScheduledView(schedMeta.name || 'Scheduled Transactions');
+              document.getElementById('sidebar').classList.remove('open');
+            };
+            sidebar.appendChild(schedBtn);
+          }
           const sections = Array.isArray(bankData.sections)
             ? bankData.sections
             : (bankData.accounts && bankData.accounts.length > 0
@@ -2233,58 +2293,48 @@
       if (acctState.selectedId) openTrxModal(acctState.selectedId);
     }
 
-    async function openTrxModal(trxId) {
-      const res = await fetch(`/api/transactions/${trxId}`);
-      if (!res.ok) return;
-      const d = await res.json();
-      document.getElementById('trx-modal-title').textContent = 'View Transaction';
-      const body = document.getElementById('trx-modal-body');
+    function _trxFormRow(label, ctrlHtml, isBold = true) {
+      return `<div class="trx-form-row"><label class="trx-form-label${isBold ? '' : ' regular'}">${escapeHtml(label)}</label><div>${ctrlHtml}</div></div>`;
+    }
+
+    function _trxRoInput(val, alignRight = false, pill = false, extraClass = '') {
+      return `<input type="text" class="trx-form-control${pill ? ' pill' : ''}${extraClass ? ' ' + extraClass : ''}" readonly value="${escapeHtml(val || '')}"${alignRight ? ' style="text-align:right;font-variant-numeric:tabular-nums;"' : ''}>`;
+    }
+
+    function buildTrxDetailsGroupHtml(d) {
       const isTransfer = d.type === 'Transfer';
       const hasSplits = Boolean(d.splits && d.splits.length);
       const dateVal = d.date || '';
       const swatchBg = d.color_hex || '#e5e7eb';
 
-      const formRow = (label, ctrlHtml, isBold = true) =>
-        `<div class="trx-form-row"><label class="trx-form-label${isBold ? '' : ' regular'}">${escapeHtml(label)}</label><div>${ctrlHtml}</div></div>`;
-      const roInput = (val, alignRight = false, pill = false, extraClass = '') =>
-        `<input type="text" class="trx-form-control${pill ? ' pill' : ''}${extraClass ? ' ' + extraClass : ''}" readonly value="${escapeHtml(val || '')}"${alignRight ? ' style="text-align:right;font-variant-numeric:tabular-nums;"' : ''}>`;
-
       let htmlStr = `<div class="trx-group-title">Transaction Details</div><div class="trx-fieldset">`;
-      // 1. Date + weekday (compact date field without 00:00:00)
-      const dateCtrl = `<div class="trx-inline-group">${roInput(dateVal, false, false, 'trx-date-input')}${d.weekday ? `<span class="trx-weekday">${escapeHtml(d.weekday)}</span>` : ''}</div>`;
-      htmlStr += formRow('Date', dateCtrl, true);
+      const dateCtrl = `<div class="trx-inline-group">${_trxRoInput(dateVal, false, false, 'trx-date-input')}${d.weekday ? `<span class="trx-weekday">${escapeHtml(d.weekday)}</span>` : ''}</div>`;
+      htmlStr += _trxFormRow('Date', dateCtrl, true);
 
-      // 2. Type (+ Advanced checkbox for Transfer)
       const typeCtrl = isTransfer
-        ? `<div class="trx-inline-group">${roInput(d.type, false, true)}<label class="trx-split-check"><input type="checkbox" disabled${d.advanced ? ' checked' : ''}> Advanced</label></div>`
-        : roInput(d.type, false, true);
-      htmlStr += formRow('Type', typeCtrl, true);
+        ? `<div class="trx-inline-group">${_trxRoInput(d.type, false, true)}<label class="trx-split-check"><input type="checkbox" disabled${d.advanced ? ' checked' : ''}> Advanced</label></div>`
+        : _trxRoInput(d.type, false, true);
+      htmlStr += _trxFormRow('Type', typeCtrl, true);
 
-      // 3. Amount (right-aligned plain number; dual boxes if Transfer & Advanced)
       if (isTransfer && d.advanced && d.to_amount_plain) {
-        const amtCtrl = `<div class="trx-inline-group">${roInput(d.amount_plain, true)}${roInput(d.to_amount_plain, true)}</div>`;
-        htmlStr += formRow('Amount', amtCtrl, true);
+        const amtCtrl = `<div class="trx-inline-group">${_trxRoInput(d.amount_plain, true)}${_trxRoInput(d.to_amount_plain, true)}</div>`;
+        htmlStr += _trxFormRow('Amount', amtCtrl, true);
       } else {
-        htmlStr += formRow('Amount', roInput(d.amount_plain || d.amount, true), true);
+        htmlStr += _trxFormRow('Amount', _trxRoInput(d.amount_plain || d.amount, true), true);
       }
 
-      // 4. From / Account & To / Payee
-      htmlStr += formRow(isTransfer ? 'From' : 'Account', roInput(d.account_name), true);
+      htmlStr += _trxFormRow(isTransfer ? 'From' : 'Account', _trxRoInput(d.account_name), true);
       if (isTransfer) {
-        htmlStr += formRow('To', roInput(d.to_account_name || ''), true);
+        htmlStr += _trxFormRow('To', _trxRoInput(d.to_account_name || ''), true);
       } else {
-        htmlStr += formRow('Payee', roInput(d.payee_name || ''), true);
+        htmlStr += _trxFormRow('Payee', _trxRoInput(d.payee_name || ''), true);
       }
 
-      // 5. Category
-      htmlStr += formRow('Category', roInput(d.category_name || ''), true);
+      htmlStr += _trxFormRow('Category', _trxRoInput(d.category_name || ''), true);
+      htmlStr += _trxFormRow('Tags', _trxRoInput((d.tags || []).join(', ')), false);
+      htmlStr += _trxFormRow('Status', _trxRoInput(d.status_label, false, true), false);
+      htmlStr += _trxFormRow('Number', _trxRoInput(d.number || ''), false);
 
-      // 6. Tags, Status, Number (regular-weight labels)
-      htmlStr += formRow('Tags', roInput((d.tags || []).join(', ')), false);
-      htmlStr += formRow('Status', roInput(d.status_label, false, true), false);
-      htmlStr += formRow('Number', roInput(d.number || ''), false);
-
-      // 7. Notes / Colour row + full-width Notes textarea
       htmlStr += `<div class="trx-notes-colour-row">` +
         `<span class="trx-form-label regular">Notes</span>` +
         `<span class="trx-colour-group"><span class="trx-form-label regular">Colour</span>` +
@@ -2292,7 +2342,6 @@
         `</div>`;
       htmlStr += `<textarea class="trx-notes-box" readonly>${escapeHtml(d.notes || '')}</textarea>`;
 
-      // 8. Conditional Splits & Custom Fields below Notes
       if (hasSplits) {
         htmlStr += '<table class="trx-splits-table"><thead><tr><th>Split Category</th><th style="text-align:right;">Amount</th><th>Notes</th></tr></thead><tbody>' +
           d.splits.map(sp => `<tr><td>${escapeHtml(sp.category)}</td><td style="text-align:right;">${escapeHtml(sp.amount)}</td><td>${escapeHtml(sp.notes)}</td></tr>`).join('') +
@@ -2300,11 +2349,190 @@
       }
       if (d.custom_fields && d.custom_fields.length) {
         htmlStr += '<div style="margin-top:10px;">' +
-          d.custom_fields.map(cf => formRow(cf.name, roInput(cf.value || ''), false)).join('') +
+          d.custom_fields.map(cf => _trxFormRow(cf.name, _trxRoInput(cf.value || ''), false)).join('') +
           '</div>';
       }
       htmlStr += '</div>';
-      body.innerHTML = htmlStr;
+      return htmlStr;
+    }
+
+    async function openTrxModal(trxId) {
+      const res = await fetch(`/api/transactions/${trxId}`);
+      if (!res.ok) return;
+      const d = await res.json();
+      const modalBox = document.querySelector('#trx-view-modal .mmex-modal');
+      modalBox.classList.remove('trx-modal-sched');
+      modalBox.classList.add('trx-modal-compact');
+      document.getElementById('trx-modal-title').textContent = 'View Transaction';
+      document.getElementById('trx-modal-body').innerHTML = buildTrxDetailsGroupHtml(d);
+      document.getElementById('trx-view-modal').classList.add('open');
+    }
+
+    // --- Read-Only Scheduled Transactions Viewer ---
+    const schedState = {
+      title: 'Scheduled Transactions',
+      sortCol: null,
+      sortAsc: null,
+      columns: [],
+      rows: [],
+      selectedId: null,
+    };
+    let schedLoadSeq = 0;
+
+    async function selectScheduledView(title) {
+      showSchedPane();
+      schedState.title = title || 'Scheduled Transactions';
+      schedState.selectedId = null;
+      document.getElementById('sched-view-btn').disabled = true;
+      document.getElementById('sched-info-category').textContent = '';
+      document.getElementById('sched-info-notes').textContent = '';
+      await loadScheduledTransactions();
+    }
+
+    async function loadScheduledTransactions() {
+      const seq = ++schedLoadSeq;
+      showContentVeil('Loading scheduled transactions...', 150);
+      try {
+        const params = new URLSearchParams();
+        if (schedState.sortCol !== null) params.set('sort_col', String(schedState.sortCol));
+        if (schedState.sortAsc !== null) params.set('sort_asc', String(schedState.sortAsc));
+        const qs = params.toString();
+        const res = await fetch(qs ? `/api/scheduled-transactions?${qs}` : '/api/scheduled-transactions');
+        if (!res.ok || seq !== schedLoadSeq) return;
+        const data = await res.json();
+        if (seq !== schedLoadSeq) return;
+        renderScheduledGrid(data);
+      } finally {
+        if (seq === schedLoadSeq) hideContentVeil();
+      }
+    }
+
+    function sortScheduledBy(colId) {
+      if (schedState.sortCol === colId) {
+        schedState.sortAsc = !schedState.sortAsc;
+      } else {
+        schedState.sortCol = colId;
+        schedState.sortAsc = true;
+      }
+      loadScheduledTransactions();
+    }
+
+    function renderScheduledGrid(data) {
+      const cols = data.columns || [];
+      const sort = data.sort || {};
+      schedState.sortCol = sort.col1;
+      schedState.sortAsc = sort.asc1;
+      schedState.columns = cols;
+      schedState.rows = data.rows || [];
+
+      document.getElementById('sched-view-title').textContent = schedState.title;
+      document.getElementById('sched-view-summary').innerHTML =
+        `<span>Scheduled Items: <strong>${data.total_count || 0}</strong></span>`;
+      const foundCol = cols.find(c => c.id === sort.col1);
+      const colLabel = foundCol ? (foundCol.label || 'Icon') : 'Date Paid';
+      document.getElementById('sched-sort-badge').textContent =
+        `Sorted by: ${colLabel} ${sort.asc1 ? '▲' : '▼'}`;
+
+      const storedWidths = getStoredColWidths('SCHEDULED');
+      const thead = document.getElementById('sched-thead');
+      thead.innerHTML = '';
+      const tr = document.createElement('tr');
+      cols.forEach(c => {
+        const th = document.createElement('th');
+        const w = storedWidths[c.id] || c.width || 90;
+        th.style.width = `${w}px`;
+        th.style.minWidth = `${w}px`;
+        th.style.textAlign = c.align || 'left';
+        const span = document.createElement('span');
+        const arrow = (sort.col1 === c.id) ? (sort.asc1 ? ' ▲' : ' ▼') : '';
+        span.textContent = (c.label || '') + arrow;
+        th.appendChild(span);
+        if (c.sortable) {
+          th.onclick = (e) => {
+            if (e.target.classList.contains('col-resizer')) return;
+            sortScheduledBy(c.id);
+          };
+        } else {
+          th.style.cursor = 'default';
+        }
+        const resizer = document.createElement('div');
+        resizer.className = 'col-resizer';
+        resizer.onmousedown = (ev) => startColResize(ev, th, c.id, 'SCHEDULED');
+        th.appendChild(resizer);
+        tr.appendChild(th);
+      });
+      thead.appendChild(tr);
+
+      const tbody = document.getElementById('sched-tbody');
+      tbody.innerHTML = '';
+      const frag = document.createDocumentFragment();
+      schedState.rows.forEach(row => {
+        const rtr = document.createElement('tr');
+        const st = row.style || {};
+        if (st.bg_color) rtr.style.backgroundColor = st.bg_color;
+        if (st.fg_color) rtr.style.color = st.fg_color;
+        if (row.id === schedState.selectedId) rtr.classList.add('selected');
+
+        cols.forEach(c => {
+          const td = document.createElement('td');
+          td.style.textAlign = c.align || 'left';
+          if (c.key === 'icon') {
+            if (row.icon) {
+              const img = document.createElement('img');
+              img.className = 'status-cell-icon';
+              img.src = row.icon;
+              img.alt = '';
+              td.appendChild(img);
+            }
+          } else {
+            td.textContent = row[c.key] != null ? String(row[c.key]) : '';
+          }
+          rtr.appendChild(td);
+        });
+
+        rtr.onclick = () => {
+          schedState.selectedId = row.id;
+          tbody.querySelectorAll('tr.selected').forEach(el => el.classList.remove('selected'));
+          rtr.classList.add('selected');
+          document.getElementById('sched-view-btn').disabled = false;
+          document.getElementById('sched-info-category').textContent = row.category || '';
+          document.getElementById('sched-info-notes').textContent = row.notes_full || row.notes || '';
+        };
+        rtr.ondblclick = () => {
+          schedState.selectedId = row.id;
+          openSchedModal(row.id);
+        };
+        frag.appendChild(rtr);
+      });
+      tbody.appendChild(frag);
+    }
+
+    function viewSelectedScheduled() {
+      if (schedState.selectedId) openSchedModal(schedState.selectedId);
+    }
+
+    async function openSchedModal(bdId) {
+      const res = await fetch(`/api/scheduled-transactions/${bdId}`);
+      if (!res.ok) return;
+      const d = await res.json();
+      const s = d.schedule || {};
+      const modalBox = document.querySelector('#trx-view-modal .mmex-modal');
+      modalBox.classList.remove('trx-modal-compact');
+      modalBox.classList.add('trx-modal-sched');
+      document.getElementById('trx-modal-title').textContent = 'View Scheduled Transaction';
+
+      const dueCtrl = `<div class="trx-inline-group">${_trxRoInput(s.due_date || '', false, false, 'trx-date-input')}${s.due_weekday ? `<span class="trx-weekday">${escapeHtml(s.due_weekday)}</span>` : ''}</div>`;
+      let leftHtml = `<div><div class="trx-group-title">Scheduled Transaction Details</div><div class="trx-fieldset">`;
+      leftHtml += _trxFormRow('Date Due', dueCtrl, true);
+      leftHtml += _trxFormRow('Repeats', _trxRoInput(s.frequency_label || '', false, true), true);
+      leftHtml += _trxFormRow(s.repeat_num_label || 'Payments Left', _trxRoInput(s.repeat_num_value || '', true), false);
+      leftHtml += `<div class="trx-sched-checks">` +
+        `<label><input type="checkbox" disabled${s.request_user_ack ? ' checked' : ''}> Request user to enter payment</label>` +
+        `<label><input type="checkbox" disabled${s.auto_execute_silent ? ' checked' : ''}> Grant automatic execute</label>` +
+        `</div></div></div>`;
+
+      const rightHtml = `<div>${buildTrxDetailsGroupHtml(d)}</div>`;
+      document.getElementById('trx-modal-body').innerHTML = `<div class="trx-sched-grid">${leftHtml}${rightHtml}</div>`;
       document.getElementById('trx-view-modal').classList.add('open');
     }
 

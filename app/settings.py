@@ -306,6 +306,101 @@ JOURNAL_LIST_COLUMNS = [
 ]
 
 
+# MMEX SchedList::LIST_ID mapping (src/panel/SchedList.h & SchedList.cpp)
+SCHED_LIST_COLUMNS = [
+    {"id": 0, "key": "icon", "label": "", "default_width": 28, "align": "center", "sortable": False},
+    {"id": 1, "key": "id", "label": "ID", "default_width": 70, "align": "right", "sortable": True},
+    {"id": 2, "key": "payment_date", "label": "Date Paid", "default_width": 96, "align": "center", "sortable": True},
+    {"id": 3, "key": "due_date", "label": "Date Due", "default_width": 96, "align": "center", "sortable": True},
+    {"id": 4, "key": "account", "label": "Account", "default_width": 120, "align": "left", "sortable": True},
+    {"id": 5, "key": "payee", "label": "Payee", "default_width": 150, "align": "left", "sortable": True},
+    {"id": 6, "key": "status", "label": "Status", "default_width": 55, "align": "center", "sortable": True},
+    {"id": 7, "key": "category", "label": "Category", "default_width": 150, "align": "left", "sortable": True},
+    {"id": 8, "key": "tags", "label": "Tags", "default_width": 140, "align": "left", "sortable": True},
+    {"id": 9, "key": "withdrawal", "label": "Withdrawal", "default_width": 100, "align": "right", "sortable": True},
+    {"id": 10, "key": "deposit", "label": "Deposit", "default_width": 100, "align": "right", "sortable": True},
+    {"id": 11, "key": "frequency", "label": "Frequency", "default_width": 115, "align": "left", "sortable": True},
+    {"id": 12, "key": "repeats", "label": "Repetitions", "default_width": 85, "align": "right", "sortable": True},
+    {"id": 13, "key": "auto", "label": "Autorepeat", "default_width": 95, "align": "left", "sortable": True},
+    {"id": 14, "key": "remaining", "label": "Remaining", "default_width": 115, "align": "right", "sortable": True},
+    {"id": 15, "key": "number", "label": "Number", "default_width": 75, "align": "left", "sortable": True},
+    {"id": 16, "key": "notes", "label": "Notes", "default_width": 160, "align": "left", "sortable": True},
+]
+
+
+def _resolve_list_prefs(
+    conn,
+    setting_name: str,
+    col_by_id: Dict[int, Dict[str, Any]],
+    default_order: List[int],
+    default_hidden: set[int],
+    default_sort_cols: List[int],
+    default_sort_asc: List[bool],
+) -> Dict[str, Any]:
+    """Shared MMEX ListBase LIST_<name> parser from mmexini.db3 or DB SETTING_V1."""
+    cur = conn.cursor()
+    key = f"LIST_{setting_name}"
+    raw_pref = read_ini_setting(key)
+    if raw_pref is None and _table_exists(cur, "SETTING_V1"):
+        cur.execute("SELECT SETTINGVALUE FROM SETTING_V1 WHERE SETTINGNAME = ? LIMIT 1", (key,))
+        srow = cur.fetchone()
+        if srow and srow["SETTINGVALUE"]:
+            raw_pref = str(srow["SETTINGVALUE"])
+
+    col_order = list(default_order)
+    hidden_ids = set(default_hidden)
+    width_by_id: Dict[int, int] = {cid: c["default_width"] for cid, c in col_by_id.items()}
+    sort_col_ids = list(default_sort_cols)
+    sort_asc = list(default_sort_asc)
+
+    if raw_pref:
+        try:
+            doc = json.loads(raw_pref)
+            if isinstance(doc, dict):
+                raw_vo = doc.get("col_id_vo")
+                if isinstance(raw_vo, list) and raw_vo:
+                    allowed = set(default_order)
+                    parsed_vo = [int(x) for x in raw_vo if isinstance(x, (int, float)) and int(x) in allowed]
+                    for cid in default_order:
+                        if cid not in parsed_vo:
+                            parsed_vo.append(cid)
+                    if parsed_vo:
+                        col_order = parsed_vo
+                raw_hidden = doc.get("col_hidden_id")
+                if isinstance(raw_hidden, list):
+                    hidden_ids = {int(x) for x in raw_hidden if isinstance(x, (int, float))}
+                raw_widths = doc.get("col_width_id")
+                if isinstance(raw_widths, list):
+                    for cid, w in enumerate(raw_widths):
+                        if isinstance(w, (int, float)) and int(w) > 0 and cid in width_by_id:
+                            width_by_id[cid] = max(24, min(600, int(w)))
+                raw_sc = doc.get("sort_col_id")
+                raw_sa = doc.get("sort_asc")
+                if isinstance(raw_sc, list) and isinstance(raw_sa, list) and len(raw_sc) == len(raw_sa) and raw_sc:
+                    sort_col_ids = [int(x) for x in raw_sc[:2]]
+                    sort_asc = [bool(x) for x in raw_sa[:2]]
+                    if len(sort_col_ids) == 1 and len(default_sort_cols) > 1:
+                        sort_col_ids.append(default_sort_cols[1])
+                        sort_asc.append(sort_asc[0])
+        except (json.JSONDecodeError, TypeError, ValueError):
+            pass
+
+    visible_columns: List[Dict[str, Any]] = []
+    for cid in col_order:
+        if cid in hidden_ids or cid not in col_by_id:
+            continue
+        c = dict(col_by_id[cid])
+        c["width"] = width_by_id.get(cid, c["default_width"])
+        visible_columns.append(c)
+
+    return {
+        "setting_name": setting_name,
+        "columns": visible_columns,
+        "sort_col_ids": sort_col_ids,
+        "sort_asc": sort_asc,
+    }
+
+
 def load_journal_list_prefs(
     conn,
     setting_name: str,
@@ -346,66 +441,27 @@ def load_journal_list_prefs(
     default_order.extend(udfc_ids)
     default_order.append(21)
 
-    # Default hidden columns in MMEX Desktop if no saved pref exists (hide SN, ID, Tags, Last Updated)
-    default_hidden = {1, 9, 21, 22}
+    return _resolve_list_prefs(
+        conn,
+        setting_name=setting_name,
+        col_by_id=col_by_id,
+        default_order=default_order,
+        default_hidden={1, 9, 21, 22},
+        default_sort_cols=[2, 1],
+        default_sort_asc=[True, True],
+    )
 
-    key = f"LIST_{setting_name}"
-    raw_pref = read_ini_setting(key)
-    if raw_pref is None and _table_exists(cur, "SETTING_V1"):
-        cur.execute("SELECT SETTINGVALUE FROM SETTING_V1 WHERE SETTINGNAME = ? LIMIT 1", (key,))
-        srow = cur.fetchone()
-        if srow and srow["SETTINGVALUE"]:
-            raw_pref = str(srow["SETTINGVALUE"])
 
-    col_order = list(default_order)
-    hidden_ids = set(default_hidden)
-    width_by_id: Dict[int, int] = {cid: c["default_width"] for cid, c in col_by_id.items()}
-    sort_col_ids = [2, 1]
-    sort_asc = [True, True]
-
-    if raw_pref:
-        try:
-            doc = json.loads(raw_pref)
-            if isinstance(doc, dict):
-                raw_vo = doc.get("col_id_vo")
-                if isinstance(raw_vo, list) and raw_vo:
-                    allowed = set(default_order)
-                    parsed_vo = [int(x) for x in raw_vo if isinstance(x, (int, float)) and int(x) in allowed]
-                    for cid in default_order:
-                        if cid not in parsed_vo:
-                            parsed_vo.append(cid)
-                    if parsed_vo:
-                        col_order = parsed_vo
-                raw_hidden = doc.get("col_hidden_id")
-                if isinstance(raw_hidden, list):
-                    hidden_ids = {int(x) for x in raw_hidden if isinstance(x, (int, float))}
-                raw_widths = doc.get("col_width_id")
-                if isinstance(raw_widths, list):
-                    for cid, w in enumerate(raw_widths):
-                        if isinstance(w, (int, float)) and int(w) > 0 and cid in width_by_id:
-                            width_by_id[cid] = max(24, min(600, int(w)))
-                raw_sc = doc.get("sort_col_id")
-                raw_sa = doc.get("sort_asc")
-                if isinstance(raw_sc, list) and isinstance(raw_sa, list) and len(raw_sc) == len(raw_sa) and raw_sc:
-                    sort_col_ids = [int(x) for x in raw_sc[:2]]
-                    sort_asc = [bool(x) for x in raw_sa[:2]]
-                    if len(sort_col_ids) == 1:
-                        sort_col_ids.append(1)
-                        sort_asc.append(sort_asc[0])
-        except (json.JSONDecodeError, TypeError, ValueError):
-            pass
-
-    visible_columns: List[Dict[str, Any]] = []
-    for cid in col_order:
-        if cid in hidden_ids or cid not in col_by_id:
-            continue
-        c = dict(col_by_id[cid])
-        c["width"] = width_by_id.get(cid, c["default_width"])
-        visible_columns.append(c)
-
-    return {
-        "setting_name": setting_name,
-        "columns": visible_columns,
-        "sort_col_ids": sort_col_ids,
-        "sort_asc": sort_asc,
-    }
+def load_sched_list_prefs(conn) -> Dict[str, Any]:
+    """Load saved MMEX LIST_SCHEDULED columns, widths, and sort order from mmexini.db3 or DB."""
+    col_by_id = {c["id"]: dict(c) for c in SCHED_LIST_COLUMNS}
+    default_order = [c["id"] for c in SCHED_LIST_COLUMNS]
+    return _resolve_list_prefs(
+        conn,
+        setting_name="SCHEDULED",
+        col_by_id=col_by_id,
+        default_order=default_order,
+        default_hidden={1, 8},
+        default_sort_cols=[2],
+        default_sort_asc=[True],
+    )

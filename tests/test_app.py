@@ -1505,17 +1505,17 @@ def test_account_viewer_saved_filter_restoration_and_escape_html(tmp_path, monke
     assert "trx-notes-colour-row" in idx_html and "trx-colour-swatch" in idx_html
     assert "trx-modal-foot-center" in idx_html
     assert "border-collapse: separate; border-spacing: 0;" in idx_html
-    fn_start = idx_html.index("async function openTrxModal")
+    fn_start = idx_html.index("function buildTrxDetailsGroupHtml")
     fn_body = idx_html[fn_start:fn_start + 4500]
     assert (
-        fn_body.index("formRow('Date'")
-        < fn_body.index("formRow('Type'")
-        < fn_body.index("formRow('Amount'")
-        < fn_body.index("formRow(isTransfer ? 'From' : 'Account'")
-        < fn_body.index("formRow('Category'")
-        < fn_body.index("formRow('Tags'")
-        < fn_body.index("formRow('Status'")
-        < fn_body.index("formRow('Number'")
+        fn_body.index("_trxFormRow('Date'")
+        < fn_body.index("_trxFormRow('Type'")
+        < fn_body.index("_trxFormRow('Amount'")
+        < fn_body.index("_trxFormRow(isTransfer ? 'From' : 'Account'")
+        < fn_body.index("_trxFormRow('Category'")
+        < fn_body.index("_trxFormRow('Tags'")
+        < fn_body.index("_trxFormRow('Status'")
+        < fn_body.index("_trxFormRow('Number'")
         < fn_body.index("trx-notes-colour-row")
         < fn_body.index("trx-notes-box")
     )
@@ -1662,3 +1662,151 @@ def test_credit_card_cash_term_account_sections_and_navigator_settings(auth_clie
     assert [s["name"] for s in ba3["sections"]] == ["Term Deposits", "Cards"]
     term_grp = auth_client.get("/api/accounts/term-all/transactions?page_size=0").json()
     assert term_grp["account"]["name"] == "Term Deposits"
+
+
+def test_scheduled_transactions_viewer_list_and_modal(auth_client, tmp_path, monkeypatch):
+    """Read-only Scheduled Transactions viewer mirrors SchedList, _Repeat decoding, icons, colors, and side-by-side SchedDialog."""
+    import json
+    from datetime import date, timedelta
+    from sqlcipher3 import dbapi2 as sqlcipher
+    from app.db import reset_active_mmb_path
+
+    # 1. Sample DB exposes scheduled metadata in /api/bank-accounts & UI markup
+    ba = auth_client.get("/api/bank-accounts").json()
+    sched_meta = ba["scheduled"]
+    assert sched_meta["id"] == "scheduled"
+    assert sched_meta["name"] == "Scheduled Transactions"
+    assert sched_meta["icon"] == "/static/icons/RECURRING.svg"
+    assert sched_meta["active"] is True
+    assert sched_meta["count"] >= 1
+
+    idx_html = auth_client.get("/").text
+    assert 'id="sched-view"' in idx_html
+    assert "trx-modal-sched" in idx_html
+    assert "trx-sched-grid" in idx_html
+    assert "Scheduled Transaction Details" in idx_html
+    assert "Request user to enter payment" in idx_html
+    assert "Grant automatic execute" in idx_html
+    assert "selectScheduledView" in idx_html
+
+    # 2. Isolated DB testing overdue (FOLLOW_UP), Suggested (RUN), Automated (RUN_AUTO), repeats, splits, custom fields, USER_COLOR
+    reset_active_mmb_path()
+    tmp_db = tmp_path / "test_sched.mmb"
+    create_sample_db(str(tmp_db), "schedpw", compat=4, force=True)
+    today = date.today()
+    past_due = (today - timedelta(days=3)).isoformat()
+    future_5 = (today + timedelta(days=5)).isoformat()
+    future_10 = (today + timedelta(days=10)).isoformat()
+
+    conn = sqlcipher.connect(str(tmp_db))
+    conn.execute("PRAGMA key = 'schedpw'")
+    conn.execute("DELETE FROM BILLSDEPOSITS_V1")
+    conn.execute("DELETE FROM BUDGETSPLITTRANSACTIONS_V1")
+    conn.execute("INSERT INTO INFOTABLE_V1 (INFONAME, INFOVALUE) VALUES ('USER_COLOR2', 'rgb(200, 230, 201)')")
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS TAGLINK_V1 (
+            TAGLINKID INTEGER PRIMARY KEY, REFTYPE TEXT, REFID INTEGER, TAGID INTEGER
+        );
+        CREATE TABLE IF NOT EXISTS TAG_V1 (
+            TAGID INTEGER PRIMARY KEY, TAGNAME TEXT, ACTIVE INTEGER DEFAULT 1
+        );
+        CREATE TABLE IF NOT EXISTS FIELD_V1 (
+            FIELDID INTEGER PRIMARY KEY, REFTYPE TEXT, DESCRIPTION TEXT, TYPE TEXT, PROPERTIES TEXT
+        );
+        CREATE TABLE IF NOT EXISTS FIELDVALUE_V1 (
+            FIELDVALUEID INTEGER PRIMARY KEY, FIELDID INTEGER, REFID INTEGER, CONTENT TEXT
+        );
+        """
+    )
+    conn.execute("INSERT INTO TAG_V1 (TAGID, TAGNAME, ACTIVE) VALUES (1, 'Bill', 1)")
+    conn.execute("INSERT INTO TAGLINK_V1 (TAGLINKID, REFTYPE, REFID, TAGID) VALUES (1, 'RecurringTransaction', 1, 1)")
+    conn.execute("INSERT INTO FIELD_V1 (FIELDID, REFTYPE, DESCRIPTION, TYPE, PROPERTIES) VALUES (1, 'RecurringTransaction', 'ContractNo', 'String', '{}')")
+    conn.execute("INSERT INTO FIELDVALUE_V1 (FIELDVALUEID, FIELDID, REFID, CONTENT) VALUES (1, 1, 1, 'C-900')")
+    conn.executemany(
+        """
+        INSERT INTO BILLSDEPOSITS_V1 (
+            BDID, ACCOUNTID, TOACCOUNTID, PAYEEID, TRANSCODE, TRANSAMOUNT, STATUS,
+            TRANSACTIONNUMBER, NOTES, CATEGID, TRANSDATE, FOLLOWUPID, TOTRANSAMOUNT,
+            REPEATS, NUMOCCURRENCES, NEXTOCCURRENCEDATE, COLOR
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, -1, ?, ?, ?, ?, ?)
+        """,
+        [
+            # 1: Overdue (due 3 days ago), Automated (200 + 3 = Monthly Automated), unlimited (-1), splits, USER_COLOR2
+            (1, 1, -1, 3, "Withdrawal", 150.0, "", "INV-1", "Overdue utility", -1, past_due, 150.0, 203, -1, past_due, 2),
+            # 2: Upcoming 5 days, Suggested (100 + 13 = Every 14 Days Suggested)
+            (2, 1, -1, 4, "Withdrawal", 80.0, "R", "", "Biweekly service", 8, future_5, 80.0, 113, 14, future_5, 0),
+            # 3: Upcoming 10 days, Manual Transfer (0 + 5 = Quarterly Manual), 4 payments left
+            (3, 1, 2, -1, "Transfer", 500.0, "", "XFER", "Quarterly savings", 9, future_10, 500.0, 5, 4, future_10, 0),
+        ],
+    )
+    conn.execute(
+        "INSERT INTO BUDGETSPLITTRANSACTIONS_V1 (SPLITTRANSID, TRANSID, CATEGID, SPLITTRANSAMOUNT, NOTES) VALUES (1, 1, 4, 150.0, 'Split portion')"
+    )
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setenv("MMB_PATH", str(tmp_db))
+    reset_active_mmb_path()
+    assert auth_client.post("/api/login", json={"password": "schedpw"}).status_code == 200
+
+    res = auth_client.get("/api/scheduled-transactions")
+    assert res.status_code == 200
+    data = res.json()
+    assert data["total_count"] == 3
+    rows = data["rows"]
+    assert rows[0]["id"] == 1
+    assert rows[0]["icon"] == "/static/icons/FOLLOW_UP.svg"
+    assert rows[0]["remaining"] == "*3 days overdue"
+    assert rows[0]["frequency"] == "Monthly"
+    assert rows[0]["repeats"] == "∞"
+    assert rows[0]["auto"] == "Automated"
+    assert rows[0]["category"] == "Split Category"
+    assert rows[0]["style"]["bg_color"] == "rgb(200, 230, 201)"
+
+    assert rows[1]["id"] == 2
+    assert rows[1]["icon"] == "/static/icons/RUN.svg"
+    assert rows[1]["frequency"] == "Every 14 Days"
+    assert rows[1]["auto"] == "Suggested"
+    assert rows[1]["remaining"] == "5 days"
+
+    assert rows[2]["id"] == 3
+    assert rows[2]["icon"] == ""
+    assert rows[2]["payee"] == "> High-Yield Savings"
+    assert rows[2]["frequency"] == "Quarterly"
+    assert rows[2]["repeats"] == "4"
+    assert rows[2]["auto"] == "Manual"
+
+    # Sort descending by ID
+    res_desc = auth_client.get("/api/scheduled-transactions?sort_col=1&sort_asc=false").json()
+    assert [r["id"] for r in res_desc["rows"]] == [3, 2, 1]
+
+    # Detail modal payload for BDID=1 (side-by-side schedule + transaction + splits + tags + custom fields)
+    det1 = auth_client.get("/api/scheduled-transactions/1").json()
+    assert det1["schedule"]["frequency_label"] == "Monthly"
+    assert det1["schedule"]["auto_execute_silent"] is True
+    assert det1["schedule"]["request_user_ack"] is False
+    assert det1["tags"] == ["Bill"]
+    assert det1["custom_fields"] == [{"name": "ContractNo", "value": "C-900"}]
+    assert len(det1["splits"]) == 1
+
+    det2 = auth_client.get("/api/scheduled-transactions/2").json()
+    assert det2["schedule"]["frequency_label"] == "Every (n) Days"
+    assert det2["schedule"]["repeat_num_label"] == "Days"
+    assert det2["schedule"]["repeat_num_value"] == "14"
+    assert det2["schedule"]["request_user_ack"] is True
+    assert auth_client.get("/api/scheduled-transactions/999999").status_code == 404
+
+    # NAVIGATOR_SETTINGS id=10 rename & active=false hiding
+    conn2 = sqlcipher.connect(str(tmp_db))
+    conn2.execute("PRAGMA key = 'schedpw'")
+    conn2.execute(
+        "INSERT INTO INFOTABLE_V1 (INFONAME, INFOVALUE) VALUES ('NAVIGATOR_SETTINGS', ?)",
+        (json.dumps({"data": [{"id": 10, "name": "Bills & Deposits", "active": False}]}),),
+    )
+    conn2.commit()
+    conn2.close()
+
+    ba_hidden = auth_client.get("/api/bank-accounts").json()
+    assert ba_hidden["scheduled"]["name"] == "Bills & Deposits"
+    assert ba_hidden["scheduled"]["active"] is False

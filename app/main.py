@@ -15,6 +15,8 @@ from pydantic import BaseModel
 from app.account_viewer import (
     get_account_transactions,
     get_bank_accounts_payload,
+    get_scheduled_transaction_detail,
+    get_scheduled_transactions,
     get_transaction_detail,
 )
 from app.date_ranges import load_date_ranges
@@ -480,6 +482,30 @@ def read_transaction_detail(trans_id: int, request: Request):
         detail = get_transaction_detail(conn, trans_id)
         if detail is None:
             raise HTTPException(status_code=404, detail="Transaction not found")
+        return detail
+
+
+@app.get("/api/scheduled-transactions")
+def list_scheduled_transactions(
+    request: Request,
+    sort_col: Optional[int] = None,
+    sort_asc: Optional[bool] = None,
+):
+    password = _get_password(request)
+    with open_mmb_readonly(password) as conn:
+        data = get_scheduled_transactions(conn, sort_col=sort_col, sort_asc=sort_asc)
+        if data is None:
+            raise HTTPException(status_code=404, detail="Scheduled transactions unavailable")
+        return data
+
+
+@app.get("/api/scheduled-transactions/{bd_id}")
+def read_scheduled_transaction_detail(bd_id: int, request: Request):
+    password = _get_password(request)
+    with open_mmb_readonly(password) as conn:
+        detail = get_scheduled_transaction_detail(conn, bd_id)
+        if detail is None:
+            raise HTTPException(status_code=404, detail="Scheduled transaction not found")
         return detail
 
 

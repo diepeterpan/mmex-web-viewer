@@ -7,7 +7,12 @@ from typing import Any, Dict, List, Optional, Tuple
 from app.date_ranges import load_checking_date_ranges
 from app.html_builder import format_currency
 from app.native_reports import _collect_category_subtree, _load_category_fullnames
-from app.settings import format_mmex_date, load_db_settings, load_journal_list_prefs
+from app.settings import (
+    format_mmex_date,
+    load_db_settings,
+    load_journal_list_prefs,
+    load_sched_list_prefs,
+)
 
 
 _STATUS_ICONS = {
@@ -381,7 +386,40 @@ def get_bank_accounts_payload(conn) -> Dict[str, Any]:
         if sec["active"] and sec_accounts:
             visible_sections.append(sec_obj)
 
+    # Resolve NAV_ENTRY_SCHEDULED_TRANSACTIONS (id=10 in mmNavigatorList.h)
+    info_upper = {k.upper(): v for k, v in (infotable or {}).items()}
+    sched_name = "Scheduled Transactions"
+    sched_active = True
+    raw_nav = info_upper.get("NAVIGATOR_SETTINGS")
+    if raw_nav:
+        try:
+            doc = json.loads(raw_nav)
+            items = doc.get("data") if isinstance(doc, dict) else None
+            if isinstance(items, list):
+                for entry in items:
+                    if isinstance(entry, dict) and entry.get("id") == 10:
+                        ov_name = str(entry.get("name") or "").strip()
+                        if ov_name:
+                            sched_name = ov_name
+                        if isinstance(entry.get("active"), bool):
+                            sched_active = entry["active"]
+                        break
+        except (json.JSONDecodeError, TypeError):
+            pass
+
+    sched_count = 0
+    if _table_exists(cur, "BILLSDEPOSITS_V1"):
+        cur.execute("SELECT COUNT(*) FROM BILLSDEPOSITS_V1")
+        sched_count = int(cur.fetchone()[0] or 0)
+
     return {
+        "scheduled": {
+            "id": "scheduled",
+            "name": sched_name,
+            "icon": "/static/icons/RECURRING.svg",
+            "active": sched_active,
+            "count": sched_count,
+        },
         "sections": visible_sections,
         "section": bank_section_fallback or {
             "id": "bank-all",
@@ -1116,5 +1154,541 @@ def get_transaction_detail(conn, trans_id: int) -> Optional[Dict[str, Any]]:
         "color_hex": color_hex,
         "tags": tags,
         "attachments": attachments,
+        "custom_fields": custom_fields,
+    }
+
+
+_REPEAT_MODE_NAMES = {
+    0: "Manual",
+    1: "Suggested",
+    2: "Automated",
+}
+
+_REPEAT_FREQ_NAMES = {
+    0: "Once",
+    1: "Weekly",
+    2: "Fortnightly",
+    3: "Monthly",
+    4: "Every 2 Months",
+    5: "Quarterly",
+    6: "Half-Yearly",
+    7: "Yearly",
+    8: "Four Months",
+    9: "Four Weeks",
+    10: "Daily",
+    11: "In %s Days",
+    12: "In %s Months",
+    13: "Every %s Days",
+    14: "Every %s Months",
+    15: "Monthly (last day)",
+    16: "Monthly (last business day)",
+}
+
+
+def _decode_repeat(repeats_raw: Any, num_occ_raw: Any) -> Dict[str, Any]:
+    """Decode MMEX BILLSDEPOSITS_V1 REPEATS & NUMOCCURRENCES per src/data/_Repeat.cpp."""
+    try:
+        repeats = int(repeats_raw or 0)
+    except (ValueError, TypeError):
+        repeats = 0
+    try:
+        num_occ = int(num_occ_raw if num_occ_raw is not None else -1)
+    except (ValueError, TypeError):
+        num_occ = -1
+
+    mode_id = repeats // 100
+    freq_id = repeats % 100
+    if mode_id not in _REPEAT_MODE_NAMES:
+        mode_id = 0
+    if freq_id not in _REPEAT_FREQ_NAMES:
+        freq_id = 0
+
+    has_x = freq_id in (11, 12, 13, 14)
+    is_in_x = freq_id in (11, 12)
+    is_every_x = freq_id in (13, 14)
+    is_once = freq_id == 0
+
+    if is_once:
+        m_num, m_x = 1, -1
+    elif not has_x and (num_occ > 0 or num_occ == -1):
+        m_num, m_x = num_occ, -1
+    elif is_in_x and num_occ > 0:
+        m_num, m_x = 2, num_occ
+    elif is_every_x and num_occ > 0:
+        m_num, m_x = -1, num_occ
+    else:
+        m_num, m_x = 1, -1
+
+    freq_tpl = _REPEAT_FREQ_NAMES[freq_id]
+    freq_list_label = freq_tpl.replace("%s", str(m_x if m_x > 0 else 0)) if has_x else freq_tpl
+    freq_dialog_label = freq_tpl.replace("%s", "(n)") if has_x else freq_tpl
+
+    if freq_id in (11, 13):
+        num_label = "Days"
+        num_value = str(m_x) if m_x > 0 else ""
+    elif freq_id in (12, 14):
+        num_label = "Months"
+        num_value = str(m_x) if m_x > 0 else ""
+    else:
+        num_label = "Payments Left"
+        num_value = str(m_num) if m_num > 0 else ""
+
+    return {
+        "mode_id": mode_id,
+        "mode_name": _REPEAT_MODE_NAMES[mode_id],
+        "freq_id": freq_id,
+        "frequency": freq_list_label,
+        "frequency_dialog": freq_dialog_label,
+        "repeats_disp": "∞" if m_num == -1 else str(m_num),
+        "repeats_num": m_num,
+        "repeat_num_label": num_label,
+        "repeat_num_value": num_value,
+        "request_user_ack": mode_id == 1,
+        "auto_execute_silent": mode_id == 2,
+    }
+
+
+def get_scheduled_transactions(
+    conn,
+    sort_col: Optional[int] = None,
+    sort_asc: Optional[bool] = None,
+) -> Optional[Dict[str, Any]]:
+    """Query read-only Scheduled Transactions (BILLSDEPOSITS_V1) mirroring MMEX SchedPanel/SchedList."""
+    settings = load_db_settings(conn)
+    cur = conn.cursor()
+    date_fmt = settings.get("date_format", "%Y-%m-%d")
+    user_colors = settings.get("user_colors") or {}
+
+    if not _table_exists(cur, "BILLSDEPOSITS_V1"):
+        return None
+
+    list_prefs = load_sched_list_prefs(conn)
+    p_sort_col = sort_col if sort_col is not None else list_prefs["sort_col_ids"][0]
+    p_sort_asc = sort_asc if sort_asc is not None else list_prefs["sort_asc"][0]
+
+    cat_fullnames = _load_category_fullnames(conn)
+
+    acct_names: Dict[int, str] = {}
+    acct_currencies: Dict[int, Dict[str, Any]] = {}
+    if _table_exists(cur, "ACCOUNTLIST_V1"):
+        cur.execute(
+            """
+            SELECT a.ACCOUNTID, a.ACCOUNTNAME, c.PFX_SYMBOL, c.SFX_SYMBOL, c.DECIMAL_POINT, c.GROUP_SEPARATOR, c.SCALE
+            FROM ACCOUNTLIST_V1 a
+            LEFT JOIN CURRENCYFORMATS_V1 c ON a.CURRENCYID = c.CURRENCYID
+            """
+        )
+        for r in cur.fetchall():
+            rid = int(r["ACCOUNTID"])
+            acct_names[rid] = str(r["ACCOUNTNAME"] or "")
+            acct_currencies[rid] = {
+                k: r[k] for k in ("PFX_SYMBOL", "SFX_SYMBOL", "DECIMAL_POINT", "GROUP_SEPARATOR", "SCALE")
+            }
+
+    splits_by_bd: Dict[int, List[Tuple[int, float, str]]] = defaultdict(list)
+    if _table_exists(cur, "BUDGETSPLITTRANSACTIONS_V1"):
+        cur.execute(
+            "SELECT TRANSID, CATEGID, SPLITTRANSAMOUNT, COALESCE(NOTES, '') AS NOTES FROM BUDGETSPLITTRANSACTIONS_V1"
+        )
+        for sr in cur.fetchall():
+            splits_by_bd[int(sr["TRANSID"])].append(
+                (int(sr["CATEGID"]) if sr["CATEGID"] is not None else -1, float(sr["SPLITTRANSAMOUNT"] or 0), str(sr["NOTES"] or ""))
+            )
+
+    tags_by_bd: Dict[int, List[str]] = defaultdict(list)
+    if _table_exists(cur, "TAGLINK_V1") and _table_exists(cur, "TAG_V1"):
+        cur.execute(
+            """
+            SELECT tl.REFID, t.TAGNAME
+            FROM TAGLINK_V1 tl
+            JOIN TAG_V1 t ON tl.TAGID = t.TAGID
+            WHERE tl.REFTYPE = 'RecurringTransaction'
+            ORDER BY t.TAGNAME COLLATE NOCASE
+            """
+        )
+        for tr in cur.fetchall():
+            tags_by_bd[int(tr["REFID"])].append(str(tr["TAGNAME"] or ""))
+
+    cur.execute("PRAGMA table_info(BILLSDEPOSITS_V1)")
+    bd_cols = {str(col[1]).upper() for col in cur.fetchall()}
+    color_sel = "b.COLOR" if "COLOR" in bd_cols else "-1 AS COLOR"
+
+    cur.execute(
+        f"""
+        SELECT
+            b.BDID, b.ACCOUNTID, b.TOACCOUNTID, b.PAYEEID, b.CATEGID,
+            b.TRANSCODE, b.TRANSAMOUNT, b.TOTRANSAMOUNT, b.STATUS,
+            b.TRANSACTIONNUMBER, b.NOTES, b.TRANSDATE, b.NEXTOCCURRENCEDATE,
+            b.REPEATS, b.NUMOCCURRENCES, {color_sel},
+            COALESCE(p.PAYEENAME, '') AS PAYEENAME
+        FROM BILLSDEPOSITS_V1 b
+        LEFT JOIN PAYEE_V1 p ON b.PAYEEID = p.PAYEEID
+        ORDER BY b.NEXTOCCURRENCEDATE ASC, b.BDID ASC
+        """
+    )
+
+    today = date.today()
+    base_cur = settings["base_currency"]
+    raw_rows: List[Dict[str, Any]] = []
+
+    for r in cur.fetchall():
+        bdid = int(r["BDID"])
+        aid = int(r["ACCOUNTID"])
+        toid = int(r["TOACCOUNTID"]) if r["TOACCOUNTID"] is not None else -1
+        cid = int(r["CATEGID"]) if r["CATEGID"] is not None else -1
+        tcode = str(r["TRANSCODE"] or "")
+        amt = float(r["TRANSAMOUNT"] or 0)
+        to_amt = float(r["TOTRANSAMOUNT"] or amt)
+        tstatus = str(r["STATUS"] or "").strip()
+        is_void = tstatus.upper() == "V"
+
+        pay_iso = str(r["NEXTOCCURRENCEDATE"] or "")[:10]
+        due_iso = str(r["TRANSDATE"] or "")[:10]
+
+        due_days = 0
+        pay_days = 0
+        try:
+            if re.fullmatch(r"\d{4}-\d{2}-\d{2}", due_iso):
+                due_days = (date.fromisoformat(due_iso) - today).days
+            if re.fullmatch(r"\d{4}-\d{2}-\d{2}", pay_iso):
+                pay_days = (date.fromisoformat(pay_iso) - today).days
+        except ValueError:
+            pass
+
+        if due_days < 0:
+            d = -due_days
+            rem_text = f"*{d} day overdue" if d == 1 else f"*{d} days overdue"
+            rem_sort = due_days
+        elif pay_days < 0:
+            d = -pay_days
+            rem_text = f"*{d} day delay" if d == 1 else f"*{d} days delay"
+            rem_sort = pay_days
+        else:
+            rem_text = f"{pay_days} day" if pay_days == 1 else f"{pay_days} days"
+            rem_sort = pay_days
+
+        rep = _decode_repeat(r["REPEATS"], r["NUMOCCURRENCES"])
+        if due_days < 0:
+            row_icon = "/static/icons/FOLLOW_UP.svg"
+        elif rep["auto_execute_silent"]:
+            row_icon = "/static/icons/RUN_AUTO.svg"
+        elif rep["request_user_ack"]:
+            row_icon = "/static/icons/RUN.svg"
+        else:
+            row_icon = ""
+
+        # Payee display for transfers mirrors SchedModel::DataExt::real_payee_name()
+        if tcode == "Transfer" and toid > 0:
+            payee_disp = f"> {acct_names.get(toid, '')}"
+        else:
+            payee_disp = str(r["PAYEENAME"] or "")
+
+        sp_rows = splits_by_bd.get(bdid)
+        cat_disp = "Split Category" if sp_rows else (cat_fullnames.get(cid, "") if cid > 0 else "")
+
+        from_cur = acct_currencies.get(aid, base_cur)
+        to_cur = acct_currencies.get(toid, from_cur)
+        withdrawal_str = ""
+        deposit_str = ""
+        w_val = -1.0
+        d_val = -1.0
+        if tcode in ("Withdrawal", "Transfer"):
+            w_val = amt
+            withdrawal_str = format_currency(amt, from_cur, with_symbol=True)
+            if is_void and withdrawal_str:
+                withdrawal_str = f"* {withdrawal_str}"
+        if tcode == "Deposit":
+            d_val = amt
+            deposit_str = format_currency(amt, from_cur, with_symbol=True)
+            if is_void and deposit_str:
+                deposit_str = f"* {deposit_str}"
+        elif tcode == "Transfer":
+            d_val = to_amt
+            deposit_str = format_currency(to_amt, to_cur, with_symbol=True)
+            if is_void and deposit_str:
+                deposit_str = f"* {deposit_str}"
+
+        try:
+            color_id = int(r["COLOR"]) if r["COLOR"] is not None else 0
+        except (ValueError, TypeError):
+            color_id = 0
+        if color_id < 0 or color_id > 7:
+            color_id = 0
+
+        raw_rows.append(
+            {
+                "id": bdid,
+                "icon": row_icon,
+                "payment_date_iso": pay_iso,
+                "payment_date": format_mmex_date(pay_iso, date_fmt),
+                "due_date_iso": due_iso,
+                "due_date": format_mmex_date(due_iso, date_fmt),
+                "account": acct_names.get(aid, ""),
+                "payee": payee_disp,
+                "status": tstatus,
+                "category": cat_disp,
+                "tags": ", ".join(tags_by_bd.get(bdid, [])),
+                "withdrawal": withdrawal_str,
+                "withdrawal_val": w_val,
+                "deposit": deposit_str,
+                "deposit_val": d_val,
+                "frequency": rep["frequency"],
+                "repeats": rep["repeats_disp"],
+                "repeats_num": rep["repeats_num"],
+                "auto": rep["mode_name"],
+                "remaining": rem_text,
+                "remaining_sort": rem_sort,
+                "number": str(r["TRANSACTIONNUMBER"] or ""),
+                "notes": str(r["NOTES"] or "").replace("\n", " "),
+                "notes_full": str(r["NOTES"] or ""),
+                "color_id": color_id,
+            }
+        )
+
+    def _sched_sort_key(row: Dict[str, Any]):
+        if p_sort_col == 1:
+            return row["id"]
+        if p_sort_col == 2:
+            return (row["payment_date_iso"], row["id"])
+        if p_sort_col == 3:
+            return (row["due_date_iso"], row["id"])
+        if p_sort_col == 4:
+            return row["account"].lower()
+        if p_sort_col == 5:
+            return row["payee"].lower()
+        if p_sort_col == 6:
+            return row["status"].lower()
+        if p_sort_col == 7:
+            return row["category"].lower()
+        if p_sort_col == 8:
+            return row["tags"].lower()
+        if p_sort_col == 9:
+            return row["withdrawal_val"]
+        if p_sort_col == 10:
+            return row["deposit_val"]
+        if p_sort_col == 11:
+            return row["frequency"].lower()
+        if p_sort_col == 12:
+            return float("inf") if row["repeats_num"] == -1 else row["repeats_num"]
+        if p_sort_col == 13:
+            return row["auto"].lower()
+        if p_sort_col == 14:
+            return row["remaining_sort"]
+        if p_sort_col == 15:
+            return row["number"].lower()
+        if p_sort_col == 16:
+            return row["notes"].lower()
+        return (row["payment_date_iso"], row["id"])
+
+    raw_rows.sort(key=_sched_sort_key, reverse=not p_sort_asc)
+
+    alt_bg = "#F0F5EB"
+    out_rows: List[Dict[str, Any]] = []
+    for idx, row in enumerate(raw_rows):
+        cid = row["color_id"]
+        if 1 <= cid <= 7:
+            bg_color = user_colors.get(cid, "")
+            fg_color = best_font_color(bg_color) if bg_color else ""
+        else:
+            bg_color = alt_bg if idx % 2 else "#FFFFFF"
+            fg_color = ""
+        out_rows.append(
+            {
+                "id": row["id"],
+                "icon": row["icon"],
+                "payment_date": row["payment_date"],
+                "due_date": row["due_date"],
+                "account": row["account"],
+                "payee": row["payee"],
+                "status": row["status"],
+                "category": row["category"],
+                "tags": row["tags"],
+                "withdrawal": row["withdrawal"],
+                "deposit": row["deposit"],
+                "frequency": row["frequency"],
+                "repeats": row["repeats"],
+                "auto": row["auto"],
+                "remaining": row["remaining"],
+                "number": row["number"],
+                "notes": row["notes"],
+                "notes_full": row["notes_full"],
+                "style": {
+                    "bg_color": bg_color,
+                    "fg_color": fg_color,
+                    "bold": False,
+                    "color_id": cid,
+                },
+            }
+        )
+
+    return {
+        "title": "Scheduled Transactions",
+        "columns": list_prefs["columns"],
+        "sort": {"col1": p_sort_col, "asc1": p_sort_asc},
+        "rows": out_rows,
+        "total_count": len(out_rows),
+    }
+
+
+def get_scheduled_transaction_detail(conn, bd_id: int) -> Optional[Dict[str, Any]]:
+    """Return full read-only detail payload for the side-by-side SchedDialog modal."""
+    settings = load_db_settings(conn)
+    cur = conn.cursor()
+    date_fmt = settings.get("date_format", "%Y-%m-%d")
+    user_colors = settings.get("user_colors") or {}
+    cat_fullnames = _load_category_fullnames(conn)
+
+    if not _table_exists(cur, "BILLSDEPOSITS_V1"):
+        return None
+
+    cur.execute("PRAGMA table_info(BILLSDEPOSITS_V1)")
+    bd_cols = {str(col[1]).upper() for col in cur.fetchall()}
+    color_sel = "b.COLOR" if "COLOR" in bd_cols else "-1 AS COLOR"
+
+    cur.execute(
+        f"""
+        SELECT
+            b.BDID, b.ACCOUNTID, b.TOACCOUNTID, b.PAYEEID, b.CATEGID,
+            b.TRANSCODE, b.TRANSAMOUNT, b.TOTRANSAMOUNT, b.STATUS,
+            b.TRANSACTIONNUMBER, b.NOTES, b.TRANSDATE, b.NEXTOCCURRENCEDATE,
+            b.REPEATS, b.NUMOCCURRENCES, {color_sel},
+            a.ACCOUNTNAME, a.CURRENCYID,
+            ta.ACCOUNTNAME AS TOACCOUNTNAME,
+            COALESCE(p.PAYEENAME, '') AS PAYEENAME,
+            c.PFX_SYMBOL, c.SFX_SYMBOL, c.DECIMAL_POINT, c.GROUP_SEPARATOR, c.SCALE, c.CURRENCY_SYMBOL,
+            tc.PFX_SYMBOL AS T_PFX, tc.SFX_SYMBOL AS T_SFX, tc.DECIMAL_POINT AS T_DEC,
+            tc.GROUP_SEPARATOR AS T_GRP, tc.SCALE AS T_SCALE
+        FROM BILLSDEPOSITS_V1 b
+        LEFT JOIN ACCOUNTLIST_V1 a ON b.ACCOUNTID = a.ACCOUNTID
+        LEFT JOIN ACCOUNTLIST_V1 ta ON b.TOACCOUNTID = ta.ACCOUNTID
+        LEFT JOIN CURRENCYFORMATS_V1 tc ON ta.CURRENCYID = tc.CURRENCYID
+        LEFT JOIN PAYEE_V1 p ON b.PAYEEID = p.PAYEEID
+        LEFT JOIN CURRENCYFORMATS_V1 c ON a.CURRENCYID = c.CURRENCYID
+        WHERE b.BDID = ?
+        LIMIT 1
+        """,
+        (bd_id,),
+    )
+    r = cur.fetchone()
+    if not r:
+        return None
+
+    pay_dt_raw = str(r["NEXTOCCURRENCEDATE"] or "")
+    pay_iso = pay_dt_raw[:10]
+    due_iso = str(r["TRANSDATE"] or "")[:10]
+    tcode = str(r["TRANSCODE"] or "")
+    tstatus = str(r["STATUS"] or "").strip()
+    amt = float(r["TRANSAMOUNT"] or 0)
+    to_amt = float(r["TOTRANSAMOUNT"] or amt)
+    cid = int(r["CATEGID"]) if r["CATEGID"] is not None else -1
+
+    row_cur = {k: r[k] for k in ("PFX_SYMBOL", "SFX_SYMBOL", "DECIMAL_POINT", "GROUP_SEPARATOR", "SCALE")}
+    to_cur = {
+        "PFX_SYMBOL": r["T_PFX"],
+        "SFX_SYMBOL": r["T_SFX"],
+        "DECIMAL_POINT": r["T_DEC"],
+        "GROUP_SEPARATOR": r["T_GRP"],
+        "SCALE": r["T_SCALE"],
+    }
+
+    splits: List[Dict[str, Any]] = []
+    if _table_exists(cur, "BUDGETSPLITTRANSACTIONS_V1"):
+        cur.execute(
+            "SELECT CATEGID, SPLITTRANSAMOUNT, COALESCE(NOTES, '') AS NOTES FROM BUDGETSPLITTRANSACTIONS_V1 WHERE TRANSID = ?",
+            (bd_id,),
+        )
+        for sr in cur.fetchall():
+            scid = int(sr["CATEGID"]) if sr["CATEGID"] is not None else -1
+            samt = float(sr["SPLITTRANSAMOUNT"] or 0)
+            splits.append(
+                {
+                    "category": cat_fullnames.get(scid, "Uncategorized"),
+                    "amount": format_currency(samt, row_cur, with_symbol=True),
+                    "notes": str(sr["NOTES"] or ""),
+                }
+            )
+
+    tags: List[str] = []
+    if _table_exists(cur, "TAGLINK_V1") and _table_exists(cur, "TAG_V1"):
+        cur.execute(
+            """
+            SELECT t.TAGNAME
+            FROM TAGLINK_V1 tl
+            JOIN TAG_V1 t ON tl.TAGID = t.TAGID
+            WHERE tl.REFTYPE = 'RecurringTransaction' AND tl.REFID = ?
+            ORDER BY t.TAGNAME COLLATE NOCASE
+            """,
+            (bd_id,),
+        )
+        tags = [str(tr["TAGNAME"] or "") for tr in cur.fetchall()]
+
+    custom_fields: List[Dict[str, str]] = []
+    if _table_exists(cur, "FIELD_V1") and _table_exists(cur, "FIELDVALUE_V1"):
+        cur.execute(
+            """
+            SELECT f.DESCRIPTION, fv.CONTENT
+            FROM FIELDVALUE_V1 fv
+            JOIN FIELD_V1 f ON f.FIELDID = fv.FIELDID
+            WHERE f.REFTYPE = 'RecurringTransaction' AND fv.REFID = ?
+            ORDER BY f.FIELDID
+            """,
+            (bd_id,),
+        )
+        custom_fields = [
+            {"name": str(fr["DESCRIPTION"] or ""), "value": str(fr["CONTENT"] or "")}
+            for fr in cur.fetchall()
+        ]
+
+    try:
+        color_id = int(r["COLOR"]) if r["COLOR"] is not None else 0
+    except (ValueError, TypeError):
+        color_id = 0
+    color_hex = user_colors.get(color_id, "") if 1 <= color_id <= 7 else ""
+
+    def _weekday_of(iso_s: str) -> str:
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", iso_s):
+            try:
+                return date.fromisoformat(iso_s).strftime("%A")
+            except ValueError:
+                return ""
+        return ""
+
+    rep = _decode_repeat(r["REPEATS"], r["NUMOCCURRENCES"])
+    is_advanced = (tcode == "Transfer" and abs(to_amt - amt) > 1e-9)
+
+    return {
+        "id": bd_id,
+        "schedule": {
+            "due_date": format_mmex_date(due_iso, date_fmt),
+            "due_weekday": _weekday_of(due_iso),
+            "frequency_label": rep["frequency_dialog"],
+            "repeat_num_label": rep["repeat_num_label"],
+            "repeat_num_value": rep["repeat_num_value"],
+            "request_user_ack": rep["request_user_ack"],
+            "auto_execute_silent": rep["auto_execute_silent"],
+        },
+        "date": format_mmex_date(pay_iso, date_fmt),
+        "weekday": _weekday_of(pay_iso),
+        "status": tstatus,
+        "status_label": _STATUS_LABELS.get(tstatus.upper(), tstatus or "Unreconciled"),
+        "type": tcode,
+        "advanced": is_advanced,
+        "account_name": str(r["ACCOUNTNAME"] or ""),
+        "to_account_name": str(r["TOACCOUNTNAME"] or ""),
+        "currency_symbol": str(r["CURRENCY_SYMBOL"] or ""),
+        "amount": format_currency(amt, row_cur, with_symbol=True),
+        "amount_plain": format_currency(amt, row_cur, with_symbol=False),
+        "to_amount": format_currency(to_amt, to_cur if r["T_SCALE"] else row_cur, with_symbol=True) if tcode == "Transfer" else "",
+        "to_amount_plain": format_currency(to_amt, to_cur if r["T_SCALE"] else row_cur, with_symbol=False) if is_advanced else "",
+        "fx_rate": f"{(to_amt / amt):.4f}" if (tcode == "Transfer" and amt > 0 and abs(to_amt - amt) > 1e-9) else "",
+        "payee_name": str(r["PAYEENAME"] or ""),
+        "category_name": "Split Category" if splits else (cat_fullnames.get(cid, "") if cid > 0 else ""),
+        "splits": splits,
+        "number": str(r["TRANSACTIONNUMBER"] or ""),
+        "notes": str(r["NOTES"] or ""),
+        "color_id": color_id,
+        "color_hex": color_hex,
+        "tags": tags,
+        "attachments": [],
         "custom_fields": custom_fields,
     }
