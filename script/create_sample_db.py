@@ -6,7 +6,7 @@ import json
 import os
 import sqlite3
 import sys
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from sqlcipher3 import dbapi2 as sqlcipher
 
@@ -169,6 +169,34 @@ CREATE TABLE BUDGETSPLITTRANSACTIONS_V1 (
     SPLITTRANSAMOUNT numeric,
     NOTES TEXT
 );
+
+CREATE TABLE TAG_V1 (
+    TAGID integer primary key,
+    TAGNAME TEXT COLLATE NOCASE NOT NULL UNIQUE,
+    ACTIVE integer DEFAULT 1
+);
+
+CREATE TABLE TAGLINK_V1 (
+    TAGLINKID integer primary key,
+    REFTYPE TEXT NOT NULL,
+    REFID integer NOT NULL,
+    TAGID integer NOT NULL
+);
+
+CREATE TABLE FIELD_V1 (
+    FIELDID integer primary key,
+    REFTYPE TEXT NOT NULL,
+    DESCRIPTION TEXT COLLATE NOCASE,
+    TYPE TEXT NOT NULL,
+    PROPERTIES TEXT NOT NULL
+);
+
+CREATE TABLE FIELDVALUE_V1 (
+    FIELDVALUEID integer primary key,
+    FIELDID integer NOT NULL,
+    REFID integer NOT NULL,
+    CONTENT TEXT
+);
 """
 
 
@@ -205,7 +233,7 @@ def create_sample_db(output_path: str, password: str, compat: int = 4, force: bo
             """
         )
 
-        # Accounts (3 Open + 1 Closed)
+        # Accounts (Bank, Credit Card, Cash, Term + 1 Closed)
         accounts = [
             (1, "Main Checking", "Checking", "CHK-1001", "Open", 2500.00, "TRUE", 1, 0.0),
             (2, "High-Yield Savings", "Checking", "SAV-2001", "Open", 10000.00, "TRUE", 1, 0.0),
@@ -213,6 +241,8 @@ def create_sample_db(output_path: str, password: str, compat: int = 4, force: bo
             (4, "Old Checking", "Checking", "CHK-0001", "Closed", 999.00, "FALSE", 1, 0.0),
             (5, "Petty Cash", "Cash", "CASH-01", "Open", 250.00, "FALSE", 1, 0.0),
             (6, "12-Month Fixed Term", "Term", "TERM-01", "Open", 15000.00, "FALSE", 1, 0.0),
+            (7, "Travel Platinum Card", "Credit Card", "CC-7001", "Open", -820.00, "TRUE", 1, 12000.00),
+            (8, "Travel Wallet", "Cash", "CASH-02", "Open", 400.00, "FALSE", 1, 0.0),
         ]
         cur.executemany(
             """
@@ -255,52 +285,71 @@ def create_sample_db(output_path: str, password: str, compat: int = 4, force: bo
             payees,
         )
 
-        # 6 months of transactions + 1 voided + 1 older than 12 months
+        # 12 months of transactions + voided + >12 months + splits + tags + colors + statuses + future
         today = date.today()
         txns = []
         tid = 1
-        for m in range(5, -1, -1):
+        salary_tids = []
+        rent_tids = []
+        dining_tids = []
+        for m in range(11, -1, -1):
             # Salary deposit into Main Checking
-            txns.append((tid, 1, -1, 1, "Deposit", 4200.00, "R", "Monthly salary", 2, _months_ago(today, m, 1), 4200.00))
+            salary_tids.append(tid)
+            txns.append((tid, 1, -1, 1, "Deposit", 4200.00, "R", "Monthly salary", 2, _months_ago(today, m, 1), 4200.00, "", 2))
             tid += 1
             # Rent withdrawal from Main Checking
-            txns.append((tid, 1, -1, 2, "Withdrawal", 1450.00, "R", "Monthly rent", 7, _months_ago(today, m, 3), 1450.00))
+            rent_tids.append(tid)
+            txns.append((tid, 1, -1, 2, "Withdrawal", 1450.00, "R", "Monthly rent", 7, _months_ago(today, m, 3), 1450.00, f"RENT-{m+1:02d}", 3))
             tid += 1
             # Utilities withdrawal from Main Checking
-            txns.append((tid, 1, -1, 4, "Withdrawal", 165.40 + m * 5, "", "Electric & water", 8, _months_ago(today, m, 8), 165.40 + m * 5))
+            txns.append((tid, 1, -1, 4, "Withdrawal", 165.40 + m * 5, "R" if m > 0 else "F", "Electric & water", 8, _months_ago(today, m, 8), 165.40 + m * 5, "UTIL", 4 if m == 0 else -1))
             tid += 1
-            # Groceries on Credit Card
-            txns.append((tid, 3, -1, 3, "Withdrawal", 310.25 + m * 12, "", "Weekly groceries", 4, _months_ago(today, m, 12), 310.25 + m * 12))
+            # Groceries on Everyday Rewards Credit Card
+            txns.append((tid, 3, -1, 3, "Withdrawal", 310.25 + m * 12, "R" if m > 0 else "", "Weekly groceries", 4, _months_ago(today, m, 12), 310.25 + m * 12, "POS", -1))
             tid += 1
             # Dining on Credit Card
-            txns.append((tid, 3, -1, 5, "Withdrawal", 88.50 + m * 4, "", "Dinner out", 5, _months_ago(today, m, 18), 88.50 + m * 4))
+            dining_tids.append(tid)
+            txns.append((tid, 3, -1, 5, "Withdrawal", 88.50 + m * 4, "R" if m > 1 else "", "Dinner out", 5, _months_ago(today, m, 18), 88.50 + m * 4, "", 5 if m == 0 else -1))
             tid += 1
             # Transfer from Main Checking -> High-Yield Savings
-            txns.append((tid, 1, 2, 6, "Transfer", 500.00, "R", "Monthly savings", 9, _months_ago(today, m, 20), 500.00))
+            txns.append((tid, 1, 2, 6, "Transfer", 500.00, "R", "Monthly savings", 9, _months_ago(today, m, 20), 500.00, "XFER", -1))
             tid += 1
+            # Quarterly Term interest & Travel Platinum activity
+            if m % 3 == 0:
+                txns.append((tid, 6, -1, 1, "Deposit", 62.50, "R", "Term interest credit", 2, _months_ago(today, m, 1), 62.50, "INT", 2))
+                tid += 1
+            if m % 2 == 0:
+                txns.append((tid, 7, -1, 5, "Withdrawal", 145.00 + m * 5, "R", "Travel dining & lounge", 5, _months_ago(today, m, 14), 145.00 + m * 5, "TRV", 6))
+                tid += 1
 
-        # Voided transaction (must be excluded by built-in reports)
-        txns.append((tid, 1, -1, 1, "Deposit", 9999.00, "V", "Voided duplicate", 2, _months_ago(today, 0, 5), 9999.00))
+        # Voided & Duplicate transactions (void excluded by built-in reports)
+        txns.append((tid, 1, -1, 1, "Deposit", 9999.00, "V", "Voided duplicate", 2, _months_ago(today, 0, 5), 9999.00, "VOID", 1))
+        tid += 1
+        txns.append((tid, 1, -1, 3, "Withdrawal", 42.00, "D", "Duplicate grocery swipe", 4, _months_ago(today, 0, 6), 42.00, "DUP", -1))
         tid += 1
 
         # >12 months old transaction (must be excluded by 12-month cash-flow)
-        txns.append((tid, 1, -1, 1, "Deposit", 1200.00, "R", "Old bonus", 2, _months_ago(today, 15, 10), 1200.00))
+        txns.append((tid, 1, -1, 1, "Deposit", 1200.00, "R", "Old bonus", 2, _months_ago(today, 15, 10), 1200.00, "BON", -1))
         tid += 1
 
         # ISO-timestamped split transaction (1 month ago) to exercise substr(TRANSDATE,1,10) & SPLITTRANSACTIONS_V1
         split_tid = tid
-        txns.append((split_tid, 1, -1, 3, "Withdrawal", 95.00, "R", "Split groceries & utilities", -1, f"{_months_ago(today, 1, 12)}T14:30:00", 95.00))
+        txns.append((split_tid, 1, -1, 3, "Withdrawal", 95.00, "R", "Split groceries & utilities", -1, f"{_months_ago(today, 1, 12)}T14:30:00", 95.00, "SPL-01", 7))
         tid += 1
-        txns.append((tid, 5, -1, 5, "Withdrawal", 18.50, "R", "Coffee & snacks", 5, f"{_months_ago(today, 0, 5)}T09:15:00", 18.50))
+        # Cash & Travel Wallet transactions + future-dated Checking transaction
+        txns.append((tid, 5, -1, 5, "Withdrawal", 18.50, "R", "Coffee & snacks", 5, f"{_months_ago(today, 0, 5)}T09:15:00", 18.50, "", -1))
         tid += 1
-        txns.append((tid, 6, -1, 1, "Deposit", 62.50, "R", "Monthly term interest", 2, f"{_months_ago(today, 0, 1)}T08:00:00", 62.50))
+        txns.append((tid, 8, -1, 3, "Withdrawal", 34.00, "", "Airport snacks", 4, _months_ago(today, 0, 7), 34.00, "", -1))
+        tid += 1
+        txns.append((tid, 1, -1, 4, "Withdrawal", 175.00, "", "Scheduled upcoming utility", 8, _months_ago(today, -1, 5), 175.00, "FUT", -1))
 
         cur.executemany(
             """
             INSERT INTO CHECKINGACCOUNT_V1 (
                 TRANSID, ACCOUNTID, TOACCOUNTID, PAYEEID, TRANSCODE,
-                TRANSAMOUNT, STATUS, NOTES, CATEGID, TRANSDATE, TOTRANSAMOUNT
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                TRANSAMOUNT, STATUS, NOTES, CATEGID, TRANSDATE, TOTRANSAMOUNT,
+                TRANSACTIONNUMBER, COLOR
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             txns,
         )
@@ -308,8 +357,45 @@ def create_sample_db(output_path: str, password: str, compat: int = 4, force: bo
         cur.executemany(
             "INSERT INTO SPLITTRANSACTIONS_V1 (SPLITTRANSID, TRANSID, CATEGID, SPLITTRANSAMOUNT, NOTES) VALUES (?, ?, ?, ?, ?)",
             [
-                (1, split_tid, 6, 65.00, "Groceries portion"),
+                (1, split_tid, 4, 65.00, "Groceries portion"),
                 (2, split_tid, 8, 30.00, "Utilities portion"),
+            ],
+        )
+
+        cur.executemany(
+            "INSERT INTO TAG_V1 (TAGID, TAGNAME, ACTIVE) VALUES (?, ?, 1)",
+            [
+                (1, "Essential"),
+                (2, "Tax"),
+                (3, "Reimbursable"),
+                (4, "Recurring"),
+            ],
+        )
+        cur.executemany(
+            "INSERT INTO TAGLINK_V1 (TAGLINKID, REFTYPE, REFID, TAGID) VALUES (?, ?, ?, ?)",
+            [
+                (1, "Transaction", split_tid, 1),
+                (2, "Transaction", split_tid, 3),
+                (3, "Transaction", salary_tids[-1], 2),
+                (4, "Transaction", rent_tids[-1], 1),
+                (5, "Transaction", dining_tids[-1], 3),
+                (6, "RecurringTransaction", 1, 4),
+                (7, "RecurringTransaction", 2, 1),
+            ],
+        )
+        cur.executemany(
+            "INSERT INTO FIELD_V1 (FIELDID, REFTYPE, DESCRIPTION, TYPE, PROPERTIES) VALUES (?, ?, ?, 'String', '{}')",
+            [
+                (1, "Transaction", "ReceiptRef"),
+                (2, "RecurringTransaction", "ContractNo"),
+            ],
+        )
+        cur.executemany(
+            "INSERT INTO FIELDVALUE_V1 (FIELDVALUEID, FIELDID, REFID, CONTENT) VALUES (?, ?, ?, ?)",
+            [
+                (1, 1, split_tid, "RCPT-2026-089"),
+                (2, 1, rent_tids[-1], "LEASE-1001"),
+                (3, 2, 2, "APT-2026-LEASE"),
             ],
         )
 
@@ -836,6 +922,13 @@ def create_sample_db(output_path: str, password: str, compat: int = 4, force: bo
                 (9, "REPORT_13", json.dumps({"FORWARDMONTHS": 6, "CHART": 0})),
                 (10, "REPORT_FILTER_DEDICATED_5", json.dumps({"FILTER_ID": 1, "FILTER_DATE": "Current month"})),
                 (11, "REPORT_FILTER_DEDICATED_6", json.dumps({"FILTER_ID": 2, "FILTER_DATE_BEGIN": "2026-07-01", "FILTER_DATE_END": "2026-12-31"})),
+                (12, "USER_COLOR1", "rgb(254, 226, 226)"),
+                (13, "USER_COLOR2", "rgb(220, 252, 231)"),
+                (14, "USER_COLOR3", "rgb(254, 243, 199)"),
+                (15, "USER_COLOR4", "rgb(224, 242, 254)"),
+                (16, "USER_COLOR5", "rgb(243, 232, 255)"),
+                (17, "USER_COLOR6", "rgb(252, 231, 243)"),
+                (18, "USER_COLOR7", "rgb(209, 250, 229)"),
             ],
         )
 
@@ -877,7 +970,8 @@ def create_sample_db(output_path: str, password: str, compat: int = 4, force: bo
             (1, "REPORTING_RANGE", json.dumps(reporting_ranges)),
         )
 
-        # BILLSDEPOSITS_V1: Scheduled recurring transactions for Cash Flow forward projections
+        # BILLSDEPOSITS_V1: Scheduled recurring transactions for Cash Flow forward projections & Scheduled viewer
+        overdue_due = (today - timedelta(days=2)).isoformat()
         next_month = _months_ago(today, -1, 1)
         next_rent = _months_ago(today, -1, 3)
         next_util = _months_ago(today, -1, 8)
@@ -888,17 +982,17 @@ def create_sample_db(output_path: str, password: str, compat: int = 4, force: bo
             INSERT INTO BILLSDEPOSITS_V1 (
                 BDID, ACCOUNTID, TOACCOUNTID, PAYEEID, TRANSCODE, TRANSAMOUNT,
                 STATUS, NOTES, CATEGID, TRANSDATE, TOTRANSAMOUNT, REPEATS,
-                NEXTOCCURRENCEDATE, NUMOCCURRENCES
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                NEXTOCCURRENCEDATE, NUMOCCURRENCES, COLOR
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             [
-                (1, 1, -1, 1, "Deposit", 4200.00, "R", "Recurring salary", 2, today.isoformat(), 4200.00, 3, next_month, -1),
-                (2, 1, -1, 2, "Withdrawal", 1450.00, "R", "Recurring rent", 7, today.isoformat(), 1450.00, 3, next_rent, -1),
-                (3, 1, -1, 4, "Withdrawal", 170.00, "", "Recurring utilities", 8, today.isoformat(), 170.00, 3, next_util, -1),
-                (4, 1, -1, 4, "Withdrawal", 60.00, "", "Month-end last business day", 8, today.isoformat(), 60.00, 16, next_last_day, -1),
-                (5, 1, -1, 3, "Withdrawal", 120.00, "", "Every 2 months service", 6, today.isoformat(), 120.00, 14, next_bimonthly, 2),
-                (6, 1, -1, 1, "Deposit", 500.00, "", "In 2 months bonus", 2, today.isoformat(), 500.00, 12, next_month, 2),
-                (7, 1, -1, 2, "Withdrawal", 9999.00, "V", "Voided scheduled bill", 7, today.isoformat(), 9999.00, 3, next_rent, -1),
+                (1, 1, -1, 1, "Deposit", 4200.00, "R", "Recurring salary", 2, next_month, 4200.00, 203, next_month, -1, 2),
+                (2, 1, -1, 2, "Withdrawal", 1450.00, "R", "Recurring rent", 7, next_rent, 1450.00, 103, next_rent, -1, 3),
+                (3, 1, -1, 4, "Withdrawal", 170.00, "", "Recurring utilities", 8, overdue_due, 170.00, 103, next_util, -1, 1),
+                (4, 1, -1, 4, "Withdrawal", 60.00, "", "Month-end last business day", 8, next_last_day, 60.00, 16, next_last_day, -1, -1),
+                (5, 1, -1, 3, "Withdrawal", 120.00, "", "Every 2 months service", 6, next_bimonthly, 120.00, 14, next_bimonthly, 2, -1),
+                (6, 1, -1, 1, "Deposit", 500.00, "", "In 2 months bonus", 2, next_month, 500.00, 12, next_month, 2, -1),
+                (7, 1, -1, 2, "Withdrawal", 9999.00, "V", "Voided scheduled bill", 7, next_rent, 9999.00, 3, next_rent, -1, -1),
             ],
         )
 

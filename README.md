@@ -4,6 +4,26 @@ A read-only, self-hosted web viewer for encrypted **Money Manager Ex (`.mmb`)** 
 
 ---
 
+## Screenshots
+
+| Unlock & Database Browser | Bank Account Register |
+|---|---|
+| ![Unlock and Database Browser](docs/screenshots/01-unlock-browser.png) | ![Bank Account Register](docs/screenshots/02-bank-transactions.png) |
+
+| Credit Card & Usage Bar | Transaction Details Modal |
+|---|---|
+| ![Credit Card Register](docs/screenshots/03-credit-card-usage.png) | ![Transaction Details Modal](docs/screenshots/04-transaction-details-modal.png) |
+
+| Scheduled Transactions & Modal | Native MMEX Report & Chart |
+|---|---|
+| ![Scheduled Transactions Modal](docs/screenshots/05-scheduled-transactions-modal.png) | ![Native Report with ApexCharts](docs/screenshots/06-native-report-chart.png) |
+
+| Custom SQL + Lua Report (GRM) | iPad Responsive Layout |
+|---|---|
+| ![Custom GRM Report](docs/screenshots/07-custom-grm-report.png) | ![iPad Responsive View](docs/screenshots/08-ipad-responsive.png) |
+
+---
+
 ## Key Features
 - **100% Read-Only & Sync-Safe:** Copies your `.mmb` file into RAM (`/dev/shm`) per request, unlocks it with SQLCipher (`v4`/`v3` auto-detect), runs queries with `PRAGMA query_only = ON;`, and immediately deletes the temporary copy.
 - **Responsive UI & Loading Feedback:** Mobile/iPad-friendly layout with collapsible sidebar, full-screen loading veil during database unlock, and non-flickering (150ms debounced) content-pane loading veil when switching accounts or reports.
@@ -157,4 +177,7 @@ When a new version of Money Manager Ex is released, refresh both the native repo
 
 # Optionally pass pytest flags (e.g. filter by test name)
 ./script/test.sh -k test_auth
+
+# Regenerate the 8 PNG screenshots in docs/screenshots/ (uses headless Chrome + Playwright)
+./script/capture_screenshots.sh
 ```

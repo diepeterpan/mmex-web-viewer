@@ -26,7 +26,8 @@ Read-only, self-hosted web viewer for encrypted Money Manager Ex (`.mmb`) SQLCip
 - `script/`
   - `start.sh` — starts Uvicorn on `0.0.0.0:8000` (accepts optional `.mmb`/`.emb` path arg).
   - `test.sh` — runs `compileall`, `bash -n script/*.sh`, and `pytest -v -rA -s --tb=short` with per-test output.
-  - `create_sample_db.py` & `reset_sample_db.sh` — generates/resets encrypted `database.mmb` (`demo1234`, SQLCipher v4).
+  - `create_sample_db.py` & `reset_sample_db.sh` — generates/resets encrypted `database.mmb` (`demo1234`, SQLCipher v4) with 12 months of dummy transactions, splits, tags, custom fields, `USER_COLOR1..7`, and scheduled items.
+  - `capture_screenshots.py` & `capture_screenshots.sh` — launches Uvicorn against a fresh sample DB and captures 8 UI screenshots into `docs/screenshots/` using Playwright + headless Chrome.
   - `sync_mmex_native_reports.py` & `sync_mmex_native_reports.sh` — interrogates `moneymanagerex/moneymanagerex` (`src/app/mmFrame.cpp` & `src/report/_ReportBase.cpp`) to update `app/native_reports_manifest.json`.
   - `sync_mmex_assets.py` & `sync_mmex_assets.sh` — syncs official `master.css`, `apexcharts.min.js`, `jquery.min.js`, `sorttable.js`, `ChartNew.js`, logos, and icons from `moneymanagerex/moneymanagerex` + submodules into `app/static/`.
 - `tests/` — `pytest` suite (`tests/test_app.py`).
@@ -51,13 +52,16 @@ python3 -m venv .venv
 
 # 6. Refresh official MMEX CSS, JS libraries, logos & icons from GitHub
 ./script/sync_mmex_assets.sh
+
+# 7. Refresh docs/screenshots/ PNGs after UI changes
+./script/capture_screenshots.sh
 ```
 
 ## Coding Conventions
 - **No Auto-Commit:** Never run `git commit` or `git push` automatically after making changes; committing and pushing are always manual actions unless the user explicitly asks for them.
 - **Use MMEX GitHub Helper Scripts:** Always attempt to use or create helper `.sh` and `.py` scripts in `script/` (`sync_mmex_native_reports.*`, `sync_mmex_assets.*`, `create_sample_db.py`/`reset_sample_db.sh`, `test.sh`, `start.sh`) to extract, copy, and align code/assets directly from `moneymanagerex/moneymanagerex` on GitHub, and document any new helpers here.
 - **Tests Required:** Always write `pytest` tests in `tests/` covering all new code and code paths (success, error, fallback, and edge cases) for every feature or bugfix, and run `./script/test.sh` before finishing.
-- **Keep `README.md` Current:** Update `README.md` with user-friendly installation, usage, and configuration details on every feature or behavior change.
+- **Keep `README.md` & Screenshots Current:** Update `README.md` with user-friendly installation, usage, and configuration details on every feature or behavior change, and refresh `docs/screenshots/` via `./script/capture_screenshots.sh` whenever the UI changes.
 - **Sample DB Rule:** Never edit `database.mmb` manually. All sample DB schema, data, custom range, and `REPORT_V1` changes must be made in `script/create_sample_db.py` so `./script/reset_sample_db.sh` reproduces 100% of it.
 - **Read-Only & Sandbox:** Always open `.mmb` files via `open_mmb_readonly()`. Never enable `os.execute`, `io`, `package`, `require`, `dofile`, or `loadfile` in `app/report_engine.py`.
 - **HTML Escaping:** Escape DB/user strings in rendered HTML (`html.escape` or `ESCAPE="HTML"`).

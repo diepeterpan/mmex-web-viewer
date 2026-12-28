@@ -88,7 +88,7 @@ def test_sqlcipher_v3_fallback(tmp_path, monkeypatch):
     with open_mmb_readonly("v3pass") as conn:
         cur = conn.cursor()
         cur.execute("SELECT COUNT(*) FROM ACCOUNTLIST_V1")
-        assert cur.fetchone()[0] == 6
+        assert cur.fetchone()[0] == 8
 
 
 def test_db_settings_loading_and_fallbacks(sample_mmb):
@@ -265,7 +265,7 @@ def test_native_tree_manifest_conditions_and_reports(auth_client, sample_mmb):
 
 def test_accounts_endpoint_and_flow_report_params(auth_client):
     accts = auth_client.get("/api/accounts").json()["accounts"]
-    assert len(accts) == 5
+    assert len(accts) == 7
     assert any(a["name"] == "Main Checking" and a["favorite"] is True for a in accts)
 
     # Cash Flow Daily: forward_months=3, BILLSDEPOSITS_V1 projection, ApexCharts, Chart Show/Hide
@@ -413,7 +413,7 @@ def test_custom_reports_and_date_filtering(auth_client):
         f"/api/reports/custom/5?begin_date={month_start}&end_date={month_end}"
     )
     assert r5_month.status_code == 200
-    assert "Transactions: 8" in r5_month.text
+    assert "Transactions: 11" in r5_month.text
     assert format_mmex_date(month_start, "%d/%m/%Y") in r5_month.text
 
 
@@ -1281,7 +1281,11 @@ def test_bank_account_viewer_columns_filters_sorting_coloring_and_modal(tmp_path
         CREATE TABLE IF NOT EXISTS FIELD_V1 (FIELDID INT PRIMARY KEY, REFTYPE TEXT, DESCRIPTION TEXT, TYPE TEXT, PROPERTIES TEXT);
         CREATE TABLE IF NOT EXISTS FIELDVALUE_V1 (FIELDVALUEID INT PRIMARY KEY, FIELDID INT, REFID INT, CONTENT TEXT);
         CREATE TABLE IF NOT EXISTS ATTACHMENT_V1 (ATTACHMENTID INT PRIMARY KEY, REFTYPE TEXT, REFID INT, DESCRIPTION TEXT, FILENAME TEXT);
-        INSERT INTO INFOTABLE_V1 (INFOID, INFONAME, INFOVALUE) VALUES (99, 'USER_COLOR1', '255, 200, 100');
+        DELETE FROM TAG_V1;
+        DELETE FROM TAGLINK_V1;
+        DELETE FROM FIELD_V1;
+        DELETE FROM FIELDVALUE_V1;
+        INSERT OR REPLACE INTO INFOTABLE_V1 (INFOID, INFONAME, INFOVALUE) VALUES (99, 'USER_COLOR1', '255, 200, 100');
         INSERT INTO TAG_V1 VALUES (1, 'Tax', 1);
         INSERT INTO FIELD_V1 VALUES (1, 'Transaction', 'InvoiceRef', 'String', '{}');
         """
@@ -1470,10 +1474,10 @@ def test_account_viewer_saved_filter_restoration_and_escape_html(tmp_path, monke
     all_tx = client.get("/api/accounts/1/transactions?page_size=0").json()
     assert all_tx["pagination"]["page_size"] == 0
     assert len(all_tx["rows"]) == all_tx["pagination"]["total_count"]
-    assert all_tx["rows"][1]["style"]["bg_color"] == "#F0F5EB"
+    assert any(r["style"]["bg_color"] == "#F0F5EB" for r in all_tx["rows"])
 
     bank_all_tx = client.get("/api/accounts/bank-all/transactions?page_size=0").json()
-    assert bank_all_tx["rows"][1]["style"]["bg_color"] == "#E0E7F0"
+    assert any(r["style"]["bg_color"] == "#E0E7F0" for r in bank_all_tx["rows"])
 
     paged_tx = client.get("/api/accounts/1/transactions?page=1&page_size=2").json()
     assert len(paged_tx["rows"]) <= 2
@@ -1707,7 +1711,11 @@ def test_scheduled_transactions_viewer_list_and_modal(auth_client, tmp_path, mon
     conn.execute("PRAGMA key = 'schedpw'")
     conn.execute("DELETE FROM BILLSDEPOSITS_V1")
     conn.execute("DELETE FROM BUDGETSPLITTRANSACTIONS_V1")
-    conn.execute("INSERT INTO INFOTABLE_V1 (INFONAME, INFOVALUE) VALUES ('USER_COLOR2', 'rgb(200, 230, 201)')")
+    conn.execute("DELETE FROM TAG_V1")
+    conn.execute("DELETE FROM TAGLINK_V1")
+    conn.execute("DELETE FROM FIELD_V1")
+    conn.execute("DELETE FROM FIELDVALUE_V1")
+    conn.execute("INSERT OR REPLACE INTO INFOTABLE_V1 (INFONAME, INFOVALUE) VALUES ('USER_COLOR2', 'rgb(200, 230, 201)')")
     conn.executescript(
         """
         CREATE TABLE IF NOT EXISTS TAGLINK_V1 (
@@ -1815,6 +1823,27 @@ def test_scheduled_transactions_viewer_list_and_modal(auth_client, tmp_path, mon
     ba_hidden = auth_client.get("/api/bank-accounts").json()
     assert ba_hidden["scheduled"]["name"] == "Bills & Deposits"
     assert ba_hidden["scheduled"]["active"] is False
+
+
+def test_screenshot_capture_script_and_docs_screenshots():
+    """Verify capture_screenshots helper imports cleanly and docs/screenshots PNGs exist."""
+    import script.capture_screenshots as cap
+
+    assert callable(cap.capture_screenshots)
+    shots_dir = Path(__file__).resolve().parent.parent / "docs" / "screenshots"
+    expected = [
+        "01-unlock-browser.png",
+        "02-bank-transactions.png",
+        "03-credit-card-usage.png",
+        "04-transaction-details-modal.png",
+        "05-scheduled-transactions-modal.png",
+        "06-native-report-chart.png",
+        "07-custom-grm-report.png",
+        "08-ipad-responsive.png",
+    ]
+    for fname in expected:
+        p = shots_dir / fname
+        assert p.is_file() and p.stat().st_size > 10_000, f"Missing or empty screenshot: {p}"
 
 
 def test_webdav_sync_security_allowlist_and_freefilesync_flow(tmp_path, monkeypatch):
