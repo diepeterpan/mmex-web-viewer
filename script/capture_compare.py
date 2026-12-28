@@ -119,10 +119,28 @@ def capture_web_compare(db_path: Path, password: str, ini_path: Path | None, out
                     page.wait_for_timeout(500)
                     snap(f"{idx:02d}-{sec_name.lower().replace(' ', '-')}.png", f"Section: {sec_name}")
                     idx += 1
-                # Expand section to visit child items
+                    if sec_name == "Stock Portfolios" and page.locator("#stock-view").is_visible() and page.locator("#stock-tbody tr").count() > 0:
+                        page.locator("#stock-tbody tr").first.click()
+                        page.click("#stock-view-btn")
+                        page.wait_for_selector("#trx-view-modal.open", timeout=5000)
+                        snap(f"{idx:02d}-stock-modal.png", "Modal: Stock Investment Details")
+                        page.click("#trx-view-modal button:has-text('Cancel')")
+                        idx += 1
+                    if sec_name == "Assets" and page.locator("#asset-view").is_visible() and page.locator("#asset-tbody tr").count() > 0:
+                        page.locator("#asset-tbody tr").first.click()
+                        page.click("#asset-view-btn")
+                        page.wait_for_selector("#trx-view-modal.open", timeout=5000)
+                        snap(f"{idx:02d}-asset-modal.png", "Modal: Asset Details")
+                        page.click("#trx-view-modal button:has-text('Cancel')")
+                        idx += 1
+                # Expand section + any nested sub-groups (e.g. Stock Portfolio -> Cash Ledger)
                 sec_sum.click(position={"x": 10, "y": 12})
                 page.wait_for_timeout(200)
                 sec_det = sec_sum.locator("..")
+                sub_sums = sec_det.locator("details > summary")
+                for s_i in range(sub_sums.count()):
+                    sub_sums.nth(s_i).click(position={"x": 10, "y": 12})
+                page.wait_for_timeout(200)
                 # Click child nav-items
                 items = sec_det.locator(".nav-item")
                 for i in range(items.count()):
@@ -132,27 +150,12 @@ def capture_web_compare(db_path: Path, password: str, ini_path: Path | None, out
                     page.wait_for_timeout(450)
                     slug = "".join(c if c.isalnum() else "-" for c in it_name.lower()).strip("-")
                     snap(f"{idx:02d}-acct-{slug}.png", f"Account: {sec_name} / {it_name}")
-                    if page.locator("#acct-tbody tr.acct-data-row").count() > 0:
+                    if page.locator("#account-view").is_visible() and page.locator("#acct-tbody tr.acct-data-row").count() > 0:
                         page.locator("#acct-tbody tr.acct-data-row").last.click()
-                        page.click("#acct-view-btn")
+                        page.click("#acct-view-trx-btn")
                         page.wait_for_selector("#trx-view-modal.open", timeout=5000)
                         snap(f"{idx:02d}-acct-{slug}-modal.png", f"Modal: {it_name}")
                         page.click("#trx-view-modal button:has-text('Cancel')")
-                    idx += 1
-                # For Stock Portfolios, also check StockPanel + modal
-                if sec_name == "Stock Portfolios" and page.locator("#stock-tbody tr").count() > 0:
-                    page.locator("#stock-tbody tr").first.click()
-                    page.click("#stock-view-btn")
-                    page.wait_for_selector("#trx-view-modal.open", timeout=5000)
-                    snap(f"{idx:02d}-stock-modal.png", "Modal: Stock Investment Details")
-                    page.click("#trx-view-modal button:has-text('Cancel')")
-                    idx += 1
-                if sec_name == "Assets" and page.locator("#asset-tbody tr").count() > 0:
-                    page.locator("#asset-tbody tr").first.click()
-                    page.click("#asset-view-btn")
-                    page.wait_for_selector("#trx-view-modal.open", timeout=5000)
-                    snap(f"{idx:02d}-asset-modal.png", "Modal: Asset Details")
-                    page.click("#trx-view-modal button:has-text('Cancel')")
                     idx += 1
 
             # 3. Reports & General Report Manager
