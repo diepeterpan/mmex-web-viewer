@@ -1932,6 +1932,23 @@ def test_webdav_sync_security_allowlist_and_freefilesync_flow(tmp_path, monkeypa
             assert c.put("/webdav/mmexini.db3", content=b"ini-bytes", headers={"Authorization": good_auth}).status_code in (200, 201, 204)
             assert c.put("/webdav/sync.ffs_db", content=b"ffs-db", headers={"Authorization": good_auth}).status_code in (200, 201, 204)
 
+            # X-OC-Mtime header preserved on PUT (for rclone owncloud/nextcloud vendor)
+            r_mtime = c.put(
+                "/webdav/mtime_test.mmb",
+                content=b"SQLite format 3\x00mtime",
+                headers={"Authorization": good_auth, "X-OC-Mtime": "1700000000"},
+            )
+            assert r_mtime.status_code in (200, 201, 204)
+            assert int((dav_dir / "mtime_test.mmb").stat().st_mtime) == 1700000000
+
+            # Invalid X-OC-Mtime is ignored safely; PROPPATCH on disallowed file is blocked
+            assert c.put(
+                "/webdav/mtime_bad.mmb",
+                content=b"SQLite format 3\x00bad",
+                headers={"Authorization": good_auth, "X-OC-Mtime": "not-a-timestamp"},
+            ).status_code in (200, 201, 204)
+            assert c.request("PROPPATCH", "/webdav/evil.sh", content=b"", headers={"Authorization": good_auth}).status_code == 403
+
             # Brute-force protection: 2 wrong-password attempts trigger 429 Too Many Requests
             assert c.get("/webdav/synced.mmb", headers={"Authorization": bad_auth}).status_code == 401
             assert c.get("/webdav/synced.mmb", headers={"Authorization": bad_auth}).status_code == 401

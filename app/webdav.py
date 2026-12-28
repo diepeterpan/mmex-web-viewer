@@ -1,4 +1,5 @@
 import logging
+import math
 import os
 import threading
 import time
@@ -16,7 +17,7 @@ logger = logging.getLogger(__name__)
 
 _ALLOWED_EXACT_NAMES = {"mmexini.db3", "sync.ffs_db"}
 _ALLOWED_SUFFIXES = (".mmb", ".emb", ".ffs_tmp", ".ffs_lock")
-_MUTATING_METHODS = {"PUT", "DELETE", "LOCK", "UNLOCK", "MOVE", "COPY"}
+_MUTATING_METHODS = {"PUT", "DELETE", "LOCK", "UNLOCK", "MOVE", "COPY", "PROPPATCH"}
 
 
 def is_webdav_enabled() -> bool:
@@ -100,11 +101,13 @@ class WebDAVGuardASGI:
         self,
         inner_app,
         mount_path: str,
+        root_dir: Optional[Path] = None,
         max_failed_attempts: int = 5,
         lockout_seconds: int = 60,
     ):
         self.inner_app = inner_app
         self.mount_path = mount_path.rstrip("/")
+        self.root_dir = root_dir.resolve() if root_dir is not None else None
         self.max_failed_attempts = max_failed_attempts
         self.lockout_seconds = lockout_seconds
         self._lock = threading.Lock()
@@ -129,6 +132,31 @@ class WebDAVGuardASGI:
             if k.lower() == b"authorization" and v.strip():
                 return True
         return False
+
+    @staticmethod
+    def _parse_oc_mtime(scope: Dict[str, Any]) -> Optional[float]:
+        for k, v in scope.get("headers") or []:
+            if k.lower() == b"x-oc-mtime":
+                try:
+                    ts = float(v.decode("latin-1", errors="ignore").strip())
+                    if math.isfinite(ts) and ts > 0:
+                        return ts
+                except ValueError:
+                    return None
+        return None
+
+    def _apply_oc_mtime(self, rel_path: str, mtime: Optional[float]) -> None:
+        if mtime is None or self.root_dir is None:
+            return
+        name = unquote(rel_path or "").strip().lstrip("/")
+        if not name or "/" in name or "\\" in name or ".." in name:
+            return
+        target = (self.root_dir / name).resolve()
+        if target.parent == self.root_dir and target.is_file():
+            try:
+                os.utime(target, (mtime, mtime))
+            except OSError:
+                pass
 
     def _strip_mount(self, path: str) -> str:
         if self.mount_path and path == self.mount_path:
@@ -181,10 +209,13 @@ class WebDAVGuardASGI:
                     return
 
         has_auth = self._has_auth_header(scope)
+        oc_mtime = self._parse_oc_mtime(scope) if method == "PUT" else None
 
         async def guarded_send(message):
             if message.get("type") == "http.response.start":
                 status = int(message.get("status") or 0)
+                if method == "PUT" and 200 <= status < 300 and oc_mtime is not None:
+                    self._apply_oc_mtime(rel_path, oc_mtime)
                 if has_auth:
                     with self._lock:
                         if status == 401:
@@ -240,6 +271,7 @@ def build_webdav_app(storage_dir: Optional[Path] = None):
     return WebDAVGuardASGI(
         WSGIMiddleware(wsgi_app),
         mount_path=cfg["mount_path"],
+        root_dir=root_dir,
         max_failed_attempts=cfg["max_failed_attempts"],
         lockout_seconds=cfg["lockout_seconds"],
     )

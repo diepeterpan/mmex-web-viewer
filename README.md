@@ -132,6 +132,13 @@ volumes:
    - **Windows:** Add a shortcut to `RealTimeSync.exe "C:\path\MMEX_Sync.ffs_real"` in `shell:startup` or Task Scheduler.
    - **Linux:** Create a `systemd --user` service running `RealTimeSync ~/MMEX_Sync.ffs_real`.
 
+### 3. Alternative: Rclone / Rclone UI (macOS, Windows, Linux)
+Because `.mmb` SQLCipher databases often keep the exact same byte size across edits, **do not** use `--ignore-times` (which forces a full upload every run). Use one of these two options instead:
+- **Option A — Preserve exact timestamps (`owncloud` / `nextcloud` vendor, Recommended):**
+  In your Rclone / Rclone UI WebDAV remote settings, set **Vendor** to **`owncloud`** (or **`nextcloud`**). Rclone will send the `X-OC-Mtime` header on upload, which MMEX Web Viewer applies to the saved file so plain `rclone copy` / `rclone sync` uploads only when the file actually changed—even if its byte size stayed identical.
+- **Option B — Generic WebDAV (`other` vendor):**
+  If you keep **Vendor** as **`other`**, pass **`--update` (`-u`)** and **`--use-server-modtime`** (without `--ignore-times`), so rclone compares your local modification time against the server's last upload timestamp and skips unchanged files.
+
 ---
 
 ## Option 2: Local Installation (Python `.venv`)
