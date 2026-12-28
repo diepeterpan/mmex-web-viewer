@@ -113,10 +113,12 @@ case "${CMD}" in
       --out "${OUT_ABS}" \
       --plan-only
 
-    echo "==> Capturing MMEX Desktop screens into ${OUT_ABS}/desktop..."
+    echo "==> Capturing MMEX Desktop screens into ${OUT_ABS} (*-desktop.png)..."
     docker run --rm \
       -e "MMEX_DB_NAME=${DB_BASE}" \
       -e "MMEX_DB_PASSWORD=${DB_PASS}" \
+      -e "HOST_UID=$(id -u)" \
+      -e "HOST_GID=$(id -g)" \
       -e "MMEX_COMPARE_DESKTOP_SCRIPT=/usr/local/bin/mmex_compare_desktop.sh" \
       "${VOL_ARGS[@]}" \
       "${IMAGE_NAME}:${MMEX_TAG}" compare

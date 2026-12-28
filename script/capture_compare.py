@@ -146,8 +146,9 @@ def _wait_ready(url: str, timeout: float = 15.0) -> None:
 
 
 def capture_web_compare(db_path: Path, password: str, ini_path: Path | None, out_dir: Path) -> List[Tuple[str, str]]:
-    web_dir = out_dir / "web"
-    web_dir.mkdir(parents=True, exist_ok=True)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for old_png in out_dir.glob("*-web.png"):
+        old_png.unlink(missing_ok=True)
     port = _free_port()
     root_dir = Path(__file__).resolve().parent.parent
 
@@ -193,8 +194,10 @@ def capture_web_compare(db_path: Path, password: str, ini_path: Path | None, out
             page.wait_for_timeout(400)
 
             def snap(filename: str, label: str) -> None:
-                page.screenshot(path=str(web_dir / filename))
-                captured.append((label, filename))
+                stem = filename[:-4] if filename.endswith(".png") else filename
+                web_name = f"{stem}-web.png"
+                page.screenshot(path=str(out_dir / web_name))
+                captured.append((label, stem))
 
             # 1. Scheduled Transactions + modal
             sched = page.locator("#sidebar .nav-item", has_text="Scheduled Transactions").first
@@ -304,27 +307,31 @@ def capture_web_compare(db_path: Path, password: str, ini_path: Path | None, out
 
 
 def write_comparison_html(out_dir: Path, web_items: List[Tuple[str, str]]) -> Path:
-    desktop_dir = out_dir / "desktop"
-    desktop_set = {p.name for p in desktop_dir.glob("*.png")} if desktop_dir.is_dir() else set()
-    web_map: Dict[str, str] = {fname: label for label, fname in web_items}
+    desktop_stems = {p.name[:-12] for p in out_dir.glob("*-desktop.png")} if out_dir.is_dir() else set()
+    web_map: Dict[str, str] = {
+        (stem[:-8] if stem.endswith("-web.png") else (stem[:-4] if stem.endswith(".png") else stem)): label
+        for label, stem in web_items
+    }
 
-    all_names = sorted(desktop_set | set(web_map.keys()))
+    all_stems = sorted(desktop_stems | set(web_map.keys()))
     rows_html: List[str] = []
-    for fname in all_names:
-        title = web_map.get(fname) or fname.rsplit(".", 1)[0]
+    for stem in all_stems:
+        title = web_map.get(stem) or stem
+        desk_file = f"{stem}-desktop.png"
+        web_file = f"{stem}-web.png"
         desk_cell = (
-            f'<a href="desktop/{html.escape(fname)}" target="_blank"><img src="desktop/{html.escape(fname)}" loading="lazy"></a>'
-            if fname in desktop_set
+            f'<a href="{html.escape(desk_file)}" target="_blank"><img src="{html.escape(desk_file)}" loading="lazy"></a>'
+            if stem in desktop_stems
             else '<div class="missing">Not captured on Desktop</div>'
         )
         web_cell = (
-            f'<a href="web/{html.escape(fname)}" target="_blank"><img src="web/{html.escape(fname)}" loading="lazy"></a>'
-            if fname in web_map
+            f'<a href="{html.escape(web_file)}" target="_blank"><img src="{html.escape(web_file)}" loading="lazy"></a>'
+            if stem in web_map
             else '<div class="missing">Not captured on Web UI</div>'
         )
         rows_html.append(
             f'<section class="pair">'
-            f'<div class="pair-head"><span>{html.escape(title)}</span><code>{html.escape(fname)}</code></div>'
+            f'<div class="pair-head"><span>{html.escape(title)}</span><code>{html.escape(stem)}</code></div>'
             f'<div class="pair-grid"><div class="pane">{desk_cell}</div><div class="pane">{web_cell}</div></div>'
             f'</section>'
         )
@@ -352,7 +359,7 @@ def write_comparison_html(out_dir: Path, web_items: List[Tuple[str, str]]) -> Pa
 <body>
   <header>
     <h1>MMEX Desktop vs. MMEX Web Viewer — Visual Comparison</h1>
-    <div class="sub">Desktop captures: {len(desktop_set)} &bull; Web UI captures: {len(web_items)}</div>
+    <div class="sub">Desktop captures: {len(desktop_stems)} &bull; Web UI captures: {len(web_map)}</div>
   </header>
   <div class="col-hdr"><div>MMEX Desktop (Docker + Xvfb)</div><div>MMEX Web Viewer (Playwright)</div></div>
   <div class="wrap">
@@ -385,7 +392,7 @@ def main() -> int:
 
     items = capture_web_compare(db_path, args.password, ini_path, out_dir)
     index_path = write_comparison_html(out_dir, items)
-    print(f"Captured {len(items)} Web UI screenshots -> {out_dir / 'web'}")
+    print(f"Captured {len(items)} Web UI screenshots -> {out_dir}")
     print(f"Comparison gallery -> {index_path}")
     return 0
 

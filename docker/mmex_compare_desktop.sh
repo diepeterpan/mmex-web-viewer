@@ -3,9 +3,10 @@ set -euo pipefail
 
 # Automated MMEX Desktop Navigator & Dialog capture helper (runs inside Xvfb container)
 MAIN_WIN="${1:-}"
-OUT_DIR="/output/desktop"
+OUT_DIR="/output"
 PLAN_FILE="/output/desktop_plan.tsv"
-rm -rf "${OUT_DIR}"
+rm -rf "${OUT_DIR}/desktop" "${OUT_DIR}/web" "${OUT_DIR}/01-desktop-main.png"
+rm -f "${OUT_DIR}"/*-desktop.png
 mkdir -p "${OUT_DIR}"
 
 if [ -n "${MAIN_WIN}" ]; then
@@ -21,10 +22,15 @@ nav_focus() {
   sleep 0.25
 }
 
+to_desktop_name() {
+  local fname="$1"
+  echo "${fname%.png}-desktop.png"
+}
+
 capture_png() {
   local fname="$1"
   sleep 0.75
-  scrot -o "${OUT_DIR}/${fname}"
+  scrot -o "${OUT_DIR}/$(to_desktop_name "${fname}")"
 }
 
 open_modal_and_capture() {
@@ -34,17 +40,23 @@ open_modal_and_capture() {
   sleep 0.25
   xdotool key End Return
   sleep 0.9
-  scrot -o "${OUT_DIR}/${fname}"
+  scrot -o "${OUT_DIR}/$(to_desktop_name "${fname}")"
 
-  # Close wxDialog cleanly via Tab + Escape (never windowclose, which can abort ShowModal)
+  # Close wxDialog cleanly by clicking its Cancel button, with Tab+Escape fallback
   local cur_win
-  for _ in 1 2 3; do
+  for _ in 1 2; do
     cur_win="$(xdotool getactivewindow 2>/dev/null || true)"
     [ -z "${cur_win}" ] || [ "${cur_win}" = "${MAIN_WIN}" ] && break
-    xdotool key Tab
+    eval "$(xdotool getwindowgeometry --shell "${cur_win}")"
+    xdotool mousemove --sync $((X + WIDTH / 2 + 42)) $((Y + HEIGHT - 28))
     sleep 0.1
-    xdotool key Escape
+    xdotool click 1
     sleep 0.35
+    cur_win="$(xdotool getactivewindow 2>/dev/null || true)"
+    if [ -n "${cur_win}" ] && [ "${cur_win}" != "${MAIN_WIN}" ]; then
+      xdotool key Tab Escape
+      sleep 0.3
+    fi
   done
   if [ -n "${MAIN_WIN}" ]; then
     xdotool windowactivate --sync "${MAIN_WIN}" 2>/dev/null || true
@@ -93,4 +105,7 @@ else
   echo "Warning: ${PLAN_FILE} not found; capturing dashboard only." >&2
 fi
 
+if [ -n "${HOST_UID:-}" ] && [ -n "${HOST_GID:-}" ]; then
+  chown -R "${HOST_UID}:${HOST_GID}" "${OUT_DIR}" 2>/dev/null || true
+fi
 echo "Desktop comparison captures written to ${OUT_DIR}"
