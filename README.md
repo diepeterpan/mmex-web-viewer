@@ -34,6 +34,11 @@ A read-only, self-hosted web viewer for encrypted **Money Manager Ex (`.mmb`)** 
 - **Custom Reports (`REPORT_V1`):** Runs your active (`ACTIVE = 1`) database SQL + sandboxed Lua (`record:get`/`set`, `result:set`) + `htmltmpl` templates. Mirrors desktop MMEX by silently swallowing Lua `handle_record`/`complete` runtime errors by default; set `REPORT_SHOW_LUA_ERRORS=true` to display Lua compile & runtime errors in a red alert box at the top of the report for debugging.
 - **MMEX Database Settings, Desktop `mmexini.db3` & Date Selector:** Automatically reads `INFOTABLE_V1`, `CURRENCYFORMATS_V1`, and `SETTING_V1` settings from your `.mmb`/`.emb`—including `DATEFORMAT`, `USERNAME`, `BASECURRENCYID`, `FINANCIAL_YEAR_START_DAY`/`MONTH`, `REPORTING_FIRSTDAY`, `REPORTING_FIRST_WEEKDAY`, `HIDDEN_REPORTS`, and per-report saved filters/settings (`REPORT_FILTER_DEDICATED_<id>`, `REPORT_FILTER_ALL`, `REPORT_<id>`). Because desktop MMEX stores customized **Period** ranges (`REPORTING_RANGE`) and report zoom (`HTMLSCALE`) in its separate `mmexini.db3` settings file, you can also place or upload `mmexini.db3` alongside your `.mmb`/`.emb` (or set `MMEX_INI_PATH`) to mirror your exact desktop Period menu. Web-side filter adjustments are remembered per report in browser `localStorage` with a **Reset** button, keeping your database files 100% untouched.
 
+### Supported MMEX Account Types
+The read-only **Account Transactions Viewer** currently supports **4 of the 8** built-in MMEX Desktop account types:
+- **Implemented:** **Bank Accounts** (`Checking`), **Credit Card Accounts** (`Credit Card`), **Cash Accounts** (`Cash`), and **Term Accounts** (`Term`).
+- **Not implemented:** **Loan Accounts** (`Loan`), **Stock Portfolios** (`Investment`), **Share Accounts** (`Shares`), **Assets** (`Asset`), and user-defined custom account types (`NAVIGATOR_SETTINGS`). (Note: this project makes no commitment that the remaining account types will be implemented.)
+
 ---
 
 ## Option 1: Docker Compose (Recommended for Self-Hosting & Synced Databases)
