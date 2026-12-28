@@ -270,6 +270,10 @@ def main() -> int:
         time.sleep(0.35)
 
         if action == "skip":
+            time.sleep(0.45)
+            if app.childCount > 1:
+                dismiss_extra_windows(app, main_win_xid)
+                nav_focus(nav_box)
             continue
         elif action == "expand_skip":
             xdo("key", "Right")
