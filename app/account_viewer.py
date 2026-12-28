@@ -1846,7 +1846,7 @@ def _has_deleted_col(cur) -> bool:
     return any(str(r["name"]).upper() == "DELETEDTIME" for r in cur.fetchall())
 
 
-def _compute_investment_cash_balance(conn, account_id: Optional[int] = None) -> float:
+def _compute_investment_cash_balance(conn, settings: Dict[str, Any], account_id: Optional[int] = None) -> float:
     """Compute Investment account(s) cash balance in base currency (or account currency if single)."""
     cur = conn.cursor()
     if not _table_exists(cur, "ACCOUNTLIST_V1"):
@@ -1864,7 +1864,7 @@ def _compute_investment_cash_balance(conn, account_id: Optional[int] = None) -> 
     if not accts:
         return 0.0
     del_clause = "AND IFNULL(DELETEDTIME, '') = ''" if _has_deleted_col(cur) else ""
-    rate_resolver = _CurrencyRateResolver(conn) if account_id is None else None
+    rate_resolver = _CurrencyRateResolver(conn, settings) if account_id is None else None
     total_cash = 0.0
     for a in accts:
         aid = int(a["ACCOUNTID"])
@@ -1954,7 +1954,7 @@ def get_stock_holdings(
                 last_hist_date[str(hr["SYMBOL"])] = str(hr["LASTDATE"])
 
     rows: List[Dict[str, Any]] = []
-    rate_resolver = _CurrencyRateResolver(conn)
+    rate_resolver = _CurrencyRateResolver(conn, settings)
     today_iso = date.today().isoformat()
     total_invested = 0.0
     total_market = 0.0
@@ -2066,7 +2066,7 @@ def get_stock_holdings(
     for row in rows:
         row.pop("_sort", None)
 
-    cash_balance = _compute_investment_cash_balance(conn, account_id=account_id)
+    cash_balance = _compute_investment_cash_balance(conn, settings, account_id=account_id)
     diff = total_market - total_invested
     is_loss = total_market < total_invested
     diff_abs = abs(diff)
@@ -2302,7 +2302,7 @@ def get_assets(
     date_fmt = settings["date_format"]
     base_cur = settings.get("base_currency") or {}
     prefs = load_asset_list_prefs(conn)
-    rate_resolver = _CurrencyRateResolver(conn)
+    rate_resolver = _CurrencyRateResolver(conn, settings)
 
     asset_types: List[str] = ["All"]
     rows: List[Dict[str, Any]] = []
@@ -2388,7 +2388,7 @@ def get_asset_detail(conn, asset_id: int) -> Optional[Dict[str, Any]]:
     settings = load_db_settings(conn)
     date_fmt = settings["date_format"]
     base_cur = settings.get("base_currency") or {}
-    rate_resolver = _CurrencyRateResolver(conn)
+    rate_resolver = _CurrencyRateResolver(conn, settings)
     init_v, curr_v = _compute_asset_pair(conn, r, rate_resolver)
     sdate = str(r["STARTDATE"] or "")[:10]
 

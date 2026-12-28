@@ -217,8 +217,8 @@ def test_native_tree_manifest_conditions_and_reports(auth_client, sample_mmb):
         "Forecast Report",
         "Income vs. Expenses",
         "Payees",
-        "Stocks Report",
         "Summary of Accounts",
+        "Stocks Report",
     ]
     inc_exp = next(n for n in reps["native_tree"] if n["id"] == "income-vs-expenses")
     assert inc_exp["clickable"] is True
@@ -1644,6 +1644,7 @@ def test_credit_card_cash_term_account_sections_and_navigator_settings(auth_clie
         "INSERT INTO INFOTABLE_V1 (INFOID, INFONAME, INFOVALUE) VALUES (502, ?, ?)",
         ("CHECK_FILTER_DEDICATED_-8", json.dumps({"FILTER_ID": 1, "FILTER_DATE": "All"})),
     )
+    conn.execute("DELETE FROM ASSETS_V1")
     conn.commit()
     conn.close()
 
@@ -2333,9 +2334,9 @@ def test_remaining_account_types_api(tmp_path, monkeypatch):
     create_sample_db(str(db_file), "demo1234", force=True)
     monkeypatch.setenv("MMB_PATH", str(db_file))
     monkeypatch.setenv("OIDC_ENABLED", "false")
-    main.SESSIONS.clear()
+    SESSIONS.clear()
 
-    client = TestClient(main.app)
+    client = TestClient(app)
     assert client.post("/api/login", json={"password": "demo1234"}).status_code == 200
 
     # 1. All 8 built-in sections + icons + Cash Ledger child
