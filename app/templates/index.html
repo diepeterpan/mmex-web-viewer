@@ -28,7 +28,7 @@
     .btn-open:hover { background: var(--mmex-green-dark); }
     .btn-del { background: #fee2e2; color: #991b1b; }
     .btn-del:hover { background: #fecaca; }
-    #login-view { max-width: 440px; margin: auto; background: #fff; padding: 28px; border-radius: 12px; box-shadow: 0 4px 20px rgba(0,0,0,0.08); width: 92%; border-top: 4px solid var(--mmex-green); }
+    #login-view { display: none; max-width: 440px; margin: auto; background: #fff; padding: 28px; border-radius: 12px; box-shadow: 0 4px 20px rgba(0,0,0,0.08); width: 92%; border-top: 4px solid var(--mmex-green); }
     .login-logo { display: block; max-width: 210px; height: auto; margin: 0 auto 16px; }
     #login-view h2 { margin-bottom: 6px; text-align: center; }
     .login-sub { font-size: 14px; color: #64748b; margin-bottom: 12px; text-align: center; }
@@ -1206,6 +1206,7 @@
       const res = await fetch('/api/status');
       if (!res.ok) return;
       const status = await res.json();
+      document.getElementById('login-view').style.display = 'block';
       renderStatus(status);
       if (dbBrowserOpen) await refreshDatabaseList();
     }

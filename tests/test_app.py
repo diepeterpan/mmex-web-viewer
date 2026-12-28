@@ -2208,3 +2208,99 @@ def test_multiuser_chrooted_webdav_and_app_passwords(tmp_path, monkeypatch):
         monkeypatch.delenv("WEBDAV_ENABLE", raising=False)
         monkeypatch.delenv("OIDC_ENABLED", raising=False)
         mount_webdav_if_enabled(app)
+
+
+def test_oidc_user_sees_unlock_screen_in_browser(tmp_path, monkeypatch):
+    """Playwright browser test: signed-in OIDC user with synced .emb sees visible #login-view and can unlock."""
+    import os
+    import shutil
+    import socket
+    import subprocess
+    import sys
+    import time
+    import urllib.request
+    from playwright.sync_api import sync_playwright
+    from app.auth_store import create_auth_session, create_oidc_user, get_user_storage_dir, init_auth_db
+
+    # Static check that refreshLoginStatus restores #login-view
+    idx_html = (Path(__file__).resolve().parent.parent / "app" / "templates" / "index.html").read_text(encoding="utf-8")
+    assert "document.getElementById('login-view').style.display = 'block';" in idx_html
+
+    data_dir = tmp_path / "pw_oidc_data"
+    data_dir.mkdir()
+    monkeypatch.setenv("OIDC_ENABLED", "true")
+    monkeypatch.setenv("DATA_DIR", str(data_dir))
+    monkeypatch.setenv("ADMIN_USERNAME", "admin")
+    monkeypatch.setenv("ADMIN_PASSWORD", "AdminPass123")
+    init_auth_db()
+
+    user = create_oidc_user("demo_oidc")
+    user_dir = get_user_storage_dir(user.folder_slug)
+    create_sample_db(str(user_dir / "MyFinances.emb"), "embsecret", compat=4, force=True)
+    tok = create_auth_session(user.id, ttl_hours=1)
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        port = int(s.getsockname()[1])
+
+    root_dir = Path(__file__).resolve().parent.parent
+    env = os.environ.copy()
+    env["OIDC_ENABLED"] = "true"
+    env["DATA_DIR"] = str(data_dir)
+    env["ADMIN_USERNAME"] = "admin"
+    env["ADMIN_PASSWORD"] = "AdminPass123"
+    env["WEBDAV_ENABLE"] = "false"
+
+    uvicorn_bin = root_dir / ".venv" / "bin" / "uvicorn"
+    cmd = [
+        str(uvicorn_bin if uvicorn_bin.is_file() else sys.executable),
+        *([] if uvicorn_bin.is_file() else ["-m", "uvicorn"]),
+        "app.main:app",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        str(port),
+        "--log-level",
+        "warning",
+    ]
+    proc = subprocess.Popen(cmd, cwd=str(root_dir), env=env)
+    base_url = f"http://127.0.0.1:{port}"
+    try:
+        deadline = time.monotonic() + 15.0
+        while time.monotonic() < deadline:
+            try:
+                with urllib.request.urlopen(f"{base_url}/api/auth/status", timeout=2) as resp:
+                    if resp.status == 200:
+                        break
+            except Exception:
+                time.sleep(0.2)
+
+        exec_path = next((shutil.which(b) for b in ("google-chrome", "chromium", "chromium-browser") if shutil.which(b)), None)
+        with sync_playwright() as pw:
+            launch_kwargs = {"headless": True}
+            if exec_path:
+                launch_kwargs["executable_path"] = exec_path
+            browser = pw.chromium.launch(**launch_kwargs)
+            ctx = browser.new_context(viewport={"width": 1280, "height": 800})
+            ctx.add_cookies([{"name": "mmex_auth_session", "value": tok, "url": base_url}])
+            page = ctx.new_page()
+            page.goto(base_url, wait_until="networkidle")
+
+            # Unlock screen must be visible with the user's .emb filename
+            page.wait_for_selector("#login-view", state="visible", timeout=10000)
+            assert "MyFinances.emb" in page.inner_text("#db-status-pill")
+            page.wait_for_selector("#signout-btn", state="visible")
+
+            # Unlocking opens the main app view
+            page.fill("#db-password", "embsecret")
+            page.click("#unlock-form button[type='submit']")
+            page.wait_for_selector("#app-view", state="visible", timeout=10000)
+            page.wait_for_selector("#sidebar", state="visible", timeout=10000)
+            ctx.close()
+            browser.close()
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
