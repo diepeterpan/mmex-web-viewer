@@ -70,6 +70,50 @@ Open `http://<your-server-ip>:8085` on your computer, iPad, or phone and unlock 
 
 ---
 
+## Option 3: Auto-Sync via Built-In WebDAV (`FreeFileSync` + `RealTimeSync`)
+
+MMEX Web Viewer includes an optional, hardened **WebDAV** endpoint (`WsgiDAV`) disabled by default. When enabled, desktop clients on **macOS, Windows, and Linux** can push `.mmb` / `.emb` and `mmexini.db3` updates automatically whenever MMEX saves changes.
+
+### 1. Enable WebDAV on the Server
+In `docker-compose.yml` (or your environment), set `WEBDAV_ENABLE=true`, provide credentials (`WEBDAV_USER` + `WEBDAV_PASSWORD` or `WEBDAV_PASSWORD_FILE` for Docker secrets), and ensure `/data` is writable (no `:ro`):
+```yaml
+environment:
+  - MMB_PATH=/data/my_finances.mmb
+  - WEBDAV_ENABLE=true
+  - WEBDAV_PATH=/webdav
+  - WEBDAV_USER=mmexsync
+  - WEBDAV_PASSWORD=change-me-strong-password
+  # Or use a secret file instead of WEBDAV_PASSWORD:
+  # - WEBDAV_PASSWORD_FILE=/run/secrets/webdav_password
+  # Brute-force protection (per client IP):
+  - WEBDAV_MAX_FAILED_ATTEMPTS=5
+  - WEBDAV_LOCKOUT_SECONDS=60
+volumes:
+  - /srv/mmex-data:/data
+```
+
+**Security Protections Built In:**
+- **Fail-Closed:** Refuses to serve WebDAV (`503`) if `WEBDAV_ENABLE=true` without `WEBDAV_USER` and a password.
+- **HTTP Digest + Basic Auth:** FreeFileSync negotiates Digest Auth automatically (preventing plaintext credentials over LAN HTTP); behind HTTPS (Caddy/Nginx/Traefik) or Tailscale/WireGuard, traffic is also encrypted in transit.
+- **Strict Filename Allowlist:** Only `.mmb`, `.emb`, `mmexini.db3`, and FreeFileSync atomic/lock files (`*.ffs_tmp`, `*.ffs_lock`, `sync.ffs_db`) in the root `/data` folder are accepted (`403` for anything else or subdirectories).
+- **Brute-Force Rate Limiting:** Repeated failed auth attempts per IP trigger `429 Too Many Requests`.
+
+### 2. Configure FreeFileSync + RealTimeSync (macOS / Windows / Linux)
+1. Open **FreeFileSync**:
+   - **Left folder:** Your local MMEX database folder (e.g. `~/Documents/MMEX`).
+   - **Right folder:** Click the cloud icon → **WebDAV** → enter `https://<your-host>/webdav` (or `http://<lan-ip>:8085/webdav`), username (`WEBDAV_USER`), and password (`WEBDAV_PASSWORD`).
+   - **Include Filter (`F7`):** `*.mmb`, `*.emb`, `mmexini.db3`
+   - **Synchronization (`F8`):** Choose **Update** (push local changes to server without deleting server backups) or **Mirror**.
+2. Save as a batch job: **File → Save as a batch job…** (e.g. `MMEX_Sync.ffs_batch`, enable **Run minimized** and **Ignore errors** if desired for background use).
+3. Open **RealTimeSync** (bundled with FreeFileSync):
+   - Drag/open `MMEX_Sync.ffs_batch` into RealTimeSync, verify the monitored local folder, set **Idle time** to `5`–`10` seconds (so MMEX finishes writing), and click **Start**.
+4. **Auto-start at login:**
+   - **macOS:** Save the `.ffs_real` config and add a Login Item or `launchd` LaunchAgent (`~/Library/LaunchAgents/com.mmex.realtimesync.plist`) running `/Applications/FreeFileSync.app/Contents/MacOS/RealTimeSync ~/Documents/MMEX_Sync.ffs_real`.
+   - **Windows:** Add a shortcut to `RealTimeSync.exe "C:\path\MMEX_Sync.ffs_real"` in `shell:startup` or Task Scheduler.
+   - **Linux:** Create a `systemd --user` service running `RealTimeSync ~/MMEX_Sync.ffs_real`.
+
+---
+
 ## Option 2: Local Installation (Python `.venv`)
 
 ### 1. Install Dependencies

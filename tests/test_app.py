@@ -1815,3 +1815,100 @@ def test_scheduled_transactions_viewer_list_and_modal(auth_client, tmp_path, mon
     ba_hidden = auth_client.get("/api/bank-accounts").json()
     assert ba_hidden["scheduled"]["name"] == "Bills & Deposits"
     assert ba_hidden["scheduled"]["active"] is False
+
+
+def test_webdav_sync_security_allowlist_and_freefilesync_flow(tmp_path, monkeypatch):
+    """Embedded WsgiDAV server: disabled by default, fail-closed without creds, Digest/Basic auth, allowlist, FreeFileSync atomic cycle, and rate limit."""
+    import base64
+    from fastapi.testclient import TestClient
+    from app.main import app, mount_webdav_if_enabled
+    from app.webdav import load_webdav_config
+
+    dav_dir = tmp_path / "webdav_data"
+    dav_dir.mkdir()
+    try:
+        # 1. Disabled by default
+        monkeypatch.delenv("WEBDAV_ENABLE", raising=False)
+        mount_webdav_if_enabled(app)
+        with TestClient(app) as c:
+            assert c.get("/api/status").json()["webdav_enabled"] is False
+            assert c.request("OPTIONS", "/webdav/").status_code == 404
+
+        # 2. Fail-closed when WEBDAV_ENABLE=true without credentials
+        monkeypatch.setenv("WEBDAV_ENABLE", "true")
+        monkeypatch.delenv("WEBDAV_USER", raising=False)
+        monkeypatch.delenv("WEBDAV_PASSWORD", raising=False)
+        monkeypatch.delenv("WEBDAV_PASSWORD_FILE", raising=False)
+        with pytest.raises(ValueError):
+            load_webdav_config()
+        mount_webdav_if_enabled(app, storage_dir=dav_dir)
+        with TestClient(app) as c:
+            assert c.request("OPTIONS", "/webdav/").status_code == 503
+
+        # 3. WEBDAV_PASSWORD_FILE support + FreeFileSync atomic cycle (PUT .ffs_tmp -> MOVE .mmb -> DELETE .ffs_lock)
+        pw_file = tmp_path / "webdav_pw.txt"
+        pw_file.write_text("s3cr3t-pass\n", encoding="utf-8")
+        monkeypatch.setenv("WEBDAV_USER", "mmexsync")
+        monkeypatch.setenv("WEBDAV_PASSWORD_FILE", str(pw_file))
+        monkeypatch.setenv("WEBDAV_MAX_FAILED_ATTEMPTS", "2")
+        monkeypatch.setenv("WEBDAV_LOCKOUT_SECONDS", "30")
+        mount_webdav_if_enabled(app, storage_dir=dav_dir)
+
+        good_auth = "Basic " + base64.b64encode(b"mmexsync:s3cr3t-pass").decode("ascii")
+        bad_auth = "Basic " + base64.b64encode(b"mmexsync:wrong").decode("ascii")
+
+        with TestClient(app) as c:
+            st = c.get("/api/status").json()
+            assert st["webdav_enabled"] is True
+            assert st["webdav_path"] == "/webdav"
+
+            # Unauthenticated challenge (401) must NOT trigger rate limit even if repeated
+            for _ in range(3):
+                r_chal = c.request("OPTIONS", "/webdav/")
+                assert r_chal.status_code == 401
+                assert "www-authenticate" in {k.lower(): v for k, v in r_chal.headers.items()}
+
+            # Valid OPTIONS & PROPFIND
+            assert c.request("OPTIONS", "/webdav/", headers={"Authorization": good_auth}).status_code in (200, 204)
+            assert c.request(
+                "PROPFIND",
+                "/webdav/",
+                headers={"Authorization": good_auth, "Depth": "1"},
+            ).status_code == 207
+
+            # Disallowed files and subdirectories are blocked (403)
+            assert c.put("/webdav/evil.sh", content=b"#!/bin/sh", headers={"Authorization": good_auth}).status_code == 403
+            assert c.request("MKCOL", "/webdav/subdir", headers={"Authorization": good_auth}).status_code == 403
+
+            # Allowed FreeFileSync cycle: PUT .ffs_tmp -> MOVE to .mmb -> GET -> DELETE .ffs_lock
+            assert c.put("/webdav/sync.ffs_lock", content=b"lock", headers={"Authorization": good_auth}).status_code in (200, 201, 204)
+            assert c.put("/webdav/synced.mmb.ffs_tmp", content=b"SQLite format 3\x00demo", headers={"Authorization": good_auth}).status_code in (200, 201, 204)
+            # Disallowed MOVE destination is blocked
+            assert c.request(
+                "MOVE",
+                "/webdav/synced.mmb.ffs_tmp",
+                headers={"Authorization": good_auth, "Destination": "http://testserver/webdav/evil.txt"},
+            ).status_code == 403
+            # Allowed MOVE destination succeeds
+            assert c.request(
+                "MOVE",
+                "/webdav/synced.mmb.ffs_tmp",
+                headers={"Authorization": good_auth, "Destination": "http://testserver/webdav/synced.mmb"},
+            ).status_code in (201, 204)
+            assert (dav_dir / "synced.mmb").read_bytes() == b"SQLite format 3\x00demo"
+            assert c.get("/webdav/synced.mmb", headers={"Authorization": good_auth}).status_code == 200
+            assert c.delete("/webdav/sync.ffs_lock", headers={"Authorization": good_auth}).status_code in (200, 204)
+
+            # Allowed mmexini.db3 & sync.ffs_db
+            assert c.put("/webdav/mmexini.db3", content=b"ini-bytes", headers={"Authorization": good_auth}).status_code in (200, 201, 204)
+            assert c.put("/webdav/sync.ffs_db", content=b"ffs-db", headers={"Authorization": good_auth}).status_code in (200, 201, 204)
+
+            # Brute-force protection: 2 wrong-password attempts trigger 429 Too Many Requests
+            assert c.get("/webdav/synced.mmb", headers={"Authorization": bad_auth}).status_code == 401
+            assert c.get("/webdav/synced.mmb", headers={"Authorization": bad_auth}).status_code == 401
+            r_lock = c.get("/webdav/synced.mmb", headers={"Authorization": good_auth})
+            assert r_lock.status_code == 429
+            assert "retry-after" in {k.lower(): v for k, v in r_lock.headers.items()}
+    finally:
+        monkeypatch.delenv("WEBDAV_ENABLE", raising=False)
+        mount_webdav_if_enabled(app)

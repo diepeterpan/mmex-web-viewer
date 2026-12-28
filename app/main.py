@@ -35,6 +35,12 @@ from app.db import (
 from app.native_reports import build_visible_native_tree, render_native_report, render_transaction_details
 from app.report_engine import render_grm_report
 from app.settings import extract_saved_report_defaults, load_db_settings
+from app.webdav import (
+    FailClosedWebDAVASGI,
+    build_webdav_app,
+    get_webdav_mount_path,
+    is_webdav_enabled,
+)
 
 NATIVE_MANIFEST_PATH = Path(
     os.getenv("NATIVE_MANIFEST_PATH", str(Path(__file__).resolve().parent / "native_reports_manifest.json"))
@@ -45,6 +51,24 @@ APP_VERSION = VERSION_FILE.read_text(encoding="utf-8").strip() if VERSION_FILE.i
 app = FastAPI(title="MMEX Web Viewer", version=APP_VERSION)
 app.mount("/static", StaticFiles(directory=str(Path(__file__).resolve().parent / "static")), name="static")
 templates = Jinja2Templates(directory="app/templates")
+
+
+def mount_webdav_if_enabled(target_app: FastAPI, storage_dir: Optional[Path] = None) -> None:
+    """Mount or unmount the guarded WebDAV ASGI app based on WEBDAV_ENABLE."""
+    mount_path = get_webdav_mount_path()
+    target_app.router.routes = [
+        r for r in target_app.router.routes if getattr(r, "name", None) != "webdav"
+    ]
+    if not is_webdav_enabled():
+        return
+    try:
+        dav_app = build_webdav_app(storage_dir=storage_dir)
+    except ValueError:
+        dav_app = FailClosedWebDAVASGI()
+    target_app.mount(mount_path, dav_app, name="webdav")
+
+
+mount_webdav_if_enabled(app)
 
 SESSIONS: Dict[str, Tuple[str, float]] = {}
 SESSION_TTL_SECONDS = 1800
@@ -83,6 +107,8 @@ def _current_status() -> Dict[str, Any]:
         "upload_enabled": _is_upload_enabled(),
         "max_upload_mb": _max_upload_mb(),
         "ini_file": get_mmex_ini_info(),
+        "webdav_enabled": is_webdav_enabled(),
+        "webdav_path": get_webdav_mount_path() if is_webdav_enabled() else None,
     }
 
 
