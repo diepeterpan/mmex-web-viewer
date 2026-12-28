@@ -1,4 +1,5 @@
 import json
+import math
 import re
 from collections import defaultdict
 from datetime import date
@@ -6,12 +7,14 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from app.date_ranges import load_checking_date_ranges
 from app.html_builder import format_currency
-from app.native_reports import _collect_category_subtree, _load_category_fullnames
+from app.native_reports import _CurrencyRateResolver, _collect_category_subtree, _load_category_fullnames
 from app.settings import (
     format_mmex_date,
+    load_asset_list_prefs,
     load_db_settings,
     load_journal_list_prefs,
     load_sched_list_prefs,
+    load_stock_list_prefs,
 )
 
 
@@ -198,6 +201,7 @@ _ACCOUNT_SECTIONS: List[Dict[str, Any]] = [
         "account_type": "Checking",
         "name": "Bank Accounts",
         "icon": "/static/icons/SAVINGS_NORMAL.svg",
+        "panel": "journal",
     },
     {
         "type_id": 2,  # mmNavigatorItem::TYPE_ID_CREDIT_CARD
@@ -206,6 +210,7 @@ _ACCOUNT_SECTIONS: List[Dict[str, Any]] = [
         "account_type": "Credit Card",
         "name": "Credit Card Accounts",
         "icon": "/static/icons/CC_NORMAL.svg",
+        "panel": "journal",
     },
     {
         "type_id": 0,  # mmNavigatorItem::TYPE_ID_CASH
@@ -214,6 +219,16 @@ _ACCOUNT_SECTIONS: List[Dict[str, Any]] = [
         "account_type": "Cash",
         "name": "Cash Accounts",
         "icon": "/static/icons/CASH_NORMAL.svg",
+        "panel": "journal",
+    },
+    {
+        "type_id": 3,  # mmNavigatorItem::TYPE_ID_LOAN
+        "group_id": -7,
+        "id": "loan-all",
+        "account_type": "Loan",
+        "name": "Loan Accounts",
+        "icon": "/static/icons/LOAN_ACC_NORMAL.svg",
+        "panel": "journal",
     },
     {
         "type_id": 4,  # mmNavigatorItem::TYPE_ID_TERM
@@ -222,6 +237,34 @@ _ACCOUNT_SECTIONS: List[Dict[str, Any]] = [
         "account_type": "Term",
         "name": "Term Accounts",
         "icon": "/static/icons/TERM_NORMAL.svg",
+        "panel": "journal",
+    },
+    {
+        "type_id": 5,  # mmNavigatorItem::TYPE_ID_INVESTMENT
+        "group_id": -9,
+        "id": "investment-all",
+        "account_type": "Investment",
+        "name": "Stock Portfolios",
+        "icon": "/static/icons/STOCKS_NORMAL.svg",
+        "panel": "stocks",
+    },
+    {
+        "type_id": 7,  # mmNavigatorItem::TYPE_ID_SHARES
+        "group_id": -11,
+        "id": "shares-all",
+        "account_type": "Shares",
+        "name": "Share Accounts",
+        "icon": "/static/icons/STOCKS_NORMAL.svg",
+        "panel": "journal",
+    },
+    {
+        "type_id": 6,  # mmNavigatorItem::TYPE_ID_ASSET
+        "group_id": -10,
+        "id": "assets-all",
+        "account_type": "Asset",
+        "name": "Assets",
+        "icon": "/static/icons/ASSET_NORMAL.svg",
+        "panel": "assets",
     },
 ]
 
@@ -275,6 +318,8 @@ def get_bank_accounts_payload(conn) -> Dict[str, Any]:
     cur = conn.cursor()
     view_mode = (settings.get("view_accounts") or "All").strip().lower()
     use_per_acct = bool(settings.get("use_per_account_filter", True))
+    hide_share_accounts = bool(settings.get("hide_share_accounts", False))
+    show_cash_ledger = bool(settings.get("show_navigator_cash_ledger", True))
     infotable = settings.get("infotable") or {}
 
     payees: List[Dict[str, Any]] = []
@@ -303,6 +348,7 @@ def get_bank_accounts_payload(conn) -> Dict[str, Any]:
     checking_ranges = load_checking_date_ranges(conn)
 
     accounts_by_type: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    share_accounts_by_name: Dict[str, Dict[str, Any]] = {}
     supported_types = tuple(_SECTION_BY_TYPE.keys())
     if _table_exists(cur, "ACCOUNTLIST_V1"):
         ph = ",".join("?" for _ in supported_types)
@@ -317,6 +363,8 @@ def get_bank_accounts_payload(conn) -> Dict[str, Any]:
         )
         for r in cur.fetchall():
             atype = str(r["ACCOUNTTYPE"] or "")
+            if atype == "Shares" and hide_share_accounts:
+                continue
             sec_meta = _SECTION_BY_TYPE.get(atype)
             if not sec_meta:
                 continue
@@ -329,29 +377,79 @@ def get_bank_accounts_payload(conn) -> Dict[str, Any]:
             if view_mode == "favorites" and not fav:
                 continue
             aid = int(r["ACCOUNTID"])
+            aname = str(r["ACCOUNTNAME"] or "")
             stmt_date = str(r["STATEMENTDATE"] or "")[:10]
             acct_ranges = load_checking_date_ranges(conn, stmt_date) if stmt_date else checking_ranges
-            accounts_by_type[atype].append(
-                {
-                    "id": aid,
-                    "name": str(r["ACCOUNTNAME"] or ""),
-                    "account_type": atype,
-                    "status": status,
-                    "icon": "/static/icons/ACCOUNT_CLOSED.svg" if status == "Closed" else sec_meta["icon"],
-                    "currency_id": int(r["CURRENCYID"] or -1),
-                    "credit_limit": float(r["CREDITLIMIT"] or 0),
-                    "favorite": fav,
-                    "statement_date": stmt_date,
-                    "saved_defaults": _extract_check_filter_defaults(
-                        infotable,
-                        aid,
-                        use_per_account_filter=use_per_acct,
-                        checking_ranges=acct_ranges,
-                        payee_id_by_name=payee_id_by_name,
-                        cat_id_by_fullname=cat_id_by_fullname,
-                    ),
-                }
+            acct_icon = "/static/icons/ACCOUNT_CLOSED.svg" if status == "Closed" else sec_meta["icon"]
+            acct_defaults = _extract_check_filter_defaults(
+                infotable,
+                aid,
+                use_per_account_filter=use_per_acct,
+                checking_ranges=acct_ranges,
+                payee_id_by_name=payee_id_by_name,
+                cat_id_by_fullname=cat_id_by_fullname,
             )
+            acct_entry = {
+                "id": aid,
+                "name": aname,
+                "account_type": atype,
+                "panel": "stocks" if atype == "Investment" else "journal",
+                "status": status,
+                "icon": acct_icon,
+                "currency_id": int(r["CURRENCYID"] or -1),
+                "credit_limit": float(r["CREDITLIMIT"] or 0),
+                "favorite": fav,
+                "statement_date": stmt_date,
+                "saved_defaults": acct_defaults,
+                "children": [],
+            }
+            if atype == "Shares" and aname:
+                share_accounts_by_name[aname.strip().lower()] = acct_entry
+            accounts_by_type[atype].append(acct_entry)
+
+    # Attach Cash Ledger + legacy linked Share account children to Investment accounts
+    if show_cash_ledger and accounts_by_type.get("Investment"):
+        stocks_by_acct: Dict[int, List[str]] = defaultdict(list)
+        if _table_exists(cur, "STOCK_V1"):
+            cur.execute("SELECT DISTINCT HELDAT, STOCKNAME FROM STOCK_V1 ORDER BY STOCKNAME COLLATE NOCASE")
+            for sr in cur.fetchall():
+                if sr["HELDAT"] is not None and sr["STOCKNAME"]:
+                    stocks_by_acct[int(sr["HELDAT"])].append(str(sr["STOCKNAME"]))
+        for inv_acct in accounts_by_type["Investment"]:
+            children: List[Dict[str, Any]] = [
+                {
+                    "id": inv_acct["id"],
+                    "target": str(inv_acct["id"]),
+                    "name": "Cash Ledger",
+                    "panel": "journal",
+                    "icon": inv_acct["icon"],
+                    "saved_defaults": inv_acct["saved_defaults"],
+                }
+            ]
+            seen_names = set()
+            for sname in stocks_by_acct.get(inv_acct["id"], []):
+                key = sname.strip().lower()
+                if key in seen_names:
+                    continue
+                seen_names.add(key)
+                sh_acct = share_accounts_by_name.get(key)
+                if sh_acct:
+                    children.append(
+                        {
+                            "id": sh_acct["id"],
+                            "target": str(sh_acct["id"]),
+                            "name": sname,
+                            "panel": "journal",
+                            "icon": inv_acct["icon"],
+                            "saved_defaults": sh_acct["saved_defaults"],
+                        }
+                    )
+            inv_acct["children"] = children
+
+    assets_count = 0
+    if _table_exists(cur, "ASSETS_V1"):
+        cur.execute("SELECT COUNT(*) FROM ASSETS_V1")
+        assets_count = int(cur.fetchone()[0] or 0)
 
     nav_sections = _resolve_navigator_sections(infotable)
     visible_sections: List[Dict[str, Any]] = []
@@ -365,6 +463,7 @@ def get_bank_accounts_payload(conn) -> Dict[str, Any]:
             "group_id": sec["group_id"],
             "name": sec["name"],
             "icon": sec["icon"],
+            "panel": sec.get("panel", "journal"),
             "saved_defaults": _extract_check_filter_defaults(
                 infotable,
                 sec["group_id"],
@@ -382,8 +481,11 @@ def get_bank_accounts_payload(conn) -> Dict[str, Any]:
                 "icon": sec_obj["icon"],
                 "saved_defaults": sec_obj["saved_defaults"],
             }
-        # Mirror mmFrame.cpp:1143-1150: hide empty or inactive account sections
-        if sec["active"] and sec_accounts:
+        # Mirror mmFrame.cpp:1141-1150 + show Assets when ASSETS_V1 has rows or Asset accounts exist
+        if sec["id"] == "shares-all" and hide_share_accounts:
+            continue
+        has_content = bool(sec_accounts) or (sec["id"] == "assets-all" and assets_count > 0)
+        if sec["active"] and has_content:
             visible_sections.append(sec_obj)
 
     # Resolve NAV_ENTRY_SCHEDULED_TRANSACTIONS (id=10 in mmNavigatorList.h)
@@ -428,6 +530,7 @@ def get_bank_accounts_payload(conn) -> Dict[str, Any]:
             "saved_defaults": {},
         },
         "accounts": accounts_by_type.get("Checking", []),
+        "stock_show_non_zero": bool(settings.get("stock_show_non_zero", False)),
         "lookups": {
             "payees": payees,
             "categories": categories,
@@ -1691,4 +1794,643 @@ def get_scheduled_transaction_detail(conn, bd_id: int) -> Optional[Dict[str, Any
         "tags": tags,
         "attachments": [],
         "custom_fields": custom_fields,
+    }
+
+
+def _compute_stock_realized_gain(conn, stock_id: int) -> float:
+    """Compute realized gain/loss for a stock holding matching StockModel::calculate_realized_gain."""
+    cur = conn.cursor()
+    if not (_table_exists(cur, "TRANSLINK_V1") and _table_exists(cur, "SHAREINFO_V1") and _table_exists(cur, "CHECKINGACCOUNT_V1")):
+        return 0.0
+    del_clause = "AND IFNULL(t.DELETEDTIME, '') = ''" if _has_deleted_col(cur) else ""
+    cur.execute(
+        f"""
+        SELECT t.TRANSID, substr(t.TRANSDATE, 1, 10) AS TDATE,
+               si.SHARENUMBER, si.SHAREPRICE, si.SHARECOMMISSION
+        FROM TRANSLINK_V1 tl
+        JOIN CHECKINGACCOUNT_V1 t ON t.TRANSID = tl.CHECKINGACCOUNTID
+        JOIN SHAREINFO_V1 si ON si.CHECKINGACCOUNTID = t.TRANSID
+        WHERE tl.LINKTYPE = 'Stock' AND tl.LINKRECORDID = ?
+          AND IFNULL(t.STATUS, '') != 'V' {del_clause}
+        ORDER BY substr(t.TRANSDATE, 1, 10) ASC, t.TRANSID ASC
+        """,
+        (stock_id,),
+    )
+    realized = 0.0
+    total_shares = 0.0
+    total_cost = 0.0
+    avg_price = 0.0
+    for r in cur.fetchall():
+        num = float(r["SHARENUMBER"] or 0.0)
+        price = float(r["SHAREPRICE"] or 0.0)
+        comm = float(r["SHARECOMMISSION"] or 0.0)
+        if num > 0:
+            total_shares += num
+            total_cost += num * price + comm
+            avg_price = (total_cost / total_shares) if total_shares > 0 else 0.0
+        elif num < 0:
+            sold = -num
+            realized += sold * (price - avg_price) - comm
+            total_shares += num
+            if total_shares <= 0:
+                total_shares = 0.0
+                total_cost = 0.0
+                avg_price = 0.0
+            else:
+                total_cost += num * avg_price
+    return realized
+
+
+def _has_deleted_col(cur) -> bool:
+    cur.execute("PRAGMA table_info(CHECKINGACCOUNT_V1)")
+    return any(str(r["name"]).upper() == "DELETEDTIME" for r in cur.fetchall())
+
+
+def _compute_investment_cash_balance(conn, account_id: Optional[int] = None) -> float:
+    """Compute Investment account(s) cash balance in base currency (or account currency if single)."""
+    cur = conn.cursor()
+    if not _table_exists(cur, "ACCOUNTLIST_V1"):
+        return 0.0
+    if account_id is not None:
+        cur.execute(
+            "SELECT ACCOUNTID, INITIALBAL, CURRENCYID FROM ACCOUNTLIST_V1 WHERE ACCOUNTID = ? AND ACCOUNTTYPE = 'Investment' LIMIT 1",
+            (account_id,),
+        )
+    else:
+        cur.execute(
+            "SELECT ACCOUNTID, INITIALBAL, CURRENCYID FROM ACCOUNTLIST_V1 WHERE ACCOUNTTYPE = 'Investment' AND STATUS = 'Open'"
+        )
+    accts = cur.fetchall()
+    if not accts:
+        return 0.0
+    del_clause = "AND IFNULL(DELETEDTIME, '') = ''" if _has_deleted_col(cur) else ""
+    rate_resolver = _CurrencyRateResolver(conn) if account_id is None else None
+    total_cash = 0.0
+    for a in accts:
+        aid = int(a["ACCOUNTID"])
+        bal = float(a["INITIALBAL"] or 0.0)
+        if _table_exists(cur, "CHECKINGACCOUNT_V1"):
+            cur.execute(
+                f"""
+                SELECT ACCOUNTID, TOACCOUNTID, TRANSCODE, TRANSAMOUNT, TOTRANSAMOUNT
+                FROM CHECKINGACCOUNT_V1
+                WHERE (ACCOUNTID = ? OR TOACCOUNTID = ?)
+                  AND IFNULL(STATUS, '') != 'V' {del_clause}
+                """,
+                (aid, aid),
+            )
+            for t in cur.fetchall():
+                tcode = str(t["TRANSCODE"] or "")
+                amt = float(t["TRANSAMOUNT"] or 0.0)
+                to_amt = float(t["TOTRANSAMOUNT"] or amt)
+                if tcode == "Deposit":
+                    bal += amt
+                elif tcode == "Withdrawal":
+                    bal -= amt
+                elif tcode == "Transfer":
+                    if int(t["ACCOUNTID"]) == aid:
+                        bal -= amt
+                    if t["TOACCOUNTID"] is not None and int(t["TOACCOUNTID"]) == aid:
+                        bal += to_amt
+        if rate_resolver is not None:
+            bal *= rate_resolver.get_rate(int(a["CURRENCYID"] or -1), date.today().isoformat())
+        total_cash += bal
+    return total_cash
+
+
+def _format_shares(val: float) -> str:
+    if abs(val - round(val)) < 1e-9:
+        return f"{int(round(val))}"
+    return f"{val:.4f}".rstrip("0").rstrip(".")
+
+
+def get_stock_holdings(
+    conn,
+    account_id: Optional[int] = None,
+    show_non_zero: Optional[bool] = None,
+    search: str = "",
+    sort_col: Optional[int] = None,
+    sort_asc: Optional[bool] = None,
+) -> Optional[Dict[str, Any]]:
+    """Return read-only StockPanel data matching MMEX StockPanel / StockList."""
+    cur = conn.cursor()
+    settings = load_db_settings(conn)
+    date_fmt = settings["date_format"]
+    base_cur = settings.get("base_currency") or {}
+    prefs = load_stock_list_prefs(conn)
+
+    if show_non_zero is None:
+        show_non_zero = bool(settings.get("stock_show_non_zero", False))
+
+    acct_row = None
+    header_title = "Stock Portfolios"
+    header_cur = base_cur
+    if account_id is not None:
+        if not _table_exists(cur, "ACCOUNTLIST_V1"):
+            return None
+        cur.execute(
+            """
+            SELECT a.ACCOUNTID, a.ACCOUNTNAME, a.ACCOUNTTYPE, a.CURRENCYID,
+                   c.PFX_SYMBOL, c.SFX_SYMBOL, c.DECIMAL_POINT, c.GROUP_SEPARATOR, c.SCALE, c.CURRENCY_SYMBOL
+            FROM ACCOUNTLIST_V1 a
+            LEFT JOIN CURRENCYFORMATS_V1 c ON a.CURRENCYID = c.CURRENCYID
+            WHERE a.ACCOUNTID = ? AND a.ACCOUNTTYPE = 'Investment'
+            LIMIT 1
+            """,
+            (account_id,),
+        )
+        acct_row = cur.fetchone()
+        if not acct_row:
+            return None
+        header_title = str(acct_row["ACCOUNTNAME"] or "Stock Portfolio")
+        if acct_row["SCALE"] is not None:
+            header_cur = {k: acct_row[k] for k in ("PFX_SYMBOL", "SFX_SYMBOL", "DECIMAL_POINT", "GROUP_SEPARATOR", "SCALE", "CURRENCY_SYMBOL")}
+
+    last_hist_date: Dict[str, str] = {}
+    if _table_exists(cur, "STOCKHISTORY_V1"):
+        cur.execute("SELECT SYMBOL, MAX(substr(DATE, 1, 10)) AS LASTDATE FROM STOCKHISTORY_V1 GROUP BY SYMBOL")
+        for hr in cur.fetchall():
+            if hr["SYMBOL"] and hr["LASTDATE"]:
+                last_hist_date[str(hr["SYMBOL"])] = str(hr["LASTDATE"])
+
+    rows: List[Dict[str, Any]] = []
+    rate_resolver = _CurrencyRateResolver(conn)
+    today_iso = date.today().isoformat()
+    total_invested = 0.0
+    total_market = 0.0
+
+    if _table_exists(cur, "STOCK_V1"):
+        where = "WHERE s.HELDAT = ?" if account_id is not None else "WHERE 1=1"
+        params: Tuple[Any, ...] = (account_id,) if account_id is not None else ()
+        cur.execute(
+            f"""
+            SELECT s.STOCKID, s.HELDAT, s.PURCHASEDATE, s.STOCKNAME, s.SYMBOL,
+                   s.NUMSHARES, s.PURCHASEPRICE, s.NOTES, s.CURRENTPRICE, s.VALUE, s.COMMISSION,
+                   a.ACCOUNTNAME, a.CURRENCYID,
+                   c.PFX_SYMBOL, c.SFX_SYMBOL, c.DECIMAL_POINT, c.GROUP_SEPARATOR, c.SCALE, c.CURRENCY_SYMBOL
+            FROM STOCK_V1 s
+            LEFT JOIN ACCOUNTLIST_V1 a ON s.HELDAT = a.ACCOUNTID
+            LEFT JOIN CURRENCYFORMATS_V1 c ON a.CURRENCYID = c.CURRENCYID
+            {where}
+            ORDER BY s.PURCHASEDATE ASC, s.STOCKID ASC
+            """,
+            params,
+        )
+        q = (search or "").strip().lower()
+        for r in cur.fetchall():
+            sid = int(r["STOCKID"])
+            shares = float(r["NUMSHARES"] or 0.0)
+            if show_non_zero and abs(shares) < 1e-9:
+                continue
+            name = str(r["STOCKNAME"] or "")
+            symbol = str(r["SYMBOL"] or "")
+            notes = str(r["NOTES"] or "").replace("\n", " ")
+            if q and q not in name.lower() and q not in symbol.lower() and q not in notes.lower():
+                continue
+
+            p_date = str(r["PURCHASEDATE"] or "")[:10]
+            avg_price = float(r["PURCHASEPRICE"] or 0.0)
+            comm = float(r["COMMISSION"] or 0.0)
+            total_cost = float(r["VALUE"]) if r["VALUE"] is not None else (shares * avg_price + comm)
+            curr_price = float(r["CURRENTPRICE"] or 0.0)
+            curr_val = shares * curr_price
+            unrealized = curr_val - total_cost
+            realized = _compute_stock_realized_gain(conn, sid)
+            price_date = last_hist_date.get(symbol, p_date)
+
+            row_cur = (
+                {k: r[k] for k in ("PFX_SYMBOL", "SFX_SYMBOL", "DECIMAL_POINT", "GROUP_SEPARATOR", "SCALE", "CURRENCY_SYMBOL")}
+                if r["SCALE"] is not None
+                else base_cur
+            )
+            cur_sym = str(row_cur.get("CURRENCY_SYMBOL") or "")
+
+            conv = 1.0 if account_id is not None else rate_resolver.get_rate(int(r["CURRENCYID"] or -1), today_iso)
+            total_invested += total_cost * conv
+            total_market += curr_val * conv
+
+            row_cur_4 = dict(row_cur)
+            row_cur_4["SCALE"] = 10000
+            icon_url = ""
+            if unrealized > 1e-9:
+                icon_url = "/static/icons/PROFIT.svg"
+            elif unrealized < -1e-9:
+                icon_url = "/static/icons/LOSS.svg"
+
+            rows.append(
+                {
+                    "id": sid,
+                    "account_id": int(r["HELDAT"] or -1),
+                    "account_name": str(r["ACCOUNTNAME"] or ""),
+                    "icon_url": icon_url,
+                    "is_loss": unrealized < -1e-9,
+                    "date": format_mmex_date(p_date, date_fmt),
+                    "date_iso": p_date,
+                    "name": name,
+                    "symbol": symbol,
+                    "number": _format_shares(shares),
+                    "price": format_currency(avg_price, row_cur_4, with_symbol=True),
+                    "value": format_currency(total_cost, row_cur, with_symbol=True),
+                    "real_gain_loss": format_currency(realized, row_cur, with_symbol=True),
+                    "gain_loss": format_currency(unrealized, row_cur, with_symbol=True),
+                    "current": format_currency(curr_price, row_cur_4, with_symbol=True),
+                    "currvalue": format_currency(curr_val, row_cur, with_symbol=True),
+                    "pricedate": format_mmex_date(price_date, date_fmt),
+                    "pricedate_iso": price_date,
+                    "commission": format_currency(comm, row_cur, with_symbol=True),
+                    "notes": notes,
+                    "currency": cur_sym,
+                    "_sort": {
+                        1: sid,
+                        2: p_date,
+                        3: name.lower(),
+                        4: symbol.lower(),
+                        5: shares,
+                        6: avg_price,
+                        7: total_cost,
+                        8: realized,
+                        9: unrealized,
+                        10: curr_price,
+                        11: curr_val,
+                        12: price_date,
+                        13: comm,
+                        14: notes.lower(),
+                        15: cur_sym.lower(),
+                    },
+                }
+            )
+
+    eff_sort_col = sort_col if sort_col is not None else (prefs["sort_col_ids"][0] if prefs["sort_col_ids"] else 2)
+    eff_sort_asc = sort_asc if sort_asc is not None else (prefs["sort_asc"][0] if prefs["sort_asc"] else True)
+    rows.sort(key=lambda x: (x["_sort"].get(eff_sort_col, x["id"]), x["id"]), reverse=not eff_sort_asc)
+    for row in rows:
+        row.pop("_sort", None)
+
+    cash_balance = _compute_investment_cash_balance(conn, account_id=account_id)
+    diff = total_market - total_invested
+    is_loss = total_market < total_invested
+    diff_abs = abs(diff)
+    diff_pct = (
+        ((total_market / total_invested) * 100.0 - 100.0) if total_market >= total_invested
+        else -(total_market / total_invested * 100.0 - 100.0)
+    ) if total_invested > 0 else 0.0
+
+    return {
+        "title": header_title,
+        "account_id": account_id,
+        "show_non_zero": bool(show_non_zero),
+        "columns": prefs["columns"],
+        "sort_col": eff_sort_col,
+        "sort_asc": eff_sort_asc,
+        "header": {
+            "has_cash": abs(cash_balance) > 1e-9,
+            "total_str": format_currency(total_market + cash_balance, header_cur, with_symbol=True),
+            "cash_balance_str": format_currency(cash_balance, header_cur, with_symbol=True),
+            "market_value_str": format_currency(total_market, header_cur, with_symbol=True),
+            "invested_str": format_currency(total_invested, header_cur, with_symbol=True),
+            "gain_label": ("Loss" if is_loss else "Gain") if total_invested > 0 else "",
+            "gain_str": format_currency(diff_abs, header_cur, with_symbol=True) if total_invested > 0 else "",
+            "gain_pct_str": f"{diff_pct:.2f}%" if total_invested > 0 else "",
+            "is_loss": is_loss and total_invested > 0,
+        },
+        "rows": rows,
+        "total_count": len(rows),
+    }
+
+
+def get_stock_detail(conn, stock_id: int) -> Optional[Dict[str, Any]]:
+    """Return read-only StockDialog fields and linked trade history."""
+    cur = conn.cursor()
+    if not _table_exists(cur, "STOCK_V1"):
+        return None
+    cur.execute(
+        """
+        SELECT s.*, a.ACCOUNTNAME, a.CURRENCYID,
+               c.PFX_SYMBOL, c.SFX_SYMBOL, c.DECIMAL_POINT, c.GROUP_SEPARATOR, c.SCALE, c.CURRENCY_SYMBOL
+        FROM STOCK_V1 s
+        LEFT JOIN ACCOUNTLIST_V1 a ON s.HELDAT = a.ACCOUNTID
+        LEFT JOIN CURRENCYFORMATS_V1 c ON a.CURRENCYID = c.CURRENCYID
+        WHERE s.STOCKID = ?
+        LIMIT 1
+        """,
+        (stock_id,),
+    )
+    r = cur.fetchone()
+    if not r:
+        return None
+    settings = load_db_settings(conn)
+    date_fmt = settings["date_format"]
+    row_cur = (
+        {k: r[k] for k in ("PFX_SYMBOL", "SFX_SYMBOL", "DECIMAL_POINT", "GROUP_SEPARATOR", "SCALE", "CURRENCY_SYMBOL")}
+        if r["SCALE"] is not None
+        else (settings.get("base_currency") or {})
+    )
+    row_cur_4 = dict(row_cur)
+    row_cur_4["SCALE"] = 10000
+
+    p_date = str(r["PURCHASEDATE"] or "")[:10]
+    shares = float(r["NUMSHARES"] or 0.0)
+    p_price = float(r["PURCHASEPRICE"] or 0.0)
+    comm = float(r["COMMISSION"] or 0.0)
+    val = float(r["VALUE"]) if r["VALUE"] is not None else (shares * p_price + comm)
+    c_price = float(r["CURRENTPRICE"] or 0.0)
+    c_val = shares * c_price
+    unrealized = c_val - val
+    realized = _compute_stock_realized_gain(conn, stock_id)
+
+    price_date = p_date
+    if _table_exists(cur, "STOCKHISTORY_V1") and r["SYMBOL"]:
+        cur.execute(
+            "SELECT MAX(substr(DATE, 1, 10)) AS LASTDATE FROM STOCKHISTORY_V1 WHERE SYMBOL = ?",
+            (str(r["SYMBOL"]),),
+        )
+        hr = cur.fetchone()
+        if hr and hr["LASTDATE"]:
+            price_date = str(hr["LASTDATE"])
+
+    trades: List[Dict[str, Any]] = []
+    if _table_exists(cur, "TRANSLINK_V1") and _table_exists(cur, "SHAREINFO_V1") and _table_exists(cur, "CHECKINGACCOUNT_V1"):
+        del_clause = "AND IFNULL(t.DELETEDTIME, '') = ''" if _has_deleted_col(cur) else ""
+        cur.execute(
+            f"""
+            SELECT t.TRANSID, substr(t.TRANSDATE, 1, 10) AS TDATE, t.TRANSCODE,
+                   si.SHARENUMBER, si.SHAREPRICE, si.SHARECOMMISSION, si.SHARELOT
+            FROM TRANSLINK_V1 tl
+            JOIN CHECKINGACCOUNT_V1 t ON t.TRANSID = tl.CHECKINGACCOUNTID
+            JOIN SHAREINFO_V1 si ON si.CHECKINGACCOUNTID = t.TRANSID
+            WHERE tl.LINKTYPE = 'Stock' AND tl.LINKRECORDID = ? {del_clause}
+            ORDER BY substr(t.TRANSDATE, 1, 10) ASC, t.TRANSID ASC
+            """,
+            (stock_id,),
+        )
+        for tr in cur.fetchall():
+            sh_num = float(tr["SHARENUMBER"] or 0.0)
+            sh_price = float(tr["SHAREPRICE"] or 0.0)
+            sh_comm = float(tr["SHARECOMMISSION"] or 0.0)
+            if sh_num <= 0 and sh_price <= 0 and abs(sh_num) < 1e-9:
+                continue
+            tcode = str(tr["TRANSCODE"] or "")
+            trade_type = "Buy" if sh_num > 0 or tcode == "Withdrawal" else "Sell"
+            total = abs(sh_num) * sh_price + sh_comm
+            trades.append(
+                {
+                    "id": int(tr["TRANSID"]),
+                    "date": format_mmex_date(str(tr["TDATE"] or "")[:10], date_fmt),
+                    "lot": str(tr["SHARELOT"] or ""),
+                    "shares": _format_shares(sh_num),
+                    "trade_type": trade_type,
+                    "price": format_currency(sh_price, row_cur_4, with_symbol=True),
+                    "commission": format_currency(sh_comm, row_cur, with_symbol=True),
+                    "total": format_currency(total, row_cur, with_symbol=True),
+                }
+            )
+
+    return {
+        "id": stock_id,
+        "account_name": str(r["ACCOUNTNAME"] or ""),
+        "name": str(r["STOCKNAME"] or ""),
+        "symbol": str(r["SYMBOL"] or ""),
+        "purchase_date": format_mmex_date(p_date, date_fmt),
+        "shares": _format_shares(shares),
+        "purchase_price": format_currency(p_price, row_cur_4, with_symbol=True),
+        "current_price": format_currency(c_price, row_cur_4, with_symbol=True),
+        "price_date": format_mmex_date(price_date, date_fmt),
+        "commission": format_currency(comm, row_cur, with_symbol=True),
+        "total_cost": format_currency(val, row_cur, with_symbol=True),
+        "current_value": format_currency(c_val, row_cur, with_symbol=True),
+        "unrealized_gain": format_currency(unrealized, row_cur, with_symbol=True),
+        "realized_gain": format_currency(realized, row_cur, with_symbol=True),
+        "is_loss": unrealized < -1e-9,
+        "notes": str(r["NOTES"] or ""),
+        "trades": trades,
+    }
+
+
+def _compute_asset_pair(conn, asset_row, rate_resolver: _CurrencyRateResolver) -> Tuple[float, float]:
+    """Compute (initial_value, current_value) matching AssetModel::get_data_value."""
+    cur = conn.cursor()
+    today_d = date.today()
+    today_iso = today_d.isoformat()
+    change_type = str(asset_row["VALUECHANGE"] or "None")
+    change_mode = str(asset_row["VALUECHANGEMODE"] or "Percentage")
+    rate_val = float(asset_row["VALUECHANGERATE"] or 0.0)
+    sdate_str = str(asset_row["STARTDATE"] or "")[:10]
+    try:
+        start_d = date.fromisoformat(sdate_str)
+    except ValueError:
+        start_d = today_d
+
+    def _apply_change(val: float, from_d: date, to_d: date) -> float:
+        days = (to_d - from_d).days
+        if days <= 0 or change_type == "None" or abs(rate_val) < 1e-12:
+            return val
+        if change_mode == "Linear":
+            delta = rate_val * (days / 365.0)
+            return val + delta if change_type == "Appreciates" else max(0.0, val - delta)
+        daily_rate = rate_val / 36500.0
+        if change_type == "Appreciates":
+            return val * math.exp(daily_rate * days)
+        if change_type == "Depreciates":
+            return val * math.exp(-daily_rate * days)
+        return val
+
+    linked_rows = []
+    if _table_exists(cur, "TRANSLINK_V1") and _table_exists(cur, "CHECKINGACCOUNT_V1"):
+        del_clause = "AND IFNULL(t.DELETEDTIME, '') = ''" if _has_deleted_col(cur) else ""
+        cur.execute(
+            f"""
+            SELECT t.TRANSID, t.ACCOUNTID, t.TOACCOUNTID, t.TRANSCODE, t.TRANSAMOUNT, t.TOTRANSAMOUNT,
+                   substr(t.TRANSDATE, 1, 10) AS TDATE, a.CURRENCYID AS ACUR
+            FROM TRANSLINK_V1 tl
+            JOIN CHECKINGACCOUNT_V1 t ON t.TRANSID = tl.CHECKINGACCOUNTID
+            LEFT JOIN ACCOUNTLIST_V1 a ON a.ACCOUNTID = t.ACCOUNTID
+            WHERE tl.LINKTYPE = 'Asset' AND tl.LINKRECORDID = ?
+              AND IFNULL(t.STATUS, '') != 'V' {del_clause}
+              AND substr(t.TRANSDATE, 1, 10) <= ?
+            ORDER BY substr(t.TRANSDATE, 1, 10) ASC, t.TRANSID ASC
+            """,
+            (int(asset_row["ASSETID"]), today_iso),
+        )
+        linked_rows = cur.fetchall()
+
+    if not linked_rows:
+        init_v = float(asset_row["VALUE"] or 0.0)
+        return init_v, _apply_change(init_v, start_d, today_d)
+
+    init_v = 0.0
+    curr_v = 0.0
+    last_d: Optional[date] = None
+    for lr in linked_rows:
+        td_str = str(lr["TDATE"] or "")[:10]
+        try:
+            td = date.fromisoformat(td_str)
+        except ValueError:
+            td = today_d
+        tcode = str(lr["TRANSCODE"] or "")
+        amt = float(lr["TRANSAMOUNT"] or 0.0)
+        acct_flow = amt if tcode == "Deposit" else (-amt if tcode in ("Withdrawal", "Transfer") else 0.0)
+        c_rate = rate_resolver.get_rate(int(lr["ACUR"] or -1), td_str)
+        base_amt = -(acct_flow * c_rate)
+        if last_d is None:
+            last_d = td
+        elif last_d < td:
+            curr_v = _apply_change(curr_v, last_d, td)
+            last_d = td
+        if base_amt >= 0:
+            init_v += base_amt
+        else:
+            unrealized = curr_v - init_v
+            init_v += min(unrealized + base_amt, 0.0)
+        curr_v += base_amt
+        if tcode == "Transfer" and lr["TOACCOUNTID"] is not None and int(lr["ACCOUNTID"]) == int(lr["TOACCOUNTID"]):
+            curr_v = float(lr["TOTRANSAMOUNT"] or amt)
+    if last_d is not None:
+        curr_v = _apply_change(curr_v, last_d, today_d)
+    return init_v, curr_v
+
+
+def get_assets(
+    conn,
+    asset_type: str = "All",
+    search: str = "",
+    sort_col: Optional[int] = None,
+    sort_asc: Optional[bool] = None,
+) -> Dict[str, Any]:
+    """Return read-only AssetPanel data matching MMEX AssetPanel / AssetList."""
+    cur = conn.cursor()
+    settings = load_db_settings(conn)
+    date_fmt = settings["date_format"]
+    base_cur = settings.get("base_currency") or {}
+    prefs = load_asset_list_prefs(conn)
+    rate_resolver = _CurrencyRateResolver(conn)
+
+    asset_types: List[str] = ["All"]
+    rows: List[Dict[str, Any]] = []
+    total_init = 0.0
+    total_curr = 0.0
+
+    if _table_exists(cur, "ASSETS_V1"):
+        cur.execute("SELECT DISTINCT ASSETTYPE FROM ASSETS_V1 WHERE IFNULL(ASSETTYPE, '') != '' ORDER BY ASSETTYPE COLLATE NOCASE")
+        for tr in cur.fetchall():
+            asset_types.append(str(tr["ASSETTYPE"]))
+
+        cur.execute("SELECT * FROM ASSETS_V1 ORDER BY STARTDATE ASC, ASSETID ASC")
+        q = (search or "").strip().lower()
+        t_filter = (asset_type or "All").strip()
+        for r in cur.fetchall():
+            atype = str(r["ASSETTYPE"] or "")
+            if t_filter != "All" and atype.lower() != t_filter.lower():
+                continue
+            name = str(r["ASSETNAME"] or "")
+            notes = str(r["NOTES"] or "").replace("\n", " ")
+            if q and q not in name.lower() and q not in atype.lower() and q not in notes.lower():
+                continue
+            aid = int(r["ASSETID"])
+            sdate = str(r["STARTDATE"] or "")[:10]
+            init_v, curr_v = _compute_asset_pair(conn, r, rate_resolver)
+            total_init += init_v
+            total_curr += curr_v
+
+            rows.append(
+                {
+                    "id": aid,
+                    "icon_url": "/static/icons/ASSET_NORMAL.svg",
+                    "name": name,
+                    "date": format_mmex_date(sdate, date_fmt),
+                    "date_iso": sdate,
+                    "type": atype,
+                    "value_initial": format_currency(init_v, base_cur, with_symbol=True),
+                    "value_current": format_currency(curr_v, base_cur, with_symbol=True),
+                    "notes": notes,
+                    "_sort": {
+                        1: aid,
+                        2: name.lower(),
+                        3: sdate,
+                        4: atype.lower(),
+                        5: init_v,
+                        6: curr_v,
+                        7: notes.lower(),
+                    },
+                }
+            )
+
+    eff_sort_col = sort_col if sort_col is not None else (prefs["sort_col_ids"][0] if prefs["sort_col_ids"] else 3)
+    eff_sort_asc = sort_asc if sort_asc is not None else (prefs["sort_asc"][0] if prefs["sort_asc"] else True)
+    rows.sort(key=lambda x: (x["_sort"].get(eff_sort_col, x["id"]), x["id"]), reverse=not eff_sort_asc)
+    for row in rows:
+        row.pop("_sort", None)
+
+    return {
+        "title": "Assets",
+        "asset_type": asset_type or "All",
+        "asset_types": asset_types,
+        "columns": prefs["columns"],
+        "sort_col": eff_sort_col,
+        "sort_asc": eff_sort_asc,
+        "header": {
+            "total_str": format_currency(total_curr, base_cur, with_symbol=True),
+            "initial_str": format_currency(total_init, base_cur, with_symbol=True),
+        },
+        "rows": rows,
+        "total_count": len(rows),
+    }
+
+
+def get_asset_detail(conn, asset_id: int) -> Optional[Dict[str, Any]]:
+    """Return read-only AssetDialog fields and linked asset transactions."""
+    cur = conn.cursor()
+    if not _table_exists(cur, "ASSETS_V1"):
+        return None
+    cur.execute("SELECT * FROM ASSETS_V1 WHERE ASSETID = ? LIMIT 1", (asset_id,))
+    r = cur.fetchone()
+    if not r:
+        return None
+    settings = load_db_settings(conn)
+    date_fmt = settings["date_format"]
+    base_cur = settings.get("base_currency") or {}
+    rate_resolver = _CurrencyRateResolver(conn)
+    init_v, curr_v = _compute_asset_pair(conn, r, rate_resolver)
+    sdate = str(r["STARTDATE"] or "")[:10]
+
+    transactions: List[Dict[str, Any]] = []
+    if _table_exists(cur, "TRANSLINK_V1") and _table_exists(cur, "CHECKINGACCOUNT_V1"):
+        del_clause = "AND IFNULL(t.DELETEDTIME, '') = ''" if _has_deleted_col(cur) else ""
+        cur.execute(
+            f"""
+            SELECT t.TRANSID, substr(t.TRANSDATE, 1, 10) AS TDATE, t.TRANSCODE, t.TRANSAMOUNT,
+                   a.ACCOUNTNAME
+            FROM TRANSLINK_V1 tl
+            JOIN CHECKINGACCOUNT_V1 t ON t.TRANSID = tl.CHECKINGACCOUNTID
+            LEFT JOIN ACCOUNTLIST_V1 a ON a.ACCOUNTID = t.ACCOUNTID
+            WHERE tl.LINKTYPE = 'Asset' AND tl.LINKRECORDID = ? {del_clause}
+            ORDER BY substr(t.TRANSDATE, 1, 10) ASC, t.TRANSID ASC
+            """,
+            (asset_id,),
+        )
+        for tr in cur.fetchall():
+            tcode = str(tr["TRANSCODE"] or "")
+            trade_type = "Buy" if tcode == "Withdrawal" else ("Sell" if tcode == "Deposit" else tcode)
+            transactions.append(
+                {
+                    "id": int(tr["TRANSID"]),
+                    "account": str(tr["ACCOUNTNAME"] or ""),
+                    "date": format_mmex_date(str(tr["TDATE"] or "")[:10], date_fmt),
+                    "trade_type": trade_type,
+                    "value": format_currency(float(tr["TRANSAMOUNT"] or 0.0), base_cur, with_symbol=True),
+                }
+            )
+
+    return {
+        "id": asset_id,
+        "name": str(r["ASSETNAME"] or ""),
+        "start_date": format_mmex_date(sdate, date_fmt),
+        "asset_type": str(r["ASSETTYPE"] or ""),
+        "status": str(r["ASSETSTATUS"] or "Open"),
+        "value_change": str(r["VALUECHANGE"] or "None"),
+        "value_change_mode": str(r["VALUECHANGEMODE"] or "Percentage"),
+        "value_change_rate": f"{float(r['VALUECHANGERATE'] or 0.0):.2f}",
+        "initial_value": format_currency(init_v, base_cur, with_symbol=True),
+        "current_value": format_currency(curr_v, base_cur, with_symbol=True),
+        "notes": str(r["NOTES"] or ""),
+        "transactions": transactions,
     }

@@ -236,7 +236,9 @@
     @media (max-width: 720px) { .trx-sched-grid { grid-template-columns: 1fr; } }
     .trx-sched-checks { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; font-size: 13px; color: #1e293b; }
     .trx-sched-checks label { display: inline-flex; align-items: center; gap: 6px; }
-    #sched-view { display: none; flex: 1; flex-direction: column; min-height: 0; background: #fff; }
+    #sched-view, #stock-view, #asset-view { display: none; flex: 1; flex-direction: column; min-height: 0; background: #fff; }
+    .stock-loss-text { color: #b91c1c; }
+    .stock-filter-select { padding: 5px 8px; border: 1px solid #cbd5e1; border-radius: 6px; background: #fff; color: #1e293b; font-size: 13px; font-family: inherit; }
     .sched-infobar { display: flex; flex-direction: column; gap: 2px; padding: 7px 14px; background: #f8fafc; border-top: 1px solid #e2e8f0; font-size: 12px; color: #475569; min-height: 44px; }
     .sched-infobar strong { color: #0f172a; }
     .mmex-modal-head { display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; background: #0f172a; color: #fff; border-bottom: 3px solid var(--mmex-green); }
@@ -536,6 +538,71 @@
           <div id="sched-info-notes"></div>
         </div>
       </div>
+
+      <div id="stock-view">
+        <div class="acct-header">
+          <h3 id="stock-view-title">Stock Portfolios</h3>
+          <div class="acct-balances" id="stock-view-summary"></div>
+        </div>
+        <div class="acct-toolbar">
+          <label>Filter:
+            <select id="stock-filter-mode" class="stock-filter-select" onchange="onStockFilterChanged()">
+              <option value="all">All</option>
+              <option value="nonzero">Non-Zero</option>
+            </select>
+          </label>
+          <label>Name:
+            <input type="search" id="stock-search-input" placeholder="Search company or symbol..." oninput="onStockSearchInput()" onkeydown="if (event.key === 'Enter') loadStockHoldings()">
+          </label>
+          <button type="button" id="stock-clear-btn" class="acct-icon-btn" title="Clear Search" onclick="clearStockSearch()">
+            <img src="/static/icons/CLEAR.svg" alt=""> Clear
+          </button>
+          <span id="stock-sort-badge" class="acct-sort-badge">Sorted by: *Date ▲</span>
+          <button type="button" id="stock-view-btn" class="acct-icon-btn" disabled onclick="viewSelectedStock()">View</button>
+        </div>
+        <div class="acct-grid-wrap" id="stock-grid-wrap">
+          <table class="acct-table" id="stock-table">
+            <thead id="stock-thead"></thead>
+            <tbody id="stock-tbody"></tbody>
+          </table>
+        </div>
+        <div class="sched-infobar" id="stock-infobar">
+          <div><strong id="stock-info-title"></strong></div>
+          <div id="stock-info-notes"></div>
+        </div>
+      </div>
+
+      <div id="asset-view">
+        <div class="acct-header">
+          <h3 id="asset-view-title">Assets</h3>
+          <div class="acct-balances" id="asset-view-summary"></div>
+        </div>
+        <div class="acct-toolbar">
+          <label>Type:
+            <select id="asset-type-filter" class="stock-filter-select" onchange="loadAssets()">
+              <option value="All">All</option>
+            </select>
+          </label>
+          <label>Search:
+            <input type="search" id="asset-search-input" placeholder="Search assets..." oninput="onAssetSearchInput()" onkeydown="if (event.key === 'Enter') loadAssets()">
+          </label>
+          <button type="button" id="asset-clear-btn" class="acct-icon-btn" title="Clear Search" onclick="clearAssetSearch()">
+            <img src="/static/icons/CLEAR.svg" alt=""> Clear
+          </button>
+          <span id="asset-sort-badge" class="acct-sort-badge">Sorted by: Date ▲</span>
+          <button type="button" id="asset-view-btn" class="acct-icon-btn" disabled onclick="viewSelectedAsset()">View</button>
+        </div>
+        <div class="acct-grid-wrap" id="asset-grid-wrap">
+          <table class="acct-table" id="asset-table">
+            <thead id="asset-thead"></thead>
+            <tbody id="asset-tbody"></tbody>
+          </table>
+        </div>
+        <div class="sched-infobar" id="asset-infobar">
+          <div><strong id="asset-info-title"></strong></div>
+          <div id="asset-info-notes"></div>
+        </div>
+      </div>
     </main>
   </div>
 
@@ -788,26 +855,46 @@
       if (veil) veil.classList.remove('open');
     }
 
-    function showReportPane() {
+    function hideAllMainPanes() {
       document.getElementById('account-view').style.display = 'none';
       document.getElementById('sched-view').style.display = 'none';
+      document.getElementById('stock-view').style.display = 'none';
+      document.getElementById('asset-view').style.display = 'none';
+    }
+
+    function showReportPane() {
+      hideAllMainPanes();
       const hasParams = Array.isArray(activeReportParams) && activeReportParams.length > 0;
       document.getElementById('report-toolbar').style.display = hasParams ? 'flex' : 'none';
       document.getElementById('report-frame').style.display = 'block';
     }
 
     function showAccountPane() {
+      hideAllMainPanes();
       document.getElementById('report-toolbar').style.display = 'none';
       document.getElementById('report-frame').style.display = 'none';
-      document.getElementById('sched-view').style.display = 'none';
       document.getElementById('account-view').style.display = 'flex';
     }
 
     function showSchedPane() {
+      hideAllMainPanes();
       document.getElementById('report-toolbar').style.display = 'none';
       document.getElementById('report-frame').style.display = 'none';
-      document.getElementById('account-view').style.display = 'none';
       document.getElementById('sched-view').style.display = 'flex';
+    }
+
+    function showStockPane() {
+      hideAllMainPanes();
+      document.getElementById('report-toolbar').style.display = 'none';
+      document.getElementById('report-frame').style.display = 'none';
+      document.getElementById('stock-view').style.display = 'flex';
+    }
+
+    function showAssetPane() {
+      hideAllMainPanes();
+      document.getElementById('report-toolbar').style.display = 'none';
+      document.getElementById('report-frame').style.display = 'none';
+      document.getElementById('asset-view').style.display = 'flex';
     }
 
     function refreshActiveReport() {
@@ -1560,6 +1647,7 @@
             };
             sidebar.appendChild(schedBtn);
           }
+          stockState.defaultNonZero = !!bankData.stock_show_non_zero;
           const sections = Array.isArray(bankData.sections)
             ? bankData.sections
             : (bankData.accounts && bankData.accounts.length > 0
@@ -1567,7 +1655,7 @@
                 : []);
           sections.forEach(sec => {
             const secAccts = sec.accounts || [];
-            if (secAccts.length === 0) return;
+            if (secAccts.length === 0 && sec.panel !== 'assets') return;
             const { det: secRoot, childrenBox: secBody } = createRootDetails(
               sec.name,
               sec.icon,
@@ -1583,26 +1671,77 @@
                 e.stopPropagation();
                 clearSidebarActive();
                 sum.classList.add('active');
-                selectAccountView(sec.id, sec.saved_defaults || {});
+                if (sec.panel === 'stocks') {
+                  selectStockView(null, sec.name);
+                } else if (sec.panel === 'assets') {
+                  selectAssetView(sec.name);
+                } else {
+                  selectAccountView(sec.id, sec.saved_defaults || {});
+                }
                 document.getElementById('sidebar').classList.remove('open');
               };
             }
             secAccts.forEach(acc => {
-              const btn = document.createElement('button');
-              btn.className = 'nav-item';
-              btn.dataset.search = `${sec.name} ${acc.name}`.toLowerCase();
-              btn.appendChild(createChevronSpacer());
-              btn.appendChild(createIconImg(acc.icon));
-              const sp = document.createElement('span');
-              sp.textContent = acc.name;
-              btn.appendChild(sp);
-              btn.onclick = () => {
-                clearSidebarActive();
-                btn.classList.add('active');
-                selectAccountView(String(acc.id), acc.saved_defaults || {});
-                document.getElementById('sidebar').classList.remove('open');
-              };
-              secBody.appendChild(btn);
+              const children = Array.isArray(acc.children) ? acc.children : [];
+              if (children.length > 0) {
+                const { det: accGrp, itemsBox } = createGroupDetails(acc.name, acc.icon, children.length);
+                const accSum = accGrp.querySelector('summary');
+                const accLabel = accSum.querySelectorAll('span')[1];
+                if (accLabel) {
+                  accLabel.className = 'summary-link';
+                  accLabel.title = `View ${acc.name}`;
+                  accLabel.onclick = (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    clearSidebarActive();
+                    accLabel.classList.add('active');
+                    if (acc.panel === 'stocks') {
+                      selectStockView(acc.id, acc.name);
+                    } else {
+                      selectAccountView(String(acc.id), acc.saved_defaults || {});
+                    }
+                    document.getElementById('sidebar').classList.remove('open');
+                  };
+                }
+                children.forEach(ch => {
+                  const chBtn = document.createElement('button');
+                  chBtn.className = 'nav-item';
+                  chBtn.dataset.search = `${sec.name} ${acc.name} ${ch.name}`.toLowerCase();
+                  chBtn.appendChild(createChevronSpacer());
+                  chBtn.appendChild(createIconImg(ch.icon || acc.icon));
+                  const chSp = document.createElement('span');
+                  chSp.textContent = ch.name;
+                  chBtn.appendChild(chSp);
+                  chBtn.onclick = () => {
+                    clearSidebarActive();
+                    chBtn.classList.add('active');
+                    selectAccountView(String(ch.target || ch.id), ch.saved_defaults || {});
+                    document.getElementById('sidebar').classList.remove('open');
+                  };
+                  itemsBox.appendChild(chBtn);
+                });
+                secBody.appendChild(accGrp);
+              } else {
+                const btn = document.createElement('button');
+                btn.className = 'nav-item';
+                btn.dataset.search = `${sec.name} ${acc.name}`.toLowerCase();
+                btn.appendChild(createChevronSpacer());
+                btn.appendChild(createIconImg(acc.icon));
+                const sp = document.createElement('span');
+                sp.textContent = acc.name;
+                btn.appendChild(sp);
+                btn.onclick = () => {
+                  clearSidebarActive();
+                  btn.classList.add('active');
+                  if (acc.panel === 'stocks') {
+                    selectStockView(acc.id, acc.name);
+                  } else {
+                    selectAccountView(String(acc.id), acc.saved_defaults || {});
+                  }
+                  document.getElementById('sidebar').classList.remove('open');
+                };
+                secBody.appendChild(btn);
+              }
             });
             sidebar.appendChild(secRoot);
           });
@@ -2664,6 +2803,437 @@
     let webdavModalUserId = null;
     let webdavModalUsername = '';
     let deleteTargetUser = null;
+
+    let stockState = {
+      accountId: null,
+      title: 'Stock Portfolios',
+      defaultNonZero: false,
+      showNonZero: null,
+      search: '',
+      sortCol: null,
+      sortAsc: null,
+      selectedId: null,
+      columns: [],
+      rows: [],
+    };
+    let stockLoadSeq = 0;
+    let stockSearchTimer = null;
+
+    function selectStockView(accountId, title) {
+      stockState.accountId = accountId;
+      stockState.title = title || 'Stock Portfolios';
+      stockState.showNonZero = stockState.defaultNonZero;
+      stockState.search = '';
+      stockState.selectedId = null;
+      stockState.sortCol = null;
+      stockState.sortAsc = null;
+      document.getElementById('stock-filter-mode').value = stockState.showNonZero ? 'nonzero' : 'all';
+      document.getElementById('stock-search-input').value = '';
+      document.getElementById('stock-view-btn').disabled = true;
+      document.getElementById('stock-info-title').textContent = '';
+      document.getElementById('stock-info-notes').textContent = '';
+      showStockPane();
+      loadStockHoldings();
+    }
+
+    function onStockFilterChanged() {
+      stockState.showNonZero = document.getElementById('stock-filter-mode').value === 'nonzero';
+      loadStockHoldings();
+    }
+
+    function onStockSearchInput() {
+      clearTimeout(stockSearchTimer);
+      stockSearchTimer = setTimeout(() => {
+        stockState.search = document.getElementById('stock-search-input').value.trim();
+        loadStockHoldings();
+      }, 220);
+    }
+
+    function clearStockSearch() {
+      document.getElementById('stock-search-input').value = '';
+      stockState.search = '';
+      loadStockHoldings();
+    }
+
+    function sortStocksBy(colId) {
+      if (stockState.sortCol === colId) {
+        stockState.sortAsc = !stockState.sortAsc;
+      } else {
+        stockState.sortCol = colId;
+        stockState.sortAsc = true;
+      }
+      loadStockHoldings();
+    }
+
+    async function loadStockHoldings() {
+      const seq = ++stockLoadSeq;
+      showContentVeil('Loading stock portfolio...', 150);
+      try {
+        const params = new URLSearchParams();
+        if (stockState.accountId !== null && stockState.accountId !== undefined) {
+          params.set('account_id', String(stockState.accountId));
+        }
+        if (stockState.showNonZero !== null) {
+          params.set('show_non_zero', stockState.showNonZero ? 'true' : 'false');
+        }
+        if (stockState.search) params.set('search', stockState.search);
+        if (stockState.sortCol !== null) {
+          params.set('sort_col', String(stockState.sortCol));
+          params.set('sort_asc', stockState.sortAsc ? 'true' : 'false');
+        }
+        const res = await fetch(`/api/stocks?${params.toString()}`);
+        if (seq !== stockLoadSeq) return;
+        if (!res.ok) return;
+        const data = await res.json();
+        renderStockGrid(data);
+      } finally {
+        if (seq === stockLoadSeq) hideContentVeil();
+      }
+    }
+
+    function renderStockGrid(data) {
+      const cols = data.columns || [];
+      stockState.columns = cols;
+      stockState.rows = data.rows || [];
+      stockState.sortCol = data.sort_col;
+      stockState.sortAsc = data.sort_asc;
+
+      document.getElementById('stock-view-title').textContent = data.title || stockState.title;
+      const h = data.header || {};
+      const parts = [];
+      if (h.has_cash) {
+        parts.push(`<span>Total: <strong>${escapeHtml(h.total_str || '')}</strong></span>`);
+        parts.push(`<span>Cash Balance: <strong>${escapeHtml(h.cash_balance_str || '')}</strong></span>`);
+      }
+      parts.push(`<span>Market Value: <strong>${escapeHtml(h.market_value_str || '')}</strong></span>`);
+      parts.push(`<span>Invested: <strong>${escapeHtml(h.invested_str || '')}</strong></span>`);
+      if (h.gain_label) {
+        const cls = h.is_loss ? ' class="stock-loss-text"' : '';
+        parts.push(`<span${cls}>${escapeHtml(h.gain_label)}: <strong>${escapeHtml(h.gain_str || '')} (${escapeHtml(h.gain_pct_str || '')})</strong></span>`);
+      }
+      document.getElementById('stock-view-summary').innerHTML = parts.join('');
+
+      const foundCol = cols.find(c => c.id === data.sort_col);
+      document.getElementById('stock-sort-badge').textContent =
+        `Sorted by: ${foundCol ? foundCol.label : '*Date'} ${data.sort_asc ? '▲' : '▼'}`;
+
+      const storedWidths = getStoredColWidths('STOCKS');
+      const thead = document.getElementById('stock-thead');
+      thead.innerHTML = '';
+      const tr = document.createElement('tr');
+      cols.forEach(c => {
+        const th = document.createElement('th');
+        const w = storedWidths[c.id] || c.width || 90;
+        th.style.width = `${w}px`;
+        th.style.minWidth = `${w}px`;
+        th.style.textAlign = c.align || 'left';
+        const span = document.createElement('span');
+        const arrow = (data.sort_col === c.id) ? (data.sort_asc ? ' ▲' : ' ▼') : '';
+        span.textContent = (c.label || '') + arrow;
+        th.appendChild(span);
+        if (c.sortable) {
+          th.onclick = (e) => {
+            if (e.target.classList.contains('col-resizer')) return;
+            sortStocksBy(c.id);
+          };
+        } else {
+          th.style.cursor = 'default';
+        }
+        const resizer = document.createElement('div');
+        resizer.className = 'col-resizer';
+        resizer.onmousedown = (ev) => startColResize(ev, th, c.id, 'STOCKS');
+        th.appendChild(resizer);
+        tr.appendChild(th);
+      });
+      thead.appendChild(tr);
+
+      const tbody = document.getElementById('stock-tbody');
+      tbody.innerHTML = '';
+      const frag = document.createDocumentFragment();
+      stockState.rows.forEach(row => {
+        const rtr = document.createElement('tr');
+        if (row.is_loss) rtr.style.color = '#b91c1c';
+        if (row.id === stockState.selectedId) rtr.classList.add('selected');
+        cols.forEach(c => {
+          const td = document.createElement('td');
+          td.style.textAlign = c.align || 'left';
+          if (c.key === 'icon') {
+            if (row.icon_url) {
+              const img = document.createElement('img');
+              img.className = 'status-cell-icon';
+              img.src = row.icon_url;
+              img.alt = '';
+              td.appendChild(img);
+            }
+          } else {
+            td.textContent = row[c.key] != null ? String(row[c.key]) : '';
+          }
+          rtr.appendChild(td);
+        });
+        rtr.onclick = () => {
+          stockState.selectedId = row.id;
+          tbody.querySelectorAll('tr.selected').forEach(el => el.classList.remove('selected'));
+          rtr.classList.add('selected');
+          document.getElementById('stock-view-btn').disabled = false;
+          document.getElementById('stock-info-title').textContent = `${row.name}${row.symbol ? ` (${row.symbol})` : ''}`;
+          document.getElementById('stock-info-notes').textContent = row.notes || '';
+        };
+        rtr.ondblclick = () => {
+          stockState.selectedId = row.id;
+          openStockModal(row.id);
+        };
+        frag.appendChild(rtr);
+      });
+      tbody.appendChild(frag);
+    }
+
+    function viewSelectedStock() {
+      if (stockState.selectedId) openStockModal(stockState.selectedId);
+    }
+
+    async function openStockModal(stockId) {
+      const res = await fetch(`/api/stocks/${stockId}`);
+      if (!res.ok) return;
+      const d = await res.json();
+      const modalBox = document.querySelector('#trx-view-modal .mmex-modal');
+      modalBox.classList.remove('trx-modal-compact', 'trx-modal-sched');
+      document.getElementById('trx-modal-title').textContent = 'Stock Investment Details';
+      let html = `<div class="trx-fieldset">`;
+      html += _trxFormRow('Portfolio', _trxRoInput(d.account_name || ''));
+      html += _trxFormRow('Company Name', _trxRoInput(d.name || ''));
+      html += _trxFormRow('Symbol', _trxRoInput(d.symbol || ''));
+      html += _trxFormRow('Purchase Date', _trxRoInput(d.purchase_date || '', false, false, 'trx-date-input'));
+      html += _trxFormRow('Share Total', _trxRoInput(d.shares || ''));
+      html += _trxFormRow('Avg Price', _trxRoInput(d.purchase_price || ''));
+      html += _trxFormRow('Curr. Price', _trxRoInput(`${d.current_price || ''} (${d.price_date || ''})`));
+      html += _trxFormRow('Commission', _trxRoInput(d.commission || ''));
+      html += _trxFormRow('Total Cost', _trxRoInput(d.total_cost || ''));
+      html += _trxFormRow('Current Value', _trxRoInput(d.current_value || ''));
+      html += _trxFormRow('Unrealized G/L', _trxRoInput(d.unrealized_gain || ''));
+      html += _trxFormRow('Realized G/L', _trxRoInput(d.realized_gain || ''));
+      if (d.notes) {
+        html += `<div class="trx-notes-colour-row"><span class="trx-form-label regular">Notes</span></div>`;
+        html += `<textarea class="trx-notes-box" readonly tabindex="-1">${escapeHtml(d.notes)}</textarea>`;
+      }
+      html += `</div>`;
+      if (Array.isArray(d.trades) && d.trades.length > 0) {
+        html += `<div class="trx-group-title" style="margin-top:12px;">Trade History</div>`;
+        html += `<table class="trx-splits-table"><thead><tr><th>Date</th><th>Lot</th><th>Shares</th><th>Trade Type</th><th>Price</th><th>Commission</th><th>Total</th></tr></thead><tbody>`;
+        d.trades.forEach(t => {
+          html += `<tr><td>${escapeHtml(t.date)}</td><td>${escapeHtml(t.lot)}</td><td>${escapeHtml(t.shares)}</td><td>${escapeHtml(t.trade_type)}</td><td>${escapeHtml(t.price)}</td><td>${escapeHtml(t.commission)}</td><td>${escapeHtml(t.total)}</td></tr>`;
+        });
+        html += `</tbody></table>`;
+      }
+      document.getElementById('trx-modal-body').innerHTML = html;
+      document.getElementById('trx-view-modal').classList.add('open');
+    }
+
+    let assetState = {
+      title: 'Assets',
+      search: '',
+      sortCol: null,
+      sortAsc: null,
+      selectedId: null,
+      columns: [],
+      rows: [],
+    };
+    let assetLoadSeq = 0;
+    let assetSearchTimer = null;
+
+    function selectAssetView(title) {
+      assetState.title = title || 'Assets';
+      assetState.search = '';
+      assetState.selectedId = null;
+      assetState.sortCol = null;
+      assetState.sortAsc = null;
+      document.getElementById('asset-type-filter').value = 'All';
+      document.getElementById('asset-search-input').value = '';
+      document.getElementById('asset-view-btn').disabled = true;
+      document.getElementById('asset-info-title').textContent = '';
+      document.getElementById('asset-info-notes').textContent = '';
+      showAssetPane();
+      loadAssets();
+    }
+
+    function onAssetSearchInput() {
+      clearTimeout(assetSearchTimer);
+      assetSearchTimer = setTimeout(() => {
+        assetState.search = document.getElementById('asset-search-input').value.trim();
+        loadAssets();
+      }, 220);
+    }
+
+    function clearAssetSearch() {
+      document.getElementById('asset-search-input').value = '';
+      assetState.search = '';
+      loadAssets();
+    }
+
+    function sortAssetsBy(colId) {
+      if (assetState.sortCol === colId) {
+        assetState.sortAsc = !assetState.sortAsc;
+      } else {
+        assetState.sortCol = colId;
+        assetState.sortAsc = true;
+      }
+      loadAssets();
+    }
+
+    async function loadAssets() {
+      const seq = ++assetLoadSeq;
+      showContentVeil('Loading assets...', 150);
+      try {
+        const params = new URLSearchParams();
+        const typeSel = document.getElementById('asset-type-filter').value || 'All';
+        params.set('asset_type', typeSel);
+        if (assetState.search) params.set('search', assetState.search);
+        if (assetState.sortCol !== null) {
+          params.set('sort_col', String(assetState.sortCol));
+          params.set('sort_asc', assetState.sortAsc ? 'true' : 'false');
+        }
+        const res = await fetch(`/api/assets?${params.toString()}`);
+        if (seq !== assetLoadSeq) return;
+        if (!res.ok) return;
+        const data = await res.json();
+        renderAssetGrid(data);
+      } finally {
+        if (seq === assetLoadSeq) hideContentVeil();
+      }
+    }
+
+    function renderAssetGrid(data) {
+      const cols = data.columns || [];
+      assetState.columns = cols;
+      assetState.rows = data.rows || [];
+      assetState.sortCol = data.sort_col;
+      assetState.sortAsc = data.sort_asc;
+
+      const typeSel = document.getElementById('asset-type-filter');
+      const curType = data.asset_type || 'All';
+      const types = Array.isArray(data.asset_types) ? data.asset_types : ['All'];
+      typeSel.innerHTML = '';
+      types.forEach(t => {
+        const opt = document.createElement('option');
+        opt.value = t;
+        opt.textContent = t;
+        if (t.toLowerCase() === curType.toLowerCase()) opt.selected = true;
+        typeSel.appendChild(opt);
+      });
+
+      document.getElementById('asset-view-title').textContent = assetState.title || data.title || 'Assets';
+      const h = data.header || {};
+      document.getElementById('asset-view-summary').innerHTML =
+        `<span>Total: <strong>${escapeHtml(h.total_str || '')}</strong></span>` +
+        `<span>Initial: <strong>${escapeHtml(h.initial_str || '')}</strong></span>`;
+
+      const foundCol = cols.find(c => c.id === data.sort_col);
+      document.getElementById('asset-sort-badge').textContent =
+        `Sorted by: ${foundCol ? foundCol.label : 'Date'} ${data.sort_asc ? '▲' : '▼'}`;
+
+      const storedWidths = getStoredColWidths('ASSETS');
+      const thead = document.getElementById('asset-thead');
+      thead.innerHTML = '';
+      const tr = document.createElement('tr');
+      cols.forEach(c => {
+        const th = document.createElement('th');
+        const w = storedWidths[c.id] || c.width || 90;
+        th.style.width = `${w}px`;
+        th.style.minWidth = `${w}px`;
+        th.style.textAlign = c.align || 'left';
+        const span = document.createElement('span');
+        const arrow = (data.sort_col === c.id) ? (data.sort_asc ? ' ▲' : ' ▼') : '';
+        span.textContent = (c.label || '') + arrow;
+        th.appendChild(span);
+        if (c.sortable) {
+          th.onclick = (e) => {
+            if (e.target.classList.contains('col-resizer')) return;
+            sortAssetsBy(c.id);
+          };
+        } else {
+          th.style.cursor = 'default';
+        }
+        const resizer = document.createElement('div');
+        resizer.className = 'col-resizer';
+        resizer.onmousedown = (ev) => startColResize(ev, th, c.id, 'ASSETS');
+        th.appendChild(resizer);
+        tr.appendChild(th);
+      });
+      thead.appendChild(tr);
+
+      const tbody = document.getElementById('asset-tbody');
+      tbody.innerHTML = '';
+      const frag = document.createDocumentFragment();
+      assetState.rows.forEach(row => {
+        const rtr = document.createElement('tr');
+        if (row.id === assetState.selectedId) rtr.classList.add('selected');
+        cols.forEach(c => {
+          const td = document.createElement('td');
+          td.style.textAlign = c.align || 'left';
+          if (c.key === 'icon') {
+            if (row.icon_url) {
+              const img = document.createElement('img');
+              img.className = 'status-cell-icon';
+              img.src = row.icon_url;
+              img.alt = '';
+              td.appendChild(img);
+            }
+          } else {
+            td.textContent = row[c.key] != null ? String(row[c.key]) : '';
+          }
+          rtr.appendChild(td);
+        });
+        rtr.onclick = () => {
+          assetState.selectedId = row.id;
+          tbody.querySelectorAll('tr.selected').forEach(el => el.classList.remove('selected'));
+          rtr.classList.add('selected');
+          document.getElementById('asset-view-btn').disabled = false;
+          document.getElementById('asset-info-title').textContent = `${row.name} (${row.type || 'Asset'})`;
+          document.getElementById('asset-info-notes').textContent = row.notes || '';
+        };
+        rtr.ondblclick = () => {
+          assetState.selectedId = row.id;
+          openAssetModal(row.id);
+        };
+        frag.appendChild(rtr);
+      });
+      tbody.appendChild(frag);
+    }
+
+    function viewSelectedAsset() {
+      if (assetState.selectedId) openAssetModal(assetState.selectedId);
+    }
+
+    async function openAssetModal(assetId) {
+      const res = await fetch(`/api/assets/${assetId}`);
+      if (!res.ok) return;
+      const d = await res.json();
+      const modalBox = document.querySelector('#trx-view-modal .mmex-modal');
+      modalBox.classList.remove('trx-modal-compact', 'trx-modal-sched');
+      document.getElementById('trx-modal-title').textContent = 'Asset Details';
+      let html = `<div class="trx-fieldset">`;
+      html += _trxFormRow('Name', _trxRoInput(d.name || ''));
+      html += _trxFormRow('Start Date', _trxRoInput(d.start_date || '', false, false, 'trx-date-input'));
+      html += _trxFormRow('Asset Type', _trxRoInput(d.asset_type || ''));
+      html += _trxFormRow('Status', _trxRoInput(d.status || 'Open'));
+      html += _trxFormRow('Initial Value', _trxRoInput(d.initial_value || ''));
+      html += _trxFormRow('Current Value', _trxRoInput(d.current_value || ''));
+      html += _trxFormRow('Change', _trxRoInput(`${d.value_change || 'None'} (${d.value_change_rate || '0.00'}% ${d.value_change_mode || ''})`));
+      if (d.notes) {
+        html += `<div class="trx-notes-colour-row"><span class="trx-form-label regular">Notes</span></div>`;
+        html += `<textarea class="trx-notes-box" readonly tabindex="-1">${escapeHtml(d.notes)}</textarea>`;
+      }
+      html += `</div>`;
+      if (Array.isArray(d.transactions) && d.transactions.length > 0) {
+        html += `<div class="trx-group-title" style="margin-top:12px;">Asset Transactions</div>`;
+        html += `<table class="trx-splits-table"><thead><tr><th>Account</th><th>Date</th><th>Trade Type</th><th>Value</th></tr></thead><tbody>`;
+        d.transactions.forEach(t => {
+          html += `<tr><td>${escapeHtml(t.account)}</td><td>${escapeHtml(t.date)}</td><td>${escapeHtml(t.trade_type)}</td><td>${escapeHtml(t.value)}</td></tr>`;
+        });
+        html += `</tbody></table>`;
+      }
+      document.getElementById('trx-modal-body').innerHTML = html;
+      document.getElementById('trx-view-modal').classList.add('open');
+    }
 
     async function bootApp() {
       const qs = new URLSearchParams(window.location.search);

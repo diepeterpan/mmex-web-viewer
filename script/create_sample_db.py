@@ -197,6 +197,59 @@ CREATE TABLE FIELDVALUE_V1 (
     REFID integer NOT NULL,
     CONTENT TEXT
 );
+
+CREATE TABLE STOCK_V1 (
+    STOCKID integer primary key,
+    HELDAT integer,
+    PURCHASEDATE TEXT NOT NULL,
+    STOCKNAME TEXT COLLATE NOCASE NOT NULL,
+    SYMBOL TEXT,
+    NUMSHARES numeric,
+    PURCHASEPRICE numeric NOT NULL,
+    NOTES TEXT,
+    CURRENTPRICE numeric NOT NULL,
+    VALUE numeric,
+    COMMISSION numeric
+);
+
+CREATE TABLE STOCKHISTORY_V1 (
+    HISTID integer primary key,
+    SYMBOL TEXT NOT NULL,
+    DATE TEXT NOT NULL,
+    VALUE numeric NOT NULL,
+    UPDTYPE integer,
+    UNIQUE(SYMBOL, DATE)
+);
+
+CREATE TABLE SHAREINFO_V1 (
+    SHAREINFOID integer NOT NULL primary key,
+    CHECKINGACCOUNTID integer NOT NULL,
+    SHARENUMBER numeric,
+    SHAREPRICE numeric,
+    SHARECOMMISSION numeric,
+    SHARELOT TEXT
+);
+
+CREATE TABLE TRANSLINK_V1 (
+    TRANSLINKID integer NOT NULL primary key,
+    CHECKINGACCOUNTID integer NOT NULL,
+    LINKTYPE TEXT NOT NULL,
+    LINKRECORDID integer NOT NULL
+);
+
+CREATE TABLE ASSETS_V1 (
+    ASSETID integer primary key,
+    STARTDATE TEXT NOT NULL,
+    ASSETNAME TEXT COLLATE NOCASE NOT NULL,
+    ASSETSTATUS TEXT,
+    CURRENCYID integer,
+    VALUECHANGEMODE TEXT,
+    VALUE numeric,
+    VALUECHANGE TEXT,
+    NOTES TEXT,
+    VALUECHANGERATE numeric,
+    ASSETTYPE TEXT
+);
 """
 
 
@@ -243,6 +296,10 @@ def create_sample_db(output_path: str, password: str, compat: int = 4, force: bo
             (6, "12-Month Fixed Term", "Term", "TERM-01", "Open", 15000.00, "FALSE", 1, 0.0),
             (7, "Travel Platinum Card", "Credit Card", "CC-7001", "Open", -820.00, "TRUE", 1, 12000.00),
             (8, "Travel Wallet", "Cash", "CASH-02", "Open", 400.00, "FALSE", 1, 0.0),
+            (9, "Home Mortgage", "Loan", "LOAN-9001", "Open", -185000.00, "FALSE", 1, 0.0),
+            (10, "Global Equity Portfolio", "Investment", "INV-1001", "Open", 1200.00, "TRUE", 1, 0.0),
+            (11, "Employee Share Plan", "Shares", "SHR-1101", "Open", 3500.00, "FALSE", 1, 0.0),
+            (12, "Vehicle Asset Ledger", "Asset", "AST-1201", "Open", 18000.00, "FALSE", 1, 0.0),
         ]
         cur.executemany(
             """
@@ -396,6 +453,74 @@ def create_sample_db(output_path: str, password: str, compat: int = 4, force: bo
                 (1, 1, split_tid, "RCPT-2026-089"),
                 (2, 1, rent_tids[-1], "LEASE-1001"),
                 (3, 2, 2, "APT-2026-LEASE"),
+            ],
+        )
+
+        # Sample Loan, Investment (Stock + Cash Ledger + Trades), Shares, and Assets data
+        cur.executemany(
+            """
+            INSERT INTO CHECKINGACCOUNT_V1 (
+                TRANSID, ACCOUNTID, TOACCOUNTID, PAYEEID, TRANSCODE, TRANSAMOUNT,
+                STATUS, TRANSACTIONNUMBER, NOTES, CATEGID, TRANSDATE, FOLLOWUPID,
+                TOTRANSAMOUNT, COLOR
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, -1, ?, 0)
+            """,
+            [
+                (9001, 1, 9, 6, "Transfer", 1250.00, "R", "MTG-01", "Monthly mortgage principal", 9, (today - timedelta(days=10)).isoformat(), 1250.00),
+                (9002, 10, -1, 1, "Deposit", 240.00, "R", "DIV-01", "Quarterly stock dividend", 1, (today - timedelta(days=8)).isoformat(), 240.00),
+                (9003, 10, -1, 6, "Withdrawal", 3010.00, "R", "BUY-AAPL", "Buy 20 AAPL @ 150", 9, (today - timedelta(days=60)).isoformat(), 3010.00),
+                (9004, 10, -1, 6, "Deposit", 895.00, "R", "SELL-AAPL", "Sell 5 AAPL @ 180", 9, (today - timedelta(days=15)).isoformat(), 895.00),
+                (9005, 11, -1, 1, "Deposit", 500.00, "R", "ESP-01", "Employee share purchase", 1, (today - timedelta(days=12)).isoformat(), 500.00),
+                (9006, 1, -1, 6, "Withdrawal", 5000.00, "R", "AST-UPG", "Home solar upgrade", 6, (today - timedelta(days=45)).isoformat(), 5000.00),
+            ],
+        )
+
+        cur.executemany(
+            """
+            INSERT INTO STOCK_V1 (
+                STOCKID, HELDAT, PURCHASEDATE, STOCKNAME, SYMBOL, NUMSHARES,
+                PURCHASEPRICE, NOTES, CURRENTPRICE, VALUE, COMMISSION
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                (1, 10, (today - timedelta(days=60)).isoformat(), "Apple Inc.", "AAPL", 15.0, 150.0, "Core tech holding", 185.0, 2260.0, 10.0),
+                (2, 10, (today - timedelta(days=90)).isoformat(), "Acme Industrials", "ACME", 40.0, 52.0, "Cyclical value play", 44.5, 2095.0, 15.0),
+                (3, 10, (today - timedelta(days=180)).isoformat(), "Legacy Corp", "OLDCO", 0.0, 25.0, "Closed zero-share position", 28.0, 0.0, 5.0),
+            ],
+        )
+        cur.executemany(
+            "INSERT INTO STOCKHISTORY_V1 (HISTID, SYMBOL, DATE, VALUE, UPDTYPE) VALUES (?, ?, ?, ?, 1)",
+            [
+                (1, "AAPL", (today - timedelta(days=2)).isoformat(), 185.0),
+                (2, "ACME", (today - timedelta(days=2)).isoformat(), 44.5),
+            ],
+        )
+        cur.executemany(
+            "INSERT INTO SHAREINFO_V1 (SHAREINFOID, CHECKINGACCOUNTID, SHARENUMBER, SHAREPRICE, SHARECOMMISSION, SHARELOT) VALUES (?, ?, ?, ?, ?, ?)",
+            [
+                (1, 9003, 20.0, 150.0, 10.0, "LOT-A1"),
+                (2, 9004, -5.0, 180.0, 5.0, "LOT-A1"),
+            ],
+        )
+        cur.executemany(
+            "INSERT INTO TRANSLINK_V1 (TRANSLINKID, CHECKINGACCOUNTID, LINKTYPE, LINKRECORDID) VALUES (?, ?, ?, ?)",
+            [
+                (1, 9003, "Stock", 1),
+                (2, 9004, "Stock", 1),
+                (3, 9006, "Asset", 1),
+            ],
+        )
+        cur.executemany(
+            """
+            INSERT INTO ASSETS_V1 (
+                ASSETID, STARTDATE, ASSETNAME, ASSETSTATUS, CURRENCYID,
+                VALUECHANGEMODE, VALUE, VALUECHANGE, NOTES, VALUECHANGERATE, ASSETTYPE
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                (1, (today - timedelta(days=365)).isoformat(), "Primary Residence", "Open", 1, "Percentage", 250000.0, "Appreciates", "Includes solar upgrade", 4.5, "Property"),
+                (2, (today - timedelta(days=365)).isoformat(), "Family Sedan", "Open", 1, "Percentage", 24000.0, "Depreciates", "Annual vehicle depreciation", 12.0, "Automobile"),
+                (3, (today - timedelta(days=120)).isoformat(), "Gold Watch", "Open", 1, "Percentage", 3200.0, "None", "Heirloom timepiece", 0.0, "Jewellery"),
             ],
         )
 

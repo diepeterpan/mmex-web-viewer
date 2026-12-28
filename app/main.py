@@ -16,9 +16,13 @@ from pydantic import BaseModel, Field
 
 from app.account_viewer import (
     get_account_transactions,
+    get_asset_detail,
+    get_assets,
     get_bank_accounts_payload,
     get_scheduled_transaction_detail,
     get_scheduled_transactions,
+    get_stock_detail,
+    get_stock_holdings,
     get_transaction_detail,
 )
 from app.auth_store import (
@@ -1083,6 +1087,65 @@ def read_scheduled_transaction_detail(bd_id: int, request: Request):
         detail = get_scheduled_transaction_detail(conn, bd_id)
         if detail is None:
             raise HTTPException(status_code=404, detail="Scheduled transaction not found")
+        return detail
+
+
+@app.get("/api/stocks")
+def list_stocks(
+    request: Request,
+    account_id: Optional[int] = None,
+    show_non_zero: Optional[bool] = None,
+    search: str = "",
+    sort_col: Optional[int] = None,
+    sort_asc: Optional[bool] = None,
+):
+    with _open_user_db(request) as conn:
+        data = get_stock_holdings(
+            conn,
+            account_id=account_id,
+            show_non_zero=show_non_zero,
+            search=search,
+            sort_col=sort_col,
+            sort_asc=sort_asc,
+        )
+        if data is None:
+            raise HTTPException(status_code=404, detail="Stock portfolio not found")
+        return data
+
+
+@app.get("/api/stocks/{stock_id}")
+def read_stock_detail(stock_id: int, request: Request):
+    with _open_user_db(request) as conn:
+        detail = get_stock_detail(conn, stock_id)
+        if detail is None:
+            raise HTTPException(status_code=404, detail="Stock holding not found")
+        return detail
+
+
+@app.get("/api/assets")
+def list_assets(
+    request: Request,
+    asset_type: str = "All",
+    search: str = "",
+    sort_col: Optional[int] = None,
+    sort_asc: Optional[bool] = None,
+):
+    with _open_user_db(request) as conn:
+        return get_assets(
+            conn,
+            asset_type=asset_type,
+            search=search,
+            sort_col=sort_col,
+            sort_asc=sort_asc,
+        )
+
+
+@app.get("/api/assets/{asset_id}")
+def read_asset_detail(asset_id: int, request: Request):
+    with _open_user_db(request) as conn:
+        detail = get_asset_detail(conn, asset_id)
+        if detail is None:
+            raise HTTPException(status_code=404, detail="Asset not found")
         return detail
 
 

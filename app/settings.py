@@ -176,6 +176,9 @@ def load_db_settings(conn) -> Dict[str, Any]:
     do_special_color_reconciled = _read_bool_setting("DO_SPECIAL_COLOR_RECONCILED", False)
     treat_date_as_sn = _read_bool_setting("TRANSACTION_TREAT_DATE_AS_SN", True)
     use_per_account_filter = _read_bool_setting("USE_PER_ACCOUNT_FILTER", True)
+    hide_share_accounts = _read_bool_setting("HIDE_SHARE_ACCOUNTS", False)
+    show_navigator_cash_ledger = _read_bool_setting("SHOW_NAVIGATOR_CASH_LEDGER", True)
+    stock_show_non_zero = _read_bool_setting("STOCKPANEL_SHOW_NON_ZERO", False)
 
     default_user_colors = {
         1: "#ff7675",
@@ -219,6 +222,9 @@ def load_db_settings(conn) -> Dict[str, Any]:
         "do_special_color_reconciled": do_special_color_reconciled,
         "treat_date_as_sn": treat_date_as_sn,
         "use_per_account_filter": use_per_account_filter,
+        "hide_share_accounts": hide_share_accounts,
+        "show_navigator_cash_ledger": show_navigator_cash_ledger,
+        "stock_show_non_zero": stock_show_non_zero,
         "user_colors": user_colors,
         "ini_loaded": ini_loaded,
         "infotable": infotable,
@@ -463,5 +469,69 @@ def load_sched_list_prefs(conn) -> Dict[str, Any]:
         default_order=default_order,
         default_hidden={1, 8},
         default_sort_cols=[2],
+        default_sort_asc=[True],
+    )
+
+
+# MMEX StockList::LIST_ID mapping (src/panel/StockList.h & StockList.cpp)
+STOCK_LIST_COLUMNS = [
+    {"id": 0, "key": "icon", "label": "", "default_width": 28, "align": "center", "sortable": False},
+    {"id": 1, "key": "id", "label": "ID", "default_width": 65, "align": "right", "sortable": True},
+    {"id": 2, "key": "date", "label": "*Date", "default_width": 95, "align": "center", "sortable": True},
+    {"id": 3, "key": "name", "label": "Company Name", "default_width": 180, "align": "left", "sortable": True},
+    {"id": 4, "key": "symbol", "label": "Symbol", "default_width": 90, "align": "left", "sortable": True},
+    {"id": 5, "key": "number", "label": "Share Total", "default_width": 95, "align": "right", "sortable": True},
+    {"id": 6, "key": "price", "label": "Avg Share Price", "default_width": 110, "align": "right", "sortable": True},
+    {"id": 7, "key": "value", "label": "Total Cost", "default_width": 110, "align": "right", "sortable": True},
+    {"id": 8, "key": "real_gain_loss", "label": "Realized Gain/Loss", "default_width": 120, "align": "right", "sortable": True},
+    {"id": 9, "key": "gain_loss", "label": "Unrealized Gain/Loss", "default_width": 130, "align": "right", "sortable": True},
+    {"id": 10, "key": "current", "label": "Curr. Share Price", "default_width": 115, "align": "right", "sortable": True},
+    {"id": 11, "key": "currvalue", "label": "Curr. Total Value", "default_width": 120, "align": "right", "sortable": True},
+    {"id": 12, "key": "pricedate", "label": "Price Date", "default_width": 95, "align": "center", "sortable": True},
+    {"id": 13, "key": "commission", "label": "Commission", "default_width": 95, "align": "right", "sortable": True},
+    {"id": 14, "key": "notes", "label": "Notes", "default_width": 200, "align": "left", "sortable": True},
+    {"id": 15, "key": "currency", "label": "Currency", "default_width": 75, "align": "center", "sortable": True},
+]
+
+
+# MMEX AssetList::LIST_ID mapping (src/panel/AssetList.h & AssetList.cpp)
+ASSET_LIST_COLUMNS = [
+    {"id": 0, "key": "icon", "label": "", "default_width": 28, "align": "center", "sortable": False},
+    {"id": 1, "key": "id", "label": "ID", "default_width": 65, "align": "right", "sortable": True},
+    {"id": 2, "key": "name", "label": "Name", "default_width": 160, "align": "left", "sortable": True},
+    {"id": 3, "key": "date", "label": "Date", "default_width": 95, "align": "center", "sortable": True},
+    {"id": 4, "key": "type", "label": "Type", "default_width": 120, "align": "left", "sortable": True},
+    {"id": 5, "key": "value_initial", "label": "Initial Value", "default_width": 120, "align": "right", "sortable": True},
+    {"id": 6, "key": "value_current", "label": "Current Value", "default_width": 120, "align": "right", "sortable": True},
+    {"id": 7, "key": "notes", "label": "Notes", "default_width": 260, "align": "left", "sortable": True},
+]
+
+
+def load_stock_list_prefs(conn) -> Dict[str, Any]:
+    """Load saved MMEX LIST_STOCKS columns, widths, and sort order from mmexini.db3 or DB."""
+    col_by_id = {c["id"]: dict(c) for c in STOCK_LIST_COLUMNS}
+    default_order = [c["id"] for c in STOCK_LIST_COLUMNS]
+    return _resolve_list_prefs(
+        conn,
+        setting_name="STOCKS",
+        col_by_id=col_by_id,
+        default_order=default_order,
+        default_hidden={1},
+        default_sort_cols=[2],
+        default_sort_asc=[True],
+    )
+
+
+def load_asset_list_prefs(conn) -> Dict[str, Any]:
+    """Load saved MMEX LIST_ASSETS columns, widths, and sort order from mmexini.db3 or DB."""
+    col_by_id = {c["id"]: dict(c) for c in ASSET_LIST_COLUMNS}
+    default_order = [c["id"] for c in ASSET_LIST_COLUMNS]
+    return _resolve_list_prefs(
+        conn,
+        setting_name="ASSETS",
+        col_by_id=col_by_id,
+        default_order=default_order,
+        default_hidden={1},
+        default_sort_cols=[3],
         default_sort_asc=[True],
     )

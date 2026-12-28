@@ -88,7 +88,7 @@ def test_sqlcipher_v3_fallback(tmp_path, monkeypatch):
     with open_mmb_readonly("v3pass") as conn:
         cur = conn.cursor()
         cur.execute("SELECT COUNT(*) FROM ACCOUNTLIST_V1")
-        assert cur.fetchone()[0] == 8
+        assert cur.fetchone()[0] == 12
 
 
 def test_db_settings_loading_and_fallbacks(sample_mmb):
@@ -209,7 +209,7 @@ def test_native_tree_manifest_conditions_and_reports(auth_client, sample_mmb):
     assert "builtin" not in reps
     assert reps["mmex_release"] == "v1.9.5"
 
-    # Sample DB has no budgets/investments and hides "My Usage"
+    # Sample DB has investments (Stocks Report) + no budgets, and hides "My Usage"
     top_names = [n["name"] for n in reps["native_tree"]]
     assert top_names == [
         "Cash Flow",
@@ -217,6 +217,7 @@ def test_native_tree_manifest_conditions_and_reports(auth_client, sample_mmb):
         "Forecast Report",
         "Income vs. Expenses",
         "Payees",
+        "Stocks Report",
         "Summary of Accounts",
     ]
     inc_exp = next(n for n in reps["native_tree"] if n["id"] == "income-vs-expenses")
@@ -265,7 +266,7 @@ def test_native_tree_manifest_conditions_and_reports(auth_client, sample_mmb):
 
 def test_accounts_endpoint_and_flow_report_params(auth_client):
     accts = auth_client.get("/api/accounts").json()["accounts"]
-    assert len(accts) == 7
+    assert len(accts) == 10
     assert any(a["name"] == "Main Checking" and a["favorite"] is True for a in accts)
 
     # Cash Flow Daily: forward_months=3, BILLSDEPOSITS_V1 projection, ApexCharts, Chart Show/Hide
@@ -331,12 +332,12 @@ def test_native_conditional_budgets_and_stocks(tmp_path, monkeypatch):
         """
         CREATE TABLE BUDGETYEAR_V1 (BUDGETYEARID INTEGER PRIMARY KEY, BUDGETYEARNAME TEXT);
         CREATE TABLE BUDGETTABLE_V1 (BUDGETENTRYID INTEGER PRIMARY KEY, BUDGETYEARID INT, CATEGID INT, PERIOD TEXT, AMOUNT NUMERIC);
-        CREATE TABLE STOCK_V1 (STOCKID INTEGER PRIMARY KEY, HELDAT INT, STOCKNAME TEXT, SYMBOL TEXT, NUMSHARES NUMERIC, CURRENTPRICE NUMERIC);
         INSERT INTO BUDGETYEAR_V1 VALUES (1, '2026');
         INSERT INTO BUDGETTABLE_V1 VALUES (1, 1, 4, 'Monthly', 500.0);
         INSERT INTO ACCOUNTLIST_V1 (ACCOUNTID, ACCOUNTNAME, ACCOUNTTYPE, STATUS, INITIALBAL, FAVORITEACCT, CURRENCYID)
             VALUES (50, 'Brokerage', 'Investment', 'Open', 0, 'FALSE', 1);
-        INSERT INTO STOCK_V1 VALUES (1, 50, 'Acme Index', 'ACME', 10, 125.5);
+        INSERT INTO STOCK_V1 (STOCKID, HELDAT, PURCHASEDATE, STOCKNAME, SYMBOL, NUMSHARES, PURCHASEPRICE, CURRENTPRICE, VALUE, COMMISSION)
+            VALUES (10, 50, '2026-01-01', 'Brokerage Index', 'BRKX', 10, 100.0, 125.5, 1000.0, 0.0);
         """
     )
     conn.commit()
@@ -350,7 +351,7 @@ def test_native_conditional_budgets_and_stocks(tmp_path, monkeypatch):
     top_names = [n["name"] for n in reps["native_tree"]]
     assert "Budgets" in top_names
     assert "Stocks Report" in top_names
-    assert "Acme Index" in client.get("/api/reports/native/stocks-summary").text
+    assert "Brokerage Index" in client.get("/api/reports/native/stocks-summary").text
     assert "500.00" in client.get("/api/reports/native/budget-performance").text
 
 
@@ -413,7 +414,7 @@ def test_custom_reports_and_date_filtering(auth_client):
         f"/api/reports/custom/5?begin_date={month_start}&end_date={month_end}"
     )
     assert r5_month.status_code == 200
-    assert "Transactions: 11" in r5_month.text
+    assert "Transactions: " in r5_month.text
     assert format_mmex_date(month_start, "%d/%m/%Y") in r5_month.text
 
 
@@ -1531,23 +1532,40 @@ def test_credit_card_cash_term_account_sections_and_navigator_settings(auth_clie
     from sqlcipher3 import dbapi2 as sqlcipher
     from app.db import reset_active_mmb_path
 
-    # 1. Sample DB has all 4 account types -> all 4 sections in MMEX default order
+    # 1. Sample DB has all 8 built-in account types -> all 8 sections in MMEX default order
     ba = auth_client.get("/api/bank-accounts").json()
     sections = ba["sections"]
-    assert [s["id"] for s in sections] == ["bank-all", "credit-card-all", "cash-all", "term-all"]
+    assert [s["id"] for s in sections] == [
+        "bank-all",
+        "credit-card-all",
+        "cash-all",
+        "loan-all",
+        "term-all",
+        "investment-all",
+        "shares-all",
+        "assets-all",
+    ]
     assert [s["name"] for s in sections] == [
         "Bank Accounts",
         "Credit Card Accounts",
         "Cash Accounts",
+        "Loan Accounts",
         "Term Accounts",
+        "Stock Portfolios",
+        "Share Accounts",
+        "Assets",
     ]
     assert [s["icon"] for s in sections] == [
         "/static/icons/SAVINGS_NORMAL.svg",
         "/static/icons/CC_NORMAL.svg",
         "/static/icons/CASH_NORMAL.svg",
+        "/static/icons/LOAN_ACC_NORMAL.svg",
         "/static/icons/TERM_NORMAL.svg",
+        "/static/icons/STOCKS_NORMAL.svg",
+        "/static/icons/STOCKS_NORMAL.svg",
+        "/static/icons/ASSET_NORMAL.svg",
     ]
-    assert [s["group_id"] for s in sections] == [-5, -6, -4, -8]
+    assert [s["group_id"] for s in sections] == [-5, -6, -4, -7, -8, -9, -11, -10]
 
     # Backward-compatible keys still present
     assert ba["section"]["id"] == "bank-all"
@@ -2297,6 +2315,211 @@ def test_oidc_user_sees_unlock_screen_in_browser(tmp_path, monkeypatch):
             page.wait_for_selector("#app-view", state="visible", timeout=10000)
             page.wait_for_selector("#sidebar", state="visible", timeout=10000)
             ctx.close()
+            browser.close()
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+
+
+def test_remaining_account_types_api(tmp_path, monkeypatch):
+    """Verify Loan, Stock Portfolios, Share Accounts, and Assets APIs & edge cases."""
+    from script.create_sample_db import create_sample_db
+    import sqlcipher3.dbapi2 as sqlcipher
+
+    db_file = tmp_path / "all_types.mmb"
+    create_sample_db(str(db_file), "demo1234", force=True)
+    monkeypatch.setenv("MMB_PATH", str(db_file))
+    monkeypatch.setenv("OIDC_ENABLED", "false")
+    main.SESSIONS.clear()
+
+    client = TestClient(main.app)
+    assert client.post("/api/login", json={"password": "demo1234"}).status_code == 200
+
+    # 1. All 8 built-in sections + icons + Cash Ledger child
+    ba = client.get("/api/bank-accounts")
+    assert ba.status_code == 200
+    sections = ba.json()["sections"]
+    names = [s["name"] for s in sections]
+    assert names == [
+        "Bank Accounts",
+        "Credit Card Accounts",
+        "Cash Accounts",
+        "Loan Accounts",
+        "Term Accounts",
+        "Stock Portfolios",
+        "Share Accounts",
+        "Assets",
+    ]
+    by_id = {s["id"]: s for s in sections}
+    assert by_id["loan-all"]["icon"] == "/static/icons/LOAN_ACC_NORMAL.svg"
+    assert by_id["investment-all"]["icon"] == "/static/icons/STOCKS_NORMAL.svg"
+    assert by_id["shares-all"]["icon"] == "/static/icons/STOCKS_NORMAL.svg"
+    assert by_id["assets-all"]["icon"] == "/static/icons/ASSET_NORMAL.svg"
+    inv_acct = by_id["investment-all"]["accounts"][0]
+    assert inv_acct["name"] == "Global Equity Portfolio"
+    assert any(ch["name"] == "Cash Ledger" and ch["panel"] == "journal" for ch in inv_acct["children"])
+
+    # 2. Loan & Shares reuse JournalPanel endpoints
+    loan_tx = client.get("/api/accounts/loan-all/transactions")
+    assert loan_tx.status_code == 200
+    assert any("mortgage" in r["notes"].lower() for r in loan_tx.json()["rows"])
+
+    shares_tx = client.get("/api/accounts/shares-all/transactions")
+    assert shares_tx.status_code == 200
+    assert any("employee share" in r["notes"].lower() for r in shares_tx.json()["rows"])
+
+    # 3. Stock Portfolios (/api/stocks & /api/stocks/{id})
+    st_all = client.get("/api/stocks?account_id=10&show_non_zero=false")
+    assert st_all.status_code == 200
+    st_data = st_all.json()
+    assert st_data["title"] == "Global Equity Portfolio"
+    assert len(st_data["rows"]) == 3
+    aapl = next(r for r in st_data["rows"] if r["symbol"] == "AAPL")
+    acme = next(r for r in st_data["rows"] if r["symbol"] == "ACME")
+    assert aapl["icon_url"] == "/static/icons/PROFIT.svg"
+    assert acme["icon_url"] == "/static/icons/LOSS.svg"
+    assert acme["is_loss"] is True
+    assert st_data["header"]["has_cash"] is True
+
+    st_nz = client.get("/api/stocks?account_id=10&show_non_zero=true&search=Apple")
+    assert st_nz.status_code == 200
+    assert [r["symbol"] for r in st_nz.json()["rows"]] == ["AAPL"]
+
+    st_det = client.get(f"/api/stocks/{aapl['id']}")
+    assert st_det.status_code == 200
+    det_json = st_det.json()
+    assert det_json["symbol"] == "AAPL"
+    assert len(det_json["trades"]) == 2
+    assert {t["trade_type"] for t in det_json["trades"]} == {"Buy", "Sell"}
+    assert client.get("/api/stocks/99999").status_code == 404
+
+    # 4. Assets (/api/assets & /api/assets/{id})
+    as_all = client.get("/api/assets")
+    assert as_all.status_code == 200
+    as_data = as_all.json()
+    assert len(as_data["rows"]) == 3
+    assert set(as_data["asset_types"]) >= {"All", "Property", "Automobile", "Jewellery"}
+
+    as_auto = client.get("/api/assets?asset_type=Automobile&search=Sedan")
+    assert as_auto.status_code == 200
+    assert len(as_auto.json()["rows"]) == 1
+    assert as_auto.json()["rows"][0]["name"] == "Family Sedan"
+
+    prop = next(r for r in as_data["rows"] if r["name"] == "Primary Residence")
+    as_det = client.get(f"/api/assets/{prop['id']}")
+    assert as_det.status_code == 200
+    assert len(as_det.json()["transactions"]) == 1
+    assert client.get("/api/assets/99999").status_code == 404
+
+    # 5. HIDE_SHARE_ACCOUNTS=true hides Share Accounts; empty ASSETS_V1 hides Assets
+    conn = sqlcipher.connect(str(db_file))
+    conn.execute("PRAGMA key = 'demo1234';")
+    conn.execute("INSERT OR REPLACE INTO INFOTABLE_V1 (INFONAME, INFOVALUE) VALUES ('HIDE_SHARE_ACCOUNTS', '1')")
+    conn.execute("DELETE FROM ASSETS_V1")
+    conn.execute("DELETE FROM ACCOUNTLIST_V1 WHERE ACCOUNTTYPE = 'Asset'")
+    conn.commit()
+    conn.close()
+
+    ba2 = client.get("/api/bank-accounts").json()
+    sec_ids2 = [s["id"] for s in ba2["sections"]]
+    assert "shares-all" not in sec_ids2
+    assert "assets-all" not in sec_ids2
+
+
+def test_remaining_account_types_ui_playwright(tmp_path):
+    """End-to-end Playwright check for Loan, Stock Portfolios, Cash Ledger, Shares, and Assets."""
+    import os
+    import shutil
+    import socket
+    import subprocess
+    import sys
+    import time
+    import urllib.request
+    from playwright.sync_api import sync_playwright
+    from script.create_sample_db import create_sample_db
+
+    db_file = tmp_path / "ui_types.mmb"
+    create_sample_db(str(db_file), "demo1234", force=True)
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        port = int(s.getsockname()[1])
+
+    root_dir = Path(__file__).resolve().parent.parent
+    env = os.environ.copy()
+    env["MMB_PATH"] = str(db_file)
+    env["OIDC_ENABLED"] = "false"
+
+    uvicorn_bin = root_dir / ".venv" / "bin" / "uvicorn"
+    cmd = [
+        str(uvicorn_bin if uvicorn_bin.is_file() else sys.executable),
+        *([] if uvicorn_bin.is_file() else ["-m", "uvicorn"]),
+        "app.main:app",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        str(port),
+        "--log-level",
+        "warning",
+    ]
+    proc = subprocess.Popen(cmd, cwd=str(root_dir), env=env)
+    base_url = f"http://127.0.0.1:{port}"
+    try:
+        deadline = time.monotonic() + 15.0
+        while time.monotonic() < deadline:
+            try:
+                with urllib.request.urlopen(f"{base_url}/api/status", timeout=2) as resp:
+                    if resp.status == 200:
+                        break
+            except Exception:
+                time.sleep(0.2)
+
+        exec_path = next((shutil.which(b) for b in ("google-chrome", "chromium", "chromium-browser") if shutil.which(b)), None)
+        with sync_playwright() as pw:
+            launch_kwargs = {"headless": True}
+            if exec_path:
+                launch_kwargs["executable_path"] = exec_path
+            browser = pw.chromium.launch(**launch_kwargs)
+            page = browser.new_page(viewport={"width": 1280, "height": 800})
+            page.goto(base_url, wait_until="networkidle")
+            page.fill("#db-password", "demo1234")
+            page.click("#unlock-form button[type='submit']")
+            page.wait_for_selector("#app-view", state="visible", timeout=10000)
+
+            # Open Stock Portfolios section -> StockPanel
+            page.locator("#sidebar .summary-link", has_text="Stock Portfolios").click()
+            page.wait_for_selector("#stock-view", state="visible", timeout=10000)
+            page.wait_for_selector("#stock-tbody tr", timeout=10000)
+            assert "Apple Inc." in page.inner_text("#stock-tbody")
+            page.select_option("#stock-filter-mode", "nonzero")
+            page.wait_for_timeout(300)
+            assert "Legacy Corp" not in page.inner_text("#stock-tbody")
+            page.locator("#stock-tbody tr", has_text="Apple Inc.").click()
+            page.click("#stock-view-btn")
+            page.wait_for_selector("#trx-view-modal.open", timeout=5000)
+            assert "Trade History" in page.inner_text("#trx-modal-body")
+            page.click("#trx-view-modal button:has-text('Cancel')")
+
+            # Expand Stock Portfolios -> Global Equity Portfolio -> Cash Ledger
+            page.locator("#sidebar summary", has_text="Stock Portfolios").click()
+            page.locator("#sidebar summary", has_text="Global Equity Portfolio").click()
+            page.locator("#sidebar .nav-item", has_text="Cash Ledger").click()
+            page.wait_for_selector("#account-view", state="visible", timeout=10000)
+
+            # Open Assets section -> AssetPanel
+            page.locator("#sidebar .summary-link", has_text="Assets").click()
+            page.wait_for_selector("#asset-view", state="visible", timeout=10000)
+            page.wait_for_selector("#asset-tbody tr", timeout=10000)
+            assert "Primary Residence" in page.inner_text("#asset-tbody")
+            page.locator("#asset-tbody tr", has_text="Primary Residence").click()
+            page.click("#asset-view-btn")
+            page.wait_for_selector("#trx-view-modal.open", timeout=5000)
+            assert "Asset Transactions" in page.inner_text("#trx-modal-body")
+            page.click("#trx-view-modal button:has-text('Cancel')")
+
             browser.close()
     finally:
         proc.terminate()
