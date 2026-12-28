@@ -1,6 +1,7 @@
 import logging
 import math
 import os
+import re
 import threading
 import time
 from collections import defaultdict
@@ -9,9 +10,19 @@ from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import unquote, urlsplit
 
 from a2wsgi import WSGIMiddleware
+from wsgidav.dc.base_dc import BaseDomainController
+from wsgidav.fs_dav_provider import FilesystemProvider
 from wsgidav.wsgidav_app import WsgiDAVApp
 
+from app.auth_store import (
+    get_data_dir,
+    get_oidc_user_by_username,
+    get_user_storage_dir,
+    get_webdav_digest_ha1,
+    verify_webdav_basic,
+)
 from app.db import get_mmb_storage_dir
+from app.oidc import is_oidc_enabled
 
 logger = logging.getLogger(__name__)
 
@@ -102,12 +113,14 @@ class WebDAVGuardASGI:
         inner_app,
         mount_path: str,
         root_dir: Optional[Path] = None,
+        multi_user: bool = False,
         max_failed_attempts: int = 5,
         lockout_seconds: int = 60,
     ):
         self.inner_app = inner_app
         self.mount_path = mount_path.rstrip("/")
         self.root_dir = root_dir.resolve() if root_dir is not None else None
+        self.multi_user = multi_user
         self.max_failed_attempts = max_failed_attempts
         self.lockout_seconds = lockout_seconds
         self._lock = threading.Lock()
@@ -145,14 +158,43 @@ class WebDAVGuardASGI:
                     return None
         return None
 
-    def _apply_oc_mtime(self, rel_path: str, mtime: Optional[float]) -> None:
-        if mtime is None or self.root_dir is None:
+    @staticmethod
+    def _extract_auth_username(scope: Dict[str, Any]) -> Optional[str]:
+        import base64
+        for k, v in scope.get("headers") or []:
+            if k.lower() == b"authorization":
+                val = v.decode("latin-1", errors="ignore").strip()
+                if val.lower().startswith("basic "):
+                    try:
+                        decoded = base64.b64decode(val[6:].strip()).decode("utf-8", errors="ignore")
+                        return decoded.split(":", 1)[0].strip() or None
+                    except Exception:
+                        return None
+                if val.lower().startswith("digest "):
+                    m = re.search(r'username="([^"]+)"', val)
+                    if m:
+                        return m.group(1).strip() or None
+        return None
+
+    def _resolve_target_root(self, scope: Dict[str, Any]) -> Optional[Path]:
+        if not self.multi_user:
+            return self.root_dir
+        uname = self._extract_auth_username(scope)
+        if not uname:
+            return None
+        user = get_oidc_user_by_username(uname)
+        if not user or not user.enabled or not user.folder_slug:
+            return None
+        return get_user_storage_dir(user.folder_slug).resolve()
+
+    def _apply_oc_mtime(self, rel_path: str, mtime: Optional[float], target_root: Optional[Path]) -> None:
+        if mtime is None or target_root is None:
             return
         name = unquote(rel_path or "").strip().lstrip("/")
         if not name or "/" in name or "\\" in name or ".." in name:
             return
-        target = (self.root_dir / name).resolve()
-        if target.parent == self.root_dir and target.is_file():
+        target = (target_root / name).resolve()
+        if target.parent == target_root and target.is_file():
             try:
                 os.utime(target, (mtime, mtime))
             except OSError:
@@ -210,12 +252,13 @@ class WebDAVGuardASGI:
 
         has_auth = self._has_auth_header(scope)
         oc_mtime = self._parse_oc_mtime(scope) if method == "PUT" else None
+        target_root = self._resolve_target_root(scope) if (method == "PUT" and oc_mtime is not None) else None
 
         async def guarded_send(message):
             if message.get("type") == "http.response.start":
                 status = int(message.get("status") or 0)
                 if method == "PUT" and 200 <= status < 300 and oc_mtime is not None:
-                    self._apply_oc_mtime(rel_path, oc_mtime)
+                    self._apply_oc_mtime(rel_path, oc_mtime, target_root)
                 if has_auth:
                     with self._lock:
                         if status == 401:
@@ -239,8 +282,89 @@ class FailClosedWebDAVASGI:
             await _send_plain(send, 503, b"WebDAV is misconfigured (missing credentials).")
 
 
+class MultiUserWebDAVDomainController(BaseDomainController):
+    """WsgiDAV DomainController authenticating OIDC users via per-user WebDAV App Passwords."""
+
+    def get_domain_realm(self, path_info, environ):
+        return "/"
+
+    def require_authentication(self, realm, environ):
+        return True
+
+    def supports_http_digest_auth(self):
+        return True
+
+    def basic_auth_user(self, realm, user_name, password, environ):
+        user = verify_webdav_basic(user_name, password)
+        if not user or not user.folder_slug:
+            return False
+        environ["mmex.user_dir"] = str(get_user_storage_dir(user.folder_slug))
+        environ["mmex.username"] = user.username
+        environ["wsgidav.auth.roles"] = ["editor"]
+        return True
+
+    def digest_auth_user(self, realm, user_name, environ):
+        res = get_webdav_digest_ha1(user_name)
+        if not res:
+            return False
+        user, ha1 = res
+        if not user.folder_slug:
+            return False
+        environ["mmex.user_dir"] = str(get_user_storage_dir(user.folder_slug))
+        environ["mmex.username"] = user.username
+        environ["wsgidav.auth.roles"] = ["editor"]
+        return ha1
+
+
+class PerUserFilesystemProvider(FilesystemProvider):
+    """Chroots WebDAV `/` dynamically to the authenticated OIDC user's storage folder."""
+
+    def __init__(self, base_dir: Path):
+        base_dir.mkdir(parents=True, exist_ok=True)
+        super().__init__(str(base_dir.resolve()))
+
+    def _loc_to_file_path(self, path: str, environ: Optional[Dict[str, Any]] = None) -> str:
+        user_dir = environ.get("mmex.user_dir") if environ else None
+        if not user_dir:
+            raise PermissionError("Unauthenticated WebDAV user directory.")
+        root_path = os.path.abspath(user_dir)
+        path_parts = [p for p in (path or "").strip("/").split("/") if p]
+        file_path = os.path.abspath(os.path.join(root_path, *path_parts))
+        if file_path != root_path and not file_path.startswith(root_path + os.sep):
+            raise RuntimeError(f"Security exception: tried to access file outside user root: {file_path}")
+        return file_path
+
+
 def build_webdav_app(storage_dir: Optional[Path] = None):
-    """Build guarded WsgiDAV ASGI app serving MMEX storage_dir."""
+    """Build guarded WsgiDAV ASGI app (single-user env auth, or multi-user per-user chroot when OIDC_ENABLED=true)."""
+    mount_path = get_webdav_mount_path()
+    max_attempts = _env_int("WEBDAV_MAX_FAILED_ATTEMPTS", 5)
+    lockout_secs = _env_int("WEBDAV_LOCKOUT_SECONDS", 60)
+
+    if is_oidc_enabled():
+        users_root = (get_data_dir() / "users").resolve()
+        dav_config = {
+            "provider_mapping": {"/": PerUserFilesystemProvider(users_root)},
+            "mount_path": mount_path,
+            "http_authenticator": {
+                "domain_controller": MultiUserWebDAVDomainController,
+                "accept_basic": True,
+                "accept_digest": True,
+                "default_to_digest": True,
+            },
+            "dir_browser": {"enable": False},
+            "verbose": 0,
+            "logging": {"enable": False},
+        }
+        wsgi_app = WsgiDAVApp(dav_config)
+        return WebDAVGuardASGI(
+            WSGIMiddleware(wsgi_app),
+            mount_path=mount_path,
+            multi_user=True,
+            max_failed_attempts=max_attempts,
+            lockout_seconds=lockout_secs,
+        )
+
     cfg = load_webdav_config()
     root_dir = (storage_dir or get_mmb_storage_dir()).resolve()
     root_dir.mkdir(parents=True, exist_ok=True)
@@ -272,6 +396,7 @@ def build_webdav_app(storage_dir: Optional[Path] = None):
         WSGIMiddleware(wsgi_app),
         mount_path=cfg["mount_path"],
         root_dir=root_dir,
+        multi_user=False,
         max_failed_attempts=cfg["max_failed_attempts"],
         lockout_seconds=cfg["lockout_seconds"],
     )

@@ -255,6 +255,30 @@
     .trx-splits-table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 12px; }
     .trx-splits-table th, .trx-splits-table td { border: 1px solid #e2e8f0; padding: 5px 8px; text-align: left; }
     .trx-splits-table th { background: #d9e8e1; }
+    .header-actions { display: flex; align-items: center; gap: 8px; }
+    .auth-pill { font-size: 12px; color: #cbd5e1; background: rgba(255,255,255,0.1); padding: 3px 9px; border-radius: 999px; }
+    .auth-card {
+      max-width: 400px; margin: 48px auto; background: #fff; border-radius: 10px;
+      padding: 28px; box-shadow: 0 4px 20px rgba(0,0,0,0.08); border-top: 4px solid var(--mmex-green);
+      display: none;
+    }
+    .auth-card h2 { font-size: 20px; margin-bottom: 6px; text-align: center; }
+    .auth-card input { width: 100%; padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 14px; margin-bottom: 10px; font-family: inherit; }
+    .auth-card input:focus { outline: none; border-color: var(--mmex-green); }
+    .auth-err { color: #dc2626; font-size: 13px; margin-top: 8px; text-align: center; }
+    .auth-msg { color: #166534; font-size: 13px; margin-top: 8px; text-align: center; }
+    #admin-view { display: none; max-width: 980px; margin: 24px auto; padding: 0 16px 40px; flex-direction: column; gap: 16px; }
+    .admin-card { background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 18px 20px; box-shadow: 0 2px 8px rgba(0,0,0,0.04); }
+    .admin-card h3 { font-size: 16px; margin-bottom: 10px; color: #0f172a; }
+    .admin-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .admin-row input { padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 13px; font-family: inherit; }
+    .admin-table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 10px; }
+    .admin-table th, .admin-table td { padding: 8px 10px; border-bottom: 1px solid #e2e8f0; text-align: left; vertical-align: middle; }
+    .admin-table th { background: #f8fafc; color: #475569; font-weight: 600; }
+    .badge-ok { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; background: #dcfce7; color: #166534; }
+    .badge-muted { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; background: #f1f5f9; color: #475569; }
+    .badge-warn { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; background: #fef3c7; color: #92400e; }
+    .pw-reveal-box { background: #0f172a; color: #f8fafc; padding: 10px 12px; border-radius: 6px; font-family: monospace; font-size: 13px; word-break: break-all; margin: 10px 0; }
     @media (max-width: 768px) {
       aside { position: fixed; top: 49px; bottom: 0; left: 0; z-index: 20; transform: translateX(-100%); transition: transform 0.2s; box-shadow: 4px 0 16px rgba(0,0,0,0.1); }
       aside.open { transform: translateX(0); }
@@ -270,8 +294,79 @@
       <span class="version-pill">v{{ version }}</span>
       <span id="db-username" class="brand-user"></span>
     </div>
-    <button id="logout-btn" class="btn-ghost" style="display:none;" onclick="logout()">Lock</button>
+    <div class="header-actions">
+      <span id="auth-user-pill" class="auth-pill" style="display:none;"></span>
+      <button id="webdav-sync-btn" class="btn-ghost" style="display:none;" onclick="openWebdavModal(null)">WebDAV Sync</button>
+      <button id="logout-btn" class="btn-ghost" style="display:none;" onclick="logout()">Lock</button>
+      <button id="signout-btn" class="btn-ghost" style="display:none;" onclick="signOut()">Sign Out</button>
+    </div>
   </header>
+
+  <div id="setup-view" class="auth-card">
+    <img src="/static/mmexlogo.png" alt="Money Manager Ex" class="login-logo">
+    <h2>Admin Setup</h2>
+    <p class="login-sub">Create the local administrator account to manage OIDC users.</p>
+    <form onsubmit="submitAdminSetup(event)">
+      <input type="text" id="setup-username" placeholder="Admin username" required minlength="2">
+      <input type="password" id="setup-password" placeholder="Admin password (min 8 chars)" required minlength="8">
+      <button type="submit" class="btn-primary">Create Admin Account</button>
+    </form>
+    <div id="setup-error" class="auth-err"></div>
+    <div class="login-version">v{{ version }}</div>
+  </div>
+
+  <div id="sso-login-view" class="auth-card">
+    <img src="/static/mmexlogo.png" alt="Money Manager Ex" class="login-logo">
+    <h2>Sign In</h2>
+    <p class="login-sub">Sign in with your identity provider to access your MMEX folder.</p>
+    <button id="oidc-login-btn" type="button" class="btn-primary" style="display:none;" onclick="window.location.href='/api/auth/oidc/login'">Sign in with SSO / OIDC</button>
+    <div id="sso-error" class="auth-err"></div>
+    <details style="margin-top:16px;">
+      <summary style="cursor:pointer;font-size:12px;color:#64748b;text-align:center;">Admin Sign-In</summary>
+      <form style="margin-top:10px;" onsubmit="submitAdminLogin(event)">
+        <input type="text" id="admin-login-user" placeholder="Admin username" required>
+        <input type="password" id="admin-login-pass" placeholder="Admin password" required>
+        <button type="submit" class="btn-secondary" style="margin-top:0;">Sign In as Admin</button>
+      </form>
+      <div id="admin-login-error" class="auth-err"></div>
+    </details>
+    <div class="login-version">v{{ version }}</div>
+  </div>
+
+  <div id="admin-view">
+    <div class="admin-card">
+      <h3>OIDC Users</h3>
+      <p style="font-size:13px;color:#64748b;margin-bottom:10px;">Users must be pre-created here before signing in via OIDC. Each user gets an isolated folder under <code>/data/users/&lt;slug&gt;/</code>.</p>
+      <form class="admin-row" onsubmit="createOidcUser(event)">
+        <input type="text" id="new-oidc-username" placeholder="OIDC username (e.g. alice)" required minlength="2" style="min-width:240px;">
+        <button type="submit" class="btn-primary" style="width:auto;padding:8px 14px;">Add OIDC User</button>
+      </form>
+      <div id="admin-user-msg" class="auth-msg" style="text-align:left;"></div>
+      <div id="admin-user-err" class="auth-err" style="text-align:left;"></div>
+      <div style="overflow-x:auto;">
+        <table class="admin-table">
+          <thead><tr><th>Username</th><th>Folder</th><th>WebDAV Sync</th><th>Status</th><th>Actions</th></tr></thead>
+          <tbody id="admin-users-tbody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="admin-card">
+      <h3>OIDC Configuration</h3>
+      <div id="admin-oidc-summary" style="font-size:13px;color:#334155;line-height:1.7;"></div>
+    </div>
+
+    <div class="admin-card">
+      <h3>Change Admin Password</h3>
+      <form class="admin-row" onsubmit="changeAdminPassword(event)">
+        <input type="password" id="admin-cur-pw" placeholder="Current password" required>
+        <input type="password" id="admin-new-pw" placeholder="New password (min 8 chars)" required minlength="8">
+        <button type="submit" class="btn-secondary" style="width:auto;margin-top:0;padding:8px 14px;">Update Password</button>
+      </form>
+      <div id="admin-pw-msg" class="auth-msg" style="text-align:left;"></div>
+      <div id="admin-pw-err" class="auth-err" style="text-align:left;"></div>
+    </div>
+  </div>
 
   <div id="login-view">
     <img src="/static/mmexlogo.png" alt="Money Manager Ex" class="login-logo">
@@ -2557,7 +2652,318 @@
       location.reload();
     }
 
-    loadApp();
+    async function signOut() {
+      await fetch('/api/auth/logout', { method: 'POST' });
+      location.reload();
+    }
+
+    let authState = { oidc_mode: false, role: 'single', username: null, webdav_enabled: false, webdav_path: '/webdav' };
+    let webdavModalUserId = null;
+    let webdavModalUsername = '';
+    let deleteTargetUser = null;
+
+    async function bootApp() {
+      const qs = new URLSearchParams(window.location.search);
+      const oidcErr = qs.get('oidc_error');
+      try {
+        const res = await fetch('/api/auth/status');
+        if (res.ok) authState = await res.json();
+      } catch (err) {}
+
+      if (!authState.oidc_mode) {
+        await loadApp();
+        return;
+      }
+
+      document.getElementById('login-view').style.display = 'none';
+      document.getElementById('app-view').style.display = 'none';
+      document.getElementById('setup-view').style.display = 'none';
+      document.getElementById('sso-login-view').style.display = 'none';
+      document.getElementById('admin-view').style.display = 'none';
+
+      if (!authState.initialized) {
+        document.getElementById('setup-view').style.display = 'block';
+        return;
+      }
+
+      if (!authState.authenticated) {
+        document.getElementById('sso-login-view').style.display = 'block';
+        const oidcBtn = document.getElementById('oidc-login-btn');
+        if (authState.oidc && authState.oidc.enabled) {
+          oidcBtn.style.display = 'block';
+          oidcBtn.textContent = `Sign in with ${authState.oidc.display_name || 'SSO / OIDC'}`;
+        }
+        if (oidcErr) {
+          document.getElementById('sso-error').textContent = oidcErr;
+        }
+        return;
+      }
+
+      const pill = document.getElementById('auth-user-pill');
+      pill.style.display = 'inline-block';
+      pill.textContent = authState.role === 'admin' ? `Admin: ${authState.username}` : authState.username;
+      document.getElementById('signout-btn').style.display = 'inline-block';
+
+      if (authState.role === 'admin') {
+        document.getElementById('admin-view').style.display = 'flex';
+        await loadAdminPanel();
+        return;
+      }
+
+      if (authState.webdav_enabled) {
+        document.getElementById('webdav-sync-btn').style.display = 'inline-block';
+      }
+      await loadApp();
+    }
+
+    async function submitAdminSetup(e) {
+      e.preventDefault();
+      document.getElementById('setup-error').textContent = '';
+      const res = await fetch('/api/auth/setup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: document.getElementById('setup-username').value.trim(),
+          password: document.getElementById('setup-password').value,
+        }),
+      });
+      if (res.ok) {
+        location.href = '/';
+      } else {
+        const err = await res.json();
+        document.getElementById('setup-error').textContent = err.detail || 'Setup failed';
+      }
+    }
+
+    async function submitAdminLogin(e) {
+      e.preventDefault();
+      document.getElementById('admin-login-error').textContent = '';
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: document.getElementById('admin-login-user').value.trim(),
+          password: document.getElementById('admin-login-pass').value,
+        }),
+      });
+      if (res.ok) {
+        location.href = '/';
+      } else {
+        const err = await res.json();
+        document.getElementById('admin-login-error').textContent = err.detail || 'Invalid credentials';
+      }
+    }
+
+    async function loadAdminPanel() {
+      const res = await fetch('/api/admin/users');
+      if (!res.ok) return;
+      const data = await res.json();
+      authState.webdav_enabled = data.webdav_enabled;
+      authState.webdav_path = data.webdav_path || '/webdav';
+
+      const tbody = document.getElementById('admin-users-tbody');
+      tbody.innerHTML = '';
+      (data.users || []).forEach(u => {
+        const tr = document.createElement('tr');
+        tr.innerHTML = `
+          <td><strong>${escapeHtml(u.username)}</strong></td>
+          <td><code>/data/users/${escapeHtml(u.folder_slug || '')}/</code></td>
+          <td>${u.has_webdav_password ? '<span class="badge-ok">Configured</span>' : '<span class="badge-muted">Not set</span>'}</td>
+          <td>${u.enabled ? '<span class="badge-ok">Active</span>' : '<span class="badge-warn">Disabled</span>'}</td>
+          <td style="display:flex;flex-wrap:wrap;gap:6px;"></td>
+        `;
+        const actCell = tr.lastElementChild;
+
+        const togBtn = document.createElement('button');
+        togBtn.type = 'button';
+        togBtn.className = 'btn-sm btn-open';
+        togBtn.textContent = u.enabled ? 'Disable' : 'Enable';
+        togBtn.onclick = () => toggleOidcUser(u.id, !u.enabled);
+        actCell.appendChild(togBtn);
+
+        if (data.webdav_enabled) {
+          const wdBtn = document.createElement('button');
+          wdBtn.type = 'button';
+          wdBtn.className = 'btn-sm btn-open';
+          wdBtn.textContent = 'WebDAV Password';
+          wdBtn.onclick = () => openWebdavModal(u.id, u.username);
+          actCell.appendChild(wdBtn);
+        }
+
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'btn-sm btn-del';
+        delBtn.textContent = 'Delete';
+        delBtn.onclick = () => openDeleteUserModal(u);
+        actCell.appendChild(delBtn);
+
+        tbody.appendChild(tr);
+      });
+
+      const o = data.oidc || {};
+      document.getElementById('admin-oidc-summary').innerHTML =
+        `<div><strong>Provider:</strong> ${escapeHtml(o.display_name || '')} (${o.enabled ? 'Enabled' : 'Not configured'})</div>` +
+        `<div><strong>Issuer:</strong> <code>${escapeHtml(o.issuer_url || '—')}</code></div>` +
+        `<div><strong>Client ID:</strong> <code>${escapeHtml(o.client_id || '—')}</code> &nbsp; <strong>Claim:</strong> <code>${escapeHtml(o.username_claim || '')}</code></div>` +
+        `<div><strong>Callback URL:</strong> <code>${escapeHtml(o.redirect_uri || '')}</code></div>`;
+    }
+
+    async function createOidcUser(e) {
+      e.preventDefault();
+      document.getElementById('admin-user-msg').textContent = '';
+      document.getElementById('admin-user-err').textContent = '';
+      const inp = document.getElementById('new-oidc-username');
+      const res = await fetch('/api/admin/users', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: inp.value.trim() }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        inp.value = '';
+        document.getElementById('admin-user-msg').textContent = `Created OIDC user '${data.username}' (/data/users/${data.folder_slug}/).`;
+        await loadAdminPanel();
+      } else {
+        document.getElementById('admin-user-err').textContent = data.detail || 'Failed to create user';
+      }
+    }
+
+    async function toggleOidcUser(userId, enabled) {
+      await fetch(`/api/admin/users/${userId}/toggle`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled }),
+      });
+      await loadAdminPanel();
+    }
+
+    function openDeleteUserModal(u) {
+      deleteTargetUser = u;
+      document.getElementById('del-user-text').textContent = `Delete OIDC user '${u.username}'?`;
+      document.getElementById('del-user-files-cb').checked = false;
+      document.getElementById('delete-user-modal').classList.add('open');
+    }
+
+    function closeDeleteUserModal() {
+      deleteTargetUser = null;
+      document.getElementById('delete-user-modal').classList.remove('open');
+    }
+
+    async function confirmDeleteUser() {
+      if (!deleteTargetUser) return;
+      const delFiles = document.getElementById('del-user-files-cb').checked;
+      await fetch(`/api/admin/users/${deleteTargetUser.id}?delete_files=${delFiles ? 'true' : 'false'}`, {
+        method: 'DELETE',
+      });
+      closeDeleteUserModal();
+      await loadAdminPanel();
+    }
+
+    async function changeAdminPassword(e) {
+      e.preventDefault();
+      document.getElementById('admin-pw-msg').textContent = '';
+      document.getElementById('admin-pw-err').textContent = '';
+      const res = await fetch('/api/auth/password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          current_password: document.getElementById('admin-cur-pw').value,
+          new_password: document.getElementById('admin-new-pw').value,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        document.getElementById('admin-cur-pw').value = '';
+        document.getElementById('admin-new-pw').value = '';
+        document.getElementById('admin-pw-msg').textContent = 'Admin password updated.';
+      } else {
+        document.getElementById('admin-pw-err').textContent = data.detail || 'Update failed';
+      }
+    }
+
+    function openWebdavModal(userId, username) {
+      webdavModalUserId = userId;
+      webdavModalUsername = username || authState.username || '';
+      const url = `${window.location.origin}${authState.webdav_path || '/webdav'}/`;
+      document.getElementById('webdav-url-text').textContent = url;
+      document.getElementById('webdav-user-text').textContent = webdavModalUsername;
+      document.getElementById('webdav-pw-result').style.display = 'none';
+      document.getElementById('webdav-pw-status').textContent = '';
+      document.getElementById('webdav-modal').classList.add('open');
+    }
+
+    function closeWebdavModal() {
+      document.getElementById('webdav-modal').classList.remove('open');
+      if (authState.role === 'admin') loadAdminPanel();
+    }
+
+    async function generateWebdavPassword() {
+      const endpoint = webdavModalUserId
+        ? `/api/admin/users/${webdavModalUserId}/webdav-password`
+        : '/api/me/webdav-password';
+      const res = await fetch(endpoint, { method: 'POST' });
+      if (!res.ok) return;
+      const data = await res.json();
+      document.getElementById('webdav-pw-value').textContent = data.password;
+      document.getElementById('webdav-pw-result').style.display = 'block';
+      document.getElementById('webdav-pw-status').textContent = 'Copy this password now — it will not be shown again.';
+    }
+
+    async function revokeWebdavPassword() {
+      const endpoint = webdavModalUserId
+        ? `/api/admin/users/${webdavModalUserId}/webdav-password`
+        : '/api/me/webdav-password';
+      const res = await fetch(endpoint, { method: 'DELETE' });
+      if (!res.ok) return;
+      document.getElementById('webdav-pw-result').style.display = 'none';
+      document.getElementById('webdav-pw-status').textContent = 'WebDAV App Password revoked.';
+    }
+
+    bootApp();
   </script>
+
+  <!-- WebDAV Sync App Password Modal -->
+  <div id="webdav-modal" class="mmex-modal-backdrop" onclick="if (event.target === this) closeWebdavModal()">
+    <div class="mmex-modal" style="max-width:480px;">
+      <div class="mmex-modal-head">
+        <h3>WebDAV Sync Credentials</h3>
+        <button type="button" class="btn-ghost btn-sm" onclick="closeWebdavModal()">✕</button>
+      </div>
+      <div class="mmex-modal-body">
+        <p style="margin-bottom:10px;color:#475569;">Use these credentials in <strong>FreeFileSync</strong> or <strong>Rclone</strong> (with <code>owncloud</code>/<code>nextcloud</code> vendor). Your WebDAV root <code>/</code> is isolated to your own folder.</p>
+        <div><strong>WebDAV URL:</strong> <code id="webdav-url-text"></code></div>
+        <div style="margin-top:4px;"><strong>Username:</strong> <code id="webdav-user-text"></code></div>
+        <div id="webdav-pw-result" style="display:none;">
+          <div class="pw-reveal-box" id="webdav-pw-value"></div>
+        </div>
+        <div id="webdav-pw-status" style="font-size:12px;color:#166534;margin-top:6px;"></div>
+      </div>
+      <div class="mmex-modal-foot">
+        <button type="button" class="btn-sm btn-del" onclick="revokeWebdavPassword()">Revoke</button>
+        <button type="button" class="btn-sm btn-open" onclick="generateWebdavPassword()">Generate / Rotate Password</button>
+        <button type="button" class="btn-secondary" style="width:auto;margin-top:0;padding:6px 12px;" onclick="closeWebdavModal()">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Delete OIDC User Modal -->
+  <div id="delete-user-modal" class="mmex-modal-backdrop" onclick="if (event.target === this) closeDeleteUserModal()">
+    <div class="mmex-modal" style="max-width:420px;">
+      <div class="mmex-modal-head">
+        <h3>Delete OIDC User</h3>
+        <button type="button" class="btn-ghost btn-sm" onclick="closeDeleteUserModal()">✕</button>
+      </div>
+      <div class="mmex-modal-body">
+        <p id="del-user-text" style="margin-bottom:10px;"></p>
+        <label style="display:flex;align-items:center;gap:8px;font-size:13px;color:#b91c1c;">
+          <input type="checkbox" id="del-user-files-cb"> Also delete user's <code>/data/users/&lt;slug&gt;/</code> files
+        </label>
+      </div>
+      <div class="mmex-modal-foot">
+        <button type="button" class="btn-secondary" style="width:auto;margin-top:0;padding:6px 12px;" onclick="closeDeleteUserModal()">Cancel</button>
+        <button type="button" class="btn-sm btn-del" onclick="confirmDeleteUser()">Delete User</button>
+      </div>
+    </div>
+  </div>
 </body>
 </html>

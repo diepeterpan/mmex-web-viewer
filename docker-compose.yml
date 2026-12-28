@@ -19,6 +19,19 @@ services:
       # - WEBDAV_PASSWORD_FILE=/run/secrets/webdav_password
       # - WEBDAV_MAX_FAILED_ATTEMPTS=5
       # - WEBDAV_LOCKOUT_SECONDS=60
+      # Optional Multi-User OIDC Mode (enables Admin user management, per-user /data/users/<slug>/ folders, & per-user WebDAV)
+      # - OIDC_ENABLED=true
+      # - DATA_DIR=/data
+      # - OIDC_ISSUER_URL=https://auth.example.com
+      # - OIDC_CLIENT_ID=mmex-web-viewer
+      # - OIDC_CLIENT_SECRET=
+      # - OIDC_REDIRECT_URI=https://mmex.example.com/api/auth/oidc/callback
+      # - OIDC_DISPLAY_NAME=Authelia
+      # - OIDC_SCOPES=openid profile email
+      # - OIDC_USERNAME_CLAIM=preferred_username
+      # - ADMIN_USERNAME=admin
+      # - ADMIN_PASSWORD=change-me-admin-password
+      # - ADMIN_RESET_PASSWORD=
     volumes:
       # Writable by default for UI database upload/delete; append :ro and set MMB_UPLOAD_ENABLE=false for strict read-only sync
       - /path/to/your/mmex/folder:/data

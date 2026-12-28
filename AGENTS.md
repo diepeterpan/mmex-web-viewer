@@ -7,7 +7,7 @@ Read-only, self-hosted web viewer for encrypted Money Manager Ex (`.mmb`) SQLCip
 - **Version Bump Rule:** Increment the patch version in `VERSION` (e.g. `0.1.0` -> `0.1.1`) on every code change after all tests pass.
 
 ## Tech Stack
-- **Backend:** Python 3.12+ (local `.venv` on 3.13.5), FastAPI (`0.115.6`), Uvicorn (`0.34.0`), Jinja2 (`3.1.5`), `python-multipart` (`0.0.20`), `WsgiDAV` (`4.3.3`), `a2wsgi` (`1.10.8`).
+- **Backend:** Python 3.12+ (local `.venv` on 3.13.5), FastAPI (`0.115.6`), Uvicorn (`0.34.0`), Jinja2 (`3.1.5`), `python-multipart` (`0.0.20`), `WsgiDAV` (`4.3.3`), `a2wsgi` (`1.10.8`), `httpx` (`>=0.28.0`), `PyJWT[crypto]` (`>=2.10.0`), `argon2-cffi` (`>=23.1.0`).
 - **Database & Reports:** `sqlcipher3-binary` (`0.5.4`), `lupa` (`>=2.4`, Lua 5.4), built-in pure-Python `htmltmpl` renderer in `app/report_engine.py`.
 - **Testing:** `pytest` + `httpx` (`requirements-dev.txt`).
 
@@ -21,7 +21,9 @@ Read-only, self-hosted web viewer for encrypted Money Manager Ex (`.mmb`) SQLCip
   - `db.py` — `open_mmb_readonly()` and `open_mmex_ini_readonly()` copy `.mmb`/`.emb` or optional `mmexini.db3` (`MMEX_INI_PATH` or next to `.mmb`/`.emb`) to `/dev/shm` (or tempdir) with `PRAGMA query_only = ON;`, and delete the temp copy on exit; also manages `MMB_PATH` folder listing/selection/sanitization.
   - `date_ranges.py` — MMEX `mmDateRange2` evaluator (`"<label>; <name>"` / `so..eo p` / `F` / `,`) + `REPORTING_RANGE_DEFAULT` (28 presets); loads `REPORTING_RANGE` from `mmexini.db3` (`SETTING_V1`) first, then DB `SETTING_V1`/`INFOTABLE_V1`, then defaults.
   - `report_engine.py` — sandboxed Lua (`record:get`/`set`, `result:set`, safe `os.date`) + `htmltmpl` parser (`TMPL_VAR`, `TMPL_LOOP`, `TMPL_IF`, `TMPL_UNLESS`, `<!-- TMPL_* -->`) + `&begin_date`/`&end_date`/`&single_date`/`&only_years` substitution.
-  - `webdav.py` — optional, fail-closed `WsgiDAV` + `a2wsgi` sync endpoint (`WEBDAV_ENABLE=true`, mounted at `WEBDAV_PATH` `/webdav`) with HTTP Basic + Digest auth (`WEBDAV_USER`, `WEBDAV_PASSWORD` / `WEBDAV_PASSWORD_FILE`), per-IP brute-force rate limiting (`WebDAVGuardASGI`), and strict root-only MMEX + FreeFileSync filename allowlist (`is_allowed_webdav_path()`).
+  - `auth_store.py` — multi-user SQLite store (`<DATA_DIR>/.mmex-auth/users.db`) for local Admin (`ADMIN_USERNAME`/`ADMIN_PASSWORD`/`ADMIN_RESET_PASSWORD`), pre-approved OIDC users, `auth_sessions`, Argon2id + Digest HA1 WebDAV App Passwords, and isolated `/data/users/<slug>/` folders.
+  - `oidc.py` — OIDC SSO client (`OIDCConfig`, `OIDCService`) with discovery, JWKS signature verification, PKCE `S256`, `state`/`nonce`, `userinfo` fallback, and custom CA support.
+  - `webdav.py` — optional, fail-closed `WsgiDAV` + `a2wsgi` sync endpoint (`WEBDAV_ENABLE=true`, mounted at `WEBDAV_PATH` `/webdav`) with HTTP Basic + Digest auth, `X-OC-Mtime` preservation, per-IP brute-force rate limiting (`WebDAVGuardASGI`), strict MMEX + FreeFileSync filename allowlist, and per-user chrooted `MultiUserWebDAVDomainController` + `PerUserFilesystemProvider` when `OIDC_ENABLED=true`.
   - `templates/index.html` — mobile/iPad-responsive UI with login form, global date selector toolbar, and searchable grouped sidebar.
 - `script/`
   - `start.sh` — starts Uvicorn on `0.0.0.0:8000` (accepts optional `.mmb`/`.emb` path arg).

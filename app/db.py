@@ -3,6 +3,7 @@ import shutil
 import sqlite3
 import tempfile
 from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -13,6 +14,7 @@ INI_FILENAME = "mmexini.db3"
 
 # Stores (env_mmb_path_at_set_time, selected_path) so env overrides in tests reset automatically
 _active_override: Optional[Tuple[str, str]] = None
+_request_storage_dir: ContextVar[Optional[Path]] = ContextVar("mmex_request_storage_dir", default=None)
 
 
 def _env_mmb_path() -> str:
@@ -36,7 +38,20 @@ def reset_active_mmb_path() -> None:
     _active_override = None
 
 
+@contextmanager
+def scoped_storage_dir(storage_dir: Optional[Path]):
+    """Bind request-local storage_dir for multi-user isolation without touching global state."""
+    token = _request_storage_dir.set(storage_dir.resolve() if storage_dir is not None else None)
+    try:
+        yield
+    finally:
+        _request_storage_dir.reset(token)
+
+
 def get_mmb_storage_dir() -> Path:
+    scoped = _request_storage_dir.get()
+    if scoped is not None:
+        return scoped
     return Path(get_active_mmb_path()).resolve().parent
 
 
@@ -53,24 +68,28 @@ def sanitize_db_filename(filename: str) -> str:
     return base
 
 
-def resolve_db_file(filename: str) -> Path:
+def resolve_db_file(filename: str, storage_dir: Optional[Path] = None) -> Path:
     """Resolve a sanitized .mmb/.emb filename inside the storage directory."""
     safe_name = sanitize_db_filename(filename)
-    storage_dir = get_mmb_storage_dir()
-    target = (storage_dir / safe_name).resolve()
-    if target.parent != storage_dir:
+    base_dir = (storage_dir or get_mmb_storage_dir()).resolve()
+    target = (base_dir / safe_name).resolve()
+    if target.parent != base_dir:
         raise ValueError("Invalid database path.")
     return target
 
 
-def list_mmb_files() -> List[Dict[str, Any]]:
+def list_mmb_files(
+    storage_dir: Optional[Path] = None,
+    active_mmb_path: Optional[str] = None,
+) -> List[Dict[str, Any]]:
     """List .mmb and .emb files in the active storage directory."""
-    storage_dir = get_mmb_storage_dir()
-    if not storage_dir.is_dir():
+    base_dir = (storage_dir or get_mmb_storage_dir()).resolve()
+    if not base_dir.is_dir():
         return []
-    active_resolved = str(Path(get_active_mmb_path()).resolve())
+    active_str = active_mmb_path if active_mmb_path is not None else get_active_mmb_path()
+    active_resolved = str(Path(active_str).resolve()) if active_str else ""
     items: List[Dict[str, Any]] = []
-    for entry in sorted(storage_dir.iterdir(), key=lambda p: p.name.lower()):
+    for entry in sorted(base_dir.iterdir(), key=lambda p: p.name.lower()):
         if not entry.is_file() or entry.suffix.lower() not in ALLOWED_DB_EXTENSIONS:
             continue
         st = entry.stat()
@@ -79,7 +98,7 @@ def list_mmb_files() -> List[Dict[str, Any]]:
                 "name": entry.name,
                 "size_bytes": st.st_size,
                 "modified": datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
-                "active": str(entry.resolve()) == active_resolved,
+                "active": bool(active_resolved and str(entry.resolve()) == active_resolved),
             }
         )
     return items
@@ -90,11 +109,11 @@ def _escape_pragma(value: str) -> str:
 
 
 @contextmanager
-def open_mmb_readonly(password: str):
+def open_mmb_readonly(password: str, mmb_path: Optional[str] = None):
     """Copy the encrypted .mmb/.emb file to tmpfs/tempdir and open it read-only."""
-    mmb_path = get_active_mmb_path()
-    if not os.path.exists(mmb_path):
-        raise FileNotFoundError(f"Database not found at {mmb_path}")
+    resolved_mmb = mmb_path if mmb_path is not None else get_active_mmb_path()
+    if not resolved_mmb or not os.path.exists(resolved_mmb):
+        raise FileNotFoundError(f"Database not found at {resolved_mmb}")
 
     shm_dir = "/dev/shm" if os.path.isdir("/dev/shm") else tempfile.gettempdir()
     fd, tmp_path = tempfile.mkstemp(suffix=".mmb", dir=shm_dir)
@@ -102,7 +121,7 @@ def open_mmb_readonly(password: str):
 
     conn = None
     try:
-        shutil.copy2(mmb_path, tmp_path)
+        shutil.copy2(resolved_mmb, tmp_path)
         escaped_pw = _escape_pragma(password)
 
         # Try SQLCipher 4 defaults first, then fall back to SQLCipher 3
@@ -133,8 +152,12 @@ def open_mmb_readonly(password: str):
             os.remove(tmp_path)
 
 
-def get_mmex_ini_path() -> Optional[Path]:
-    """Return path to optional mmexini.db3 (MMEX_INI_PATH env var or next to active .mmb/.emb)."""
+def get_mmex_ini_path(storage_dir: Optional[Path] = None) -> Optional[Path]:
+    """Return path to optional mmexini.db3 (per-user folder in multi-user mode, or MMEX_INI_PATH / active folder)."""
+    scoped = storage_dir or _request_storage_dir.get()
+    if scoped is not None:
+        local_ini = scoped.resolve() / INI_FILENAME
+        return local_ini.resolve() if local_ini.is_file() else None
     env_ini = os.getenv("MMEX_INI_PATH", "").strip()
     if env_ini:
         p = Path(env_ini)
@@ -146,9 +169,9 @@ def get_mmex_ini_path() -> Optional[Path]:
     return None
 
 
-def get_mmex_ini_info() -> Dict[str, Any]:
+def get_mmex_ini_info(storage_dir: Optional[Path] = None) -> Dict[str, Any]:
     """Return metadata about the optional desktop mmexini.db3 settings database."""
-    ini_path = get_mmex_ini_path()
+    ini_path = get_mmex_ini_path(storage_dir=storage_dir)
     if not ini_path:
         return {
             "exists": False,

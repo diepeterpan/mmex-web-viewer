@@ -1958,3 +1958,248 @@ def test_webdav_sync_security_allowlist_and_freefilesync_flow(tmp_path, monkeypa
     finally:
         monkeypatch.delenv("WEBDAV_ENABLE", raising=False)
         mount_webdav_if_enabled(app)
+
+
+def test_multiuser_admin_bootstrap_reset_and_role_isolation(tmp_path, monkeypatch):
+    """Multi-user mode: first-run Admin setup, ADMIN_RESET_PASSWORD recovery, OIDC user CRUD, and Admin 403 on financial routes."""
+    from fastapi.testclient import TestClient
+    from app.auth_store import init_auth_db
+    from app.main import app
+
+    data_dir = tmp_path / "multi_data"
+    data_dir.mkdir()
+    monkeypatch.setenv("OIDC_ENABLED", "true")
+    monkeypatch.setenv("DATA_DIR", str(data_dir))
+    monkeypatch.delenv("ADMIN_USERNAME", raising=False)
+    monkeypatch.delenv("ADMIN_PASSWORD", raising=False)
+    monkeypatch.delenv("ADMIN_RESET_PASSWORD", raising=False)
+
+    with TestClient(app) as c:
+        st0 = c.get("/api/auth/status").json()
+        assert st0["oidc_mode"] is True
+        assert st0["initialized"] is False
+        assert st0["authenticated"] is False
+
+        # First-run setup creates Admin and signs in
+        r_setup = c.post("/api/auth/setup", json={"username": "rootadmin", "password": "AdminPass123"})
+        assert r_setup.status_code == 200
+        # Second setup attempt is blocked
+        assert c.post("/api/auth/setup", json={"username": "other", "password": "OtherPass123"}).status_code == 400
+
+        # Admin cannot access financial / database routes (strict 403)
+        assert c.get("/api/databases").status_code == 403
+        assert c.get("/api/reports").status_code == 403
+        assert c.get("/api/bank-accounts").status_code == 403
+        assert c.post("/api/login", json={"password": "demo1234"}).status_code == 403
+
+        # Admin creates OIDC user alice, toggles, and deletes (keep files vs delete files)
+        r_u1 = c.post("/api/admin/users", json={"username": "alice"})
+        assert r_u1.status_code == 200
+        alice_id = r_u1.json()["id"]
+        alice_dir = data_dir / "users" / r_u1.json()["folder_slug"]
+        assert alice_dir.is_dir()
+        (alice_dir / "test.txt").write_text("keep", encoding="utf-8")
+
+        assert c.post(f"/api/admin/users/{alice_id}/toggle", json={"enabled": False}).json()["enabled"] is False
+        assert c.delete(f"/api/admin/users/{alice_id}?delete_files=false").status_code == 200
+        assert alice_dir.is_dir()
+
+        r_u2 = c.post("/api/admin/users", json={"username": "bob"})
+        bob_id = r_u2.json()["id"]
+        bob_dir = data_dir / "users" / r_u2.json()["folder_slug"]
+        assert bob_dir.is_dir()
+        assert c.delete(f"/api/admin/users/{bob_id}?delete_files=true").status_code == 200
+        assert not bob_dir.exists()
+
+        # ADMIN_RESET_PASSWORD resets Admin password and revokes existing Admin sessions
+        monkeypatch.setenv("ADMIN_RESET_PASSWORD", "NewRecoveryPass99")
+        init_auth_db()
+        # Old cookie session is now revoked -> 401
+        assert c.get("/api/admin/users").status_code == 401
+        # Old password fails, new recovery password works
+        assert c.post("/api/auth/login", json={"username": "rootadmin", "password": "AdminPass123"}).status_code == 401
+        assert c.post("/api/auth/login", json={"username": "rootadmin", "password": "NewRecoveryPass99"}).status_code == 200
+        assert c.get("/api/admin/users").status_code == 200
+
+
+def test_oidc_pkce_jwks_callback_and_per_user_isolation(tmp_path, monkeypatch):
+    """OIDC PKCE S256 + JWKS callback: rejects unknown users, isolates Alice & Bob folders/sessions, blocks /api/admin/*."""
+    import json
+    from urllib.parse import parse_qs, urlparse
+    import httpx
+    import jwt as pyjwt
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from fastapi.testclient import TestClient
+    from app.auth_store import create_oidc_user, init_auth_db
+    from app.main import app
+    from app.oidc import OIDCConfig, OIDCService
+
+    data_dir = tmp_path / "oidc_data"
+    data_dir.mkdir()
+    monkeypatch.setenv("OIDC_ENABLED", "true")
+    monkeypatch.setenv("DATA_DIR", str(data_dir))
+    monkeypatch.setenv("ADMIN_USERNAME", "admin")
+    monkeypatch.setenv("ADMIN_PASSWORD", "AdminPass123")
+    monkeypatch.setenv("OIDC_ISSUER_URL", "https://idp.test")
+    monkeypatch.setenv("OIDC_CLIENT_ID", "mmex-client")
+    monkeypatch.setenv("OIDC_CLIENT_SECRET", "mmex-secret")
+    init_auth_db()
+
+    create_oidc_user("alice")
+    create_oidc_user("bob")
+
+    # Generate RSA keypair for mock IdP JWKS + id_token signing
+    priv_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    pub_jwk = json.loads(pyjwt.algorithms.RSAAlgorithm.to_jwk(priv_key.public_key()))
+    pub_jwk["kid"] = "test-kid-1"
+    pub_jwk["use"] = "sig"
+    pub_jwk["alg"] = "RS256"
+
+    next_sub_user = {"username": "eve"}
+    captured_nonce = {"nonce": ""}
+
+    def mock_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/.well-known/openid-configuration":
+            return httpx.Response(200, json={
+                "issuer": "https://idp.test",
+                "authorization_endpoint": "https://idp.test/authorize",
+                "token_endpoint": "https://idp.test/token",
+                "jwks_uri": "https://idp.test/jwks",
+            })
+        if request.url.path == "/jwks":
+            return httpx.Response(200, json={"keys": [pub_jwk]})
+        if request.url.path == "/token":
+            import time as _t
+            now = int(_t.time())
+            id_tok = pyjwt.encode(
+                {
+                    "iss": "https://idp.test",
+                    "aud": "mmex-client",
+                    "sub": f"sub-{next_sub_user['username']}",
+                    "preferred_username": next_sub_user["username"],
+                    "nonce": captured_nonce["nonce"],
+                    "iat": now,
+                    "exp": now + 300,
+                },
+                priv_key,
+                algorithm="RS256",
+                headers={"kid": "test-kid-1"},
+            )
+            return httpx.Response(200, json={"id_token": id_tok, "access_token": "tok"})
+        return httpx.Response(404)
+
+    mock_http = httpx.AsyncClient(transport=httpx.MockTransport(mock_handler))
+    app.state.oidc_service = OIDCService(OIDCConfig.from_env(), http_client=mock_http)
+
+    # Create distinct MMBs for Alice and Bob
+    alice_mmb_src = tmp_path / "alice_src.mmb"
+    bob_mmb_src = tmp_path / "bob_src.mmb"
+    create_sample_db(str(alice_mmb_src), "alicepw", compat=4, force=True)
+    create_sample_db(str(bob_mmb_src), "bobpw", compat=4, force=True)
+
+    try:
+        # 1. Unknown OIDC user 'eve' must be rejected (no auto-provisioning)
+        with TestClient(app) as c_eve:
+            r_login = c_eve.get("/api/auth/oidc/login", follow_redirects=False)
+            assert r_login.status_code == 302
+            qs = parse_qs(urlparse(r_login.headers["location"]).query)
+            captured_nonce["nonce"] = qs["nonce"][0]
+            r_cb = c_eve.get(f"/api/auth/oidc/callback?code=c1&state={qs['state'][0]}", follow_redirects=False)
+            assert r_cb.status_code == 302
+            assert "not+authorized" in r_cb.headers["location"]
+            assert c_eve.get("/api/auth/status").json()["authenticated"] is False
+
+        # 2. Pre-created Alice signs in, uploads alice.mmb, unlocks it, and cannot hit /api/admin/*
+        with TestClient(app) as c_alice, TestClient(app) as c_bob:
+            next_sub_user["username"] = "alice"
+            r_login = c_alice.get("/api/auth/oidc/login", follow_redirects=False)
+            qs = parse_qs(urlparse(r_login.headers["location"]).query)
+            captured_nonce["nonce"] = qs["nonce"][0]
+            assert c_alice.get(f"/api/auth/oidc/callback?code=c2&state={qs['state'][0]}", follow_redirects=False).status_code == 302
+            assert c_alice.get("/api/admin/users").status_code == 403
+
+            with open(alice_mmb_src, "rb") as f:
+                assert c_alice.post("/api/upload", files={"file": ("alice.mmb", f, "application/octet-stream")}).status_code == 200
+            assert c_alice.post("/api/login", json={"password": "alicepw"}).status_code == 200
+
+            # Bob signs in separately and uploads bob.mmb
+            next_sub_user["username"] = "bob"
+            r_login_b = c_bob.get("/api/auth/oidc/login", follow_redirects=False)
+            qsb = parse_qs(urlparse(r_login_b.headers["location"]).query)
+            captured_nonce["nonce"] = qsb["nonce"][0]
+            assert c_bob.get(f"/api/auth/oidc/callback?code=c3&state={qsb['state'][0]}", follow_redirects=False).status_code == 302
+            with open(bob_mmb_src, "rb") as f:
+                assert c_bob.post("/api/upload", files={"file": ("bob.mmb", f, "application/octet-stream")}).status_code == 200
+
+            # Strict isolation: Alice only sees alice.mmb, Bob only sees bob.mmb
+            assert [d["name"] for d in c_alice.get("/api/databases").json()["databases"]] == ["alice.mmb"]
+            assert [d["name"] for d in c_bob.get("/api/databases").json()["databases"]] == ["bob.mmb"]
+            assert c_alice.post("/api/databases/select", json={"filename": "bob.mmb"}).status_code == 404
+            assert c_alice.delete("/api/databases/bob.mmb").status_code == 404
+            assert c_alice.get("/api/accounts").status_code == 200
+    finally:
+        if hasattr(app.state, "oidc_service"):
+            delattr(app.state, "oidc_service")
+
+
+def test_multiuser_chrooted_webdav_and_app_passwords(tmp_path, monkeypatch):
+    """Per-user chrooted WebDAV: OIDC users authenticate via App Passwords, see only their folder, and Admin is rejected."""
+    import base64
+    from fastapi.testclient import TestClient
+    from app.auth_store import create_oidc_user, init_auth_db
+    from app.main import app, mount_webdav_if_enabled
+
+    data_dir = tmp_path / "wd_multi"
+    data_dir.mkdir()
+    monkeypatch.setenv("OIDC_ENABLED", "true")
+    monkeypatch.setenv("DATA_DIR", str(data_dir))
+    monkeypatch.setenv("ADMIN_USERNAME", "admin")
+    monkeypatch.setenv("ADMIN_PASSWORD", "AdminPass123")
+    monkeypatch.setenv("WEBDAV_ENABLE", "true")
+    init_auth_db()
+
+    alice = create_oidc_user("alice")
+    bob = create_oidc_user("bob")
+    (data_dir / "users" / bob.folder_slug / "bob_secret.mmb").write_bytes(b"bob-only")
+
+    mount_webdav_if_enabled(app)
+    try:
+        with TestClient(app) as c:
+            # Admin generates WebDAV App Password for Alice
+            assert c.post("/api/auth/login", json={"username": "admin", "password": "AdminPass123"}).status_code == 200
+            wd_cred = c.post(f"/api/admin/users/{alice.id}/webdav-password").json()
+            alice_pw = wd_cred["password"]
+
+            alice_auth = "Basic " + base64.b64encode(f"alice:{alice_pw}".encode()).decode("ascii")
+            admin_auth = "Basic " + base64.b64encode(b"admin:AdminPass123").decode("ascii")
+
+            # Admin cannot use WebDAV
+            assert c.request("OPTIONS", "/webdav/", headers={"Authorization": admin_auth}).status_code == 401
+
+            # Alice uploads & moves inside her chrooted /webdav/ -> lands in /data/users/alice/
+            assert c.put(
+                "/webdav/alice_fin.mmb.ffs_tmp",
+                content=b"SQLite format 3\x00alice",
+                headers={"Authorization": alice_auth, "X-OC-Mtime": "1700000123"},
+            ).status_code in (200, 201, 204)
+            assert c.request(
+                "MOVE",
+                "/webdav/alice_fin.mmb.ffs_tmp",
+                headers={"Authorization": alice_auth, "Destination": "http://testserver/webdav/alice_fin.mmb"},
+            ).status_code in (201, 204)
+            assert (data_dir / "users" / alice.folder_slug / "alice_fin.mmb").is_file()
+
+            # Alice PROPFIND shows alice_fin.mmb and NEVER bob_secret.mmb
+            pf = c.request("PROPFIND", "/webdav/", headers={"Authorization": alice_auth, "Depth": "1"})
+            assert pf.status_code == 207
+            assert "alice_fin.mmb" in pf.text
+            assert "bob_secret.mmb" not in pf.text
+            assert c.get("/webdav/bob_secret.mmb", headers={"Authorization": alice_auth}).status_code == 404
+
+            # Revoking Alice's App Password immediately blocks WebDAV
+            assert c.delete(f"/api/admin/users/{alice.id}/webdav-password").status_code == 200
+            assert c.get("/webdav/alice_fin.mmb", headers={"Authorization": alice_auth}).status_code == 401
+    finally:
+        monkeypatch.delenv("WEBDAV_ENABLE", raising=False)
+        monkeypatch.delenv("OIDC_ENABLED", raising=False)
+        mount_webdav_if_enabled(app)

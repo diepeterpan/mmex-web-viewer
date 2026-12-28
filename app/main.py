@@ -4,13 +4,15 @@ import os
 import secrets
 import tempfile
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
+from urllib.parse import urlencode
 from fastapi import FastAPI, File, Form, HTTPException, Request, Response, UploadFile
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.account_viewer import (
     get_account_transactions,
@@ -18,6 +20,26 @@ from app.account_viewer import (
     get_scheduled_transaction_detail,
     get_scheduled_transactions,
     get_transaction_detail,
+)
+from app.auth_store import (
+    AUTH_COOKIE_NAME,
+    AuthUser,
+    authenticate_admin,
+    create_admin,
+    create_auth_session,
+    create_oidc_user,
+    delete_auth_session,
+    delete_oidc_user,
+    generate_webdav_app_password,
+    get_auth_session_user,
+    get_oidc_user_by_username,
+    get_user_storage_dir,
+    has_admin,
+    init_auth_db,
+    list_oidc_users,
+    revoke_webdav_app_password,
+    set_oidc_user_enabled,
+    update_admin_password,
 )
 from app.date_ranges import load_date_ranges
 from app.db import (
@@ -29,10 +51,12 @@ from app.db import (
     open_mmb_readonly,
     reset_active_mmb_path,
     resolve_db_file,
+    scoped_storage_dir,
     set_active_mmb_path,
     validate_mmex_ini_file,
 )
 from app.native_reports import build_visible_native_tree, render_native_report, render_transaction_details
+from app.oidc import OIDCError, OIDCService, is_oidc_enabled
 from app.report_engine import render_grm_report
 from app.settings import extract_saved_report_defaults, load_db_settings
 from app.webdav import (
@@ -71,8 +95,14 @@ def mount_webdav_if_enabled(target_app: FastAPI, storage_dir: Optional[Path] = N
 mount_webdav_if_enabled(app)
 
 SESSIONS: Dict[str, Tuple[str, float]] = {}
+USER_SESSIONS: Dict[str, Tuple[int, str, str, float]] = {}
+USER_ACTIVE_MMB: Dict[int, str] = {}
 SESSION_TTL_SECONDS = 1800
 SECURE_COOKIES = os.getenv("SECURE_COOKIES", "false").lower() in ("1", "true", "yes")
+_OIDC_SERVICE_CACHE: Optional[Tuple[Tuple[str, ...], OIDCService]] = None
+
+if is_oidc_enabled():
+    init_auth_db()
 
 
 class LoginRequest(BaseModel):
@@ -81,6 +111,29 @@ class LoginRequest(BaseModel):
 
 class SelectDatabaseRequest(BaseModel):
     filename: str
+
+
+class SetupAdminRequest(BaseModel):
+    username: str = Field(min_length=2, max_length=64)
+    password: str = Field(min_length=8, max_length=128)
+
+
+class AdminLoginRequest(BaseModel):
+    username: str = Field(min_length=1, max_length=64)
+    password: str = Field(min_length=1, max_length=128)
+
+
+class ChangeAdminPasswordRequest(BaseModel):
+    current_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=8, max_length=128)
+
+
+class CreateOIDCUserRequest(BaseModel):
+    username: str = Field(min_length=2, max_length=128)
+
+
+class ToggleUserRequest(BaseModel):
+    enabled: bool
 
 
 def _is_upload_enabled() -> bool:
@@ -96,11 +149,150 @@ def _max_upload_mb() -> int:
         return 100
 
 
-def _current_status() -> Dict[str, Any]:
+def _session_ttl_hours() -> int:
+    raw = os.getenv("SESSION_TTL_HOURS", "12").strip()
+    try:
+        val = int(raw)
+        return val if val >= 1 else 12
+    except ValueError:
+        return 12
+
+
+def _get_oidc_service() -> OIDCService:
+    global _OIDC_SERVICE_CACHE
+    injected = getattr(app.state, "oidc_service", None)
+    if isinstance(injected, OIDCService):
+        return injected
+    sig = (
+        os.getenv("OIDC_ENABLED", ""),
+        os.getenv("OIDC_ISSUER_URL", ""),
+        os.getenv("OIDC_CLIENT_ID", ""),
+        os.getenv("OIDC_CLIENT_SECRET", ""),
+        os.getenv("OIDC_REDIRECT_URI", ""),
+        os.getenv("OIDC_DISPLAY_NAME", ""),
+        os.getenv("OIDC_SCOPES", ""),
+        os.getenv("OIDC_USERNAME_CLAIM", ""),
+        os.getenv("OIDC_CA_CERT", ""),
+        os.getenv("OIDC_TLS_SKIP_VERIFY", ""),
+    )
+    if _OIDC_SERVICE_CACHE is None or _OIDC_SERVICE_CACHE[0] != sig:
+        _OIDC_SERVICE_CACHE = (sig, OIDCService.from_env())
+    return _OIDC_SERVICE_CACHE[1]
+
+
+def _is_https_request(request: Request) -> bool:
+    fwd = (request.headers.get("x-forwarded-proto") or "").lower()
+    return SECURE_COOKIES or request.url.scheme == "https" or fwd == "https"
+
+
+def _default_oidc_callback_url(request: Request) -> str:
+    scheme = "https" if _is_https_request(request) else (request.url.scheme or "http")
+    fwd_host = (request.headers.get("x-forwarded-host") or "").strip()
+    host = fwd_host.split(",")[0].strip() if fwd_host else (request.headers.get("host") or request.url.netloc)
+    return f"{scheme}://{host}/api/auth/oidc/callback"
+
+
+def _set_auth_cookie(response: Response, request: Request, token: str) -> None:
+    response.set_cookie(
+        key=AUTH_COOKIE_NAME,
+        value=token,
+        httponly=True,
+        samesite="lax",
+        secure=_is_https_request(request),
+        max_age=_session_ttl_hours() * 3600,
+        path="/",
+    )
+
+
+def _ensure_auth_ready() -> None:
+    if is_oidc_enabled():
+        init_auth_db()
+
+
+def _require_auth_user(request: Request) -> AuthUser:
+    _ensure_auth_ready()
+    token = request.cookies.get(AUTH_COOKIE_NAME)
+    user = get_auth_session_user(token)
+    if not user:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    return user
+
+
+def _require_admin(request: Request) -> AuthUser:
+    if not is_oidc_enabled():
+        raise HTTPException(status_code=404, detail="Multi-user mode is not enabled")
+    user = _require_auth_user(request)
+    if user.role != "admin":
+        raise HTTPException(status_code=403, detail="Admin privileges required")
+    return user
+
+
+def _require_oidc_user(request: Request) -> AuthUser:
+    user = _require_auth_user(request)
+    if user.role != "user" or not user.folder_slug:
+        raise HTTPException(status_code=403, detail="Admin accounts cannot access financial databases")
+    return user
+
+
+def _get_user_active_mmb(user: AuthUser) -> Tuple[Path, str]:
+    storage_dir = get_user_storage_dir(user.folder_slug or "user")
+    cur_path = USER_ACTIVE_MMB.get(user.id)
+    if cur_path:
+        p = Path(cur_path).resolve()
+        if p.parent == storage_dir and p.is_file():
+            return storage_dir, str(p)
+    files = list_mmb_files(storage_dir=storage_dir, active_mmb_path="")
+    if files:
+        first = str((storage_dir / files[0]["name"]).resolve())
+        USER_ACTIVE_MMB[user.id] = first
+        return storage_dir, first
+    USER_ACTIVE_MMB.pop(user.id, None)
+    return storage_dir, ""
+
+
+def _clear_user_unlock_sessions(user_id: int) -> None:
+    for tok in [k for k, v in USER_SESSIONS.items() if v[0] == user_id]:
+        del USER_SESSIONS[tok]
+
+
+def _current_status(request: Optional[Request] = None) -> Dict[str, Any]:
+    if is_oidc_enabled():
+        _ensure_auth_ready()
+        if request is None:
+            return {
+                "version": APP_VERSION,
+                "oidc_mode": True,
+                "db_exists": False,
+                "db_filename": "",
+                "db_count": 0,
+                "upload_enabled": _is_upload_enabled(),
+                "max_upload_mb": _max_upload_mb(),
+                "ini_file": {"exists": False, "filename": INI_FILENAME, "size_bytes": 0, "modified": "", "source": "none", "deletable": False},
+                "webdav_enabled": is_webdav_enabled(),
+                "webdav_path": get_webdav_mount_path() if is_webdav_enabled() else None,
+            }
+        user = _require_oidc_user(request)
+        storage_dir, active_mmb = _get_user_active_mmb(user)
+        files = list_mmb_files(storage_dir=storage_dir, active_mmb_path=active_mmb)
+        active_path = Path(active_mmb) if active_mmb else None
+        return {
+            "version": APP_VERSION,
+            "oidc_mode": True,
+            "db_exists": bool(active_path and active_path.is_file()),
+            "db_filename": active_path.name if active_path else "",
+            "db_count": len(files),
+            "upload_enabled": _is_upload_enabled(),
+            "max_upload_mb": _max_upload_mb(),
+            "ini_file": get_mmex_ini_info(storage_dir=storage_dir),
+            "webdav_enabled": is_webdav_enabled(),
+            "webdav_path": get_webdav_mount_path() if is_webdav_enabled() else None,
+        }
+
     active_path = Path(get_active_mmb_path())
     files = list_mmb_files()
     return {
         "version": APP_VERSION,
+        "oidc_mode": False,
         "db_exists": active_path.is_file(),
         "db_filename": active_path.name,
         "db_count": len(files),
@@ -140,6 +332,19 @@ def _render_error_html(title: str, detail: str) -> HTMLResponse:
 
 def _get_password(request: Request) -> str:
     token = request.cookies.get("mmex_session")
+    if is_oidc_enabled():
+        user = _require_oidc_user(request)
+        if not token or token not in USER_SESSIONS:
+            raise HTTPException(status_code=401, detail="Not authenticated")
+        uid, mmb_path, password, expiry = USER_SESSIONS[token]
+        if uid != user.id:
+            raise HTTPException(status_code=401, detail="Not authenticated")
+        if time.time() > expiry:
+            del USER_SESSIONS[token]
+            raise HTTPException(status_code=401, detail="Session expired")
+        USER_SESSIONS[token] = (uid, mmb_path, password, time.time() + SESSION_TTL_SECONDS)
+        return password
+
     if not token or token not in SESSIONS:
         raise HTTPException(status_code=401, detail="Not authenticated")
 
@@ -152,18 +357,292 @@ def _get_password(request: Request) -> str:
     return password
 
 
+@contextmanager
+def _open_user_db(request: Request):
+    if is_oidc_enabled():
+        user = _require_oidc_user(request)
+        storage_dir, active_mmb = _get_user_active_mmb(user)
+        token = request.cookies.get("mmex_session")
+        if not token or token not in USER_SESSIONS:
+            raise HTTPException(status_code=401, detail="Not authenticated")
+        uid, mmb_path, password, expiry = USER_SESSIONS[token]
+        if uid != user.id:
+            raise HTTPException(status_code=401, detail="Not authenticated")
+        if time.time() > expiry:
+            del USER_SESSIONS[token]
+            raise HTTPException(status_code=401, detail="Session expired")
+        USER_SESSIONS[token] = (uid, mmb_path, password, time.time() + SESSION_TTL_SECONDS)
+        with scoped_storage_dir(storage_dir):
+            with open_mmb_readonly(password, mmb_path=mmb_path or active_mmb) as conn:
+                yield conn
+        return
+
+    password = _get_password(request)
+    with open_mmb_readonly(password) as conn:
+        yield conn
+
+
 @app.get("/", response_class=HTMLResponse)
 def index(request: Request):
     return templates.TemplateResponse(request=request, name="index.html", context={"version": APP_VERSION})
 
 
+# --- Multi-User Auth, OIDC & Admin User Management Endpoints ---
+
+
+@app.get("/api/auth/status")
+def auth_status(request: Request):
+    if not is_oidc_enabled():
+        return {
+            "oidc_mode": False,
+            "initialized": True,
+            "authenticated": True,
+            "username": None,
+            "role": "single",
+            "auth_type": "single",
+            "oidc": {"enabled": False, "display_name": "SSO / OIDC"},
+            "webdav_enabled": is_webdav_enabled(),
+            "webdav_path": get_webdav_mount_path() if is_webdav_enabled() else None,
+        }
+    _ensure_auth_ready()
+    initialized = has_admin()
+    user = get_auth_session_user(request.cookies.get(AUTH_COOKIE_NAME)) if initialized else None
+    oidc = _get_oidc_service()
+    oidc_on, display_name = oidc.public_config()
+    return {
+        "oidc_mode": True,
+        "initialized": initialized,
+        "authenticated": user is not None,
+        "username": user.username if user else None,
+        "role": user.role if user else None,
+        "auth_type": user.auth_type if user else None,
+        "has_webdav_password": user.has_webdav_password if user else False,
+        "oidc": {"enabled": oidc_on, "display_name": display_name},
+        "webdav_enabled": is_webdav_enabled(),
+        "webdav_path": get_webdav_mount_path() if is_webdav_enabled() else None,
+    }
+
+
+@app.post("/api/auth/setup")
+def auth_setup(payload: SetupAdminRequest, request: Request, response: Response):
+    if not is_oidc_enabled():
+        raise HTTPException(status_code=404, detail="Multi-user mode is not enabled")
+    _ensure_auth_ready()
+    try:
+        admin = create_admin(payload.username, payload.password)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    tok = create_auth_session(admin.id, ttl_hours=_session_ttl_hours())
+    _set_auth_cookie(response, request, tok)
+    return {"status": "ok", "username": admin.username, "role": admin.role}
+
+
+@app.post("/api/auth/login")
+def auth_login(payload: AdminLoginRequest, request: Request, response: Response):
+    if not is_oidc_enabled():
+        raise HTTPException(status_code=404, detail="Multi-user mode is not enabled")
+    _ensure_auth_ready()
+    if not has_admin():
+        raise HTTPException(status_code=400, detail="Admin account has not been initialized yet")
+    admin = authenticate_admin(payload.username, payload.password)
+    if not admin:
+        raise HTTPException(status_code=401, detail="Invalid admin username or password")
+    tok = create_auth_session(admin.id, ttl_hours=_session_ttl_hours())
+    _set_auth_cookie(response, request, tok)
+    return {"status": "ok", "username": admin.username, "role": admin.role}
+
+
+@app.post("/api/auth/logout")
+def auth_logout(request: Request, response: Response):
+    delete_auth_session(request.cookies.get(AUTH_COOKIE_NAME))
+    mmex_tok = request.cookies.get("mmex_session")
+    if mmex_tok:
+        SESSIONS.pop(mmex_tok, None)
+        USER_SESSIONS.pop(mmex_tok, None)
+    response.delete_cookie(key=AUTH_COOKIE_NAME, path="/", httponly=True, samesite="lax")
+    response.delete_cookie(key="mmex_session", httponly=True, samesite="strict", secure=SECURE_COOKIES)
+    return {"status": "logged_out"}
+
+
+@app.post("/api/auth/password")
+def auth_change_admin_password(payload: ChangeAdminPasswordRequest, request: Request):
+    admin = _require_admin(request)
+    try:
+        update_admin_password(admin.id, payload.current_password, payload.new_password)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"status": "updated"}
+
+
+@app.get("/api/auth/oidc/config")
+def oidc_public_config():
+    oidc = _get_oidc_service()
+    enabled, display_name = oidc.public_config()
+    return {"enabled": enabled, "display_name": display_name}
+
+
+@app.get("/api/auth/oidc/login")
+async def oidc_login(request: Request):
+    if not is_oidc_enabled():
+        raise HTTPException(status_code=404, detail="OIDC is not enabled")
+    _ensure_auth_ready()
+    oidc = _get_oidc_service()
+    try:
+        auth_url = await oidc.begin_auth(_default_oidc_callback_url(request))
+    except OIDCError as exc:
+        return RedirectResponse(url=f"/?{urlencode({'oidc_error': str(exc)})}", status_code=302)
+    return RedirectResponse(url=auth_url, status_code=302)
+
+
+@app.get("/api/auth/oidc/callback")
+async def oidc_callback(request: Request, code: str = "", state: str = "", error: str = "", error_description: str = ""):
+    if not is_oidc_enabled():
+        raise HTTPException(status_code=404, detail="OIDC is not enabled")
+    _ensure_auth_ready()
+    if error:
+        msg = error_description.strip() or error.strip()
+        return RedirectResponse(url=f"/?{urlencode({'oidc_error': f'OIDC error: {msg}'})}", status_code=302)
+    oidc = _get_oidc_service()
+    try:
+        username = await oidc.complete_auth(code=code, state=state)
+    except OIDCError as exc:
+        return RedirectResponse(url=f"/?{urlencode({'oidc_error': str(exc)})}", status_code=302)
+
+    user = get_oidc_user_by_username(username)
+    if not user or not user.enabled or not user.folder_slug:
+        return RedirectResponse(
+            url=f"/?{urlencode({'oidc_error': 'Account is not authorized. Contact your administrator.'})}",
+            status_code=302,
+        )
+
+    get_user_storage_dir(user.folder_slug)
+    tok = create_auth_session(user.id, ttl_hours=_session_ttl_hours())
+    resp = RedirectResponse(url="/", status_code=302)
+    _set_auth_cookie(resp, request, tok)
+    return resp
+
+
+@app.get("/api/admin/users")
+def admin_list_users(request: Request):
+    _require_admin(request)
+    oidc = _get_oidc_service()
+    return {
+        "users": [
+            {
+                "id": u.id,
+                "username": u.username,
+                "folder_slug": u.folder_slug,
+                "enabled": u.enabled,
+                "has_webdav_password": u.has_webdav_password,
+                "created_at": u.created_at,
+            }
+            for u in list_oidc_users()
+        ],
+        "oidc": oidc.admin_summary(_default_oidc_callback_url(request)),
+        "webdav_enabled": is_webdav_enabled(),
+        "webdav_path": get_webdav_mount_path() if is_webdav_enabled() else None,
+    }
+
+
+@app.post("/api/admin/users")
+def admin_create_user(payload: CreateOIDCUserRequest, request: Request):
+    _require_admin(request)
+    try:
+        u = create_oidc_user(payload.username)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {
+        "id": u.id,
+        "username": u.username,
+        "folder_slug": u.folder_slug,
+        "enabled": u.enabled,
+        "has_webdav_password": u.has_webdav_password,
+        "created_at": u.created_at,
+    }
+
+
+@app.post("/api/admin/users/{user_id}/toggle")
+def admin_toggle_user(user_id: int, payload: ToggleUserRequest, request: Request):
+    _require_admin(request)
+    try:
+        u = set_oidc_user_enabled(user_id, payload.enabled)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    if not u.enabled:
+        _clear_user_unlock_sessions(u.id)
+    return {"id": u.id, "username": u.username, "enabled": u.enabled}
+
+
+@app.post("/api/admin/users/{user_id}/webdav-password")
+def admin_generate_webdav_password(user_id: int, request: Request):
+    _require_admin(request)
+    try:
+        return generate_webdav_app_password(user_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.delete("/api/admin/users/{user_id}/webdav-password")
+def admin_revoke_webdav_password(user_id: int, request: Request):
+    _require_admin(request)
+    try:
+        revoke_webdav_app_password(user_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    return {"status": "revoked"}
+
+
+@app.delete("/api/admin/users/{user_id}")
+def admin_delete_user(user_id: int, request: Request, delete_files: bool = False):
+    _require_admin(request)
+    try:
+        username = delete_oidc_user(user_id, delete_files=delete_files)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    _clear_user_unlock_sessions(user_id)
+    USER_ACTIVE_MMB.pop(user_id, None)
+    return {"status": "deleted", "username": username, "deleted_files": delete_files}
+
+
+@app.post("/api/me/webdav-password")
+def me_generate_webdav_password(request: Request):
+    if not is_oidc_enabled():
+        raise HTTPException(status_code=404, detail="Multi-user mode is not enabled")
+    user = _require_oidc_user(request)
+    return generate_webdav_app_password(user.id)
+
+
+@app.delete("/api/me/webdav-password")
+def me_revoke_webdav_password(request: Request):
+    if not is_oidc_enabled():
+        raise HTTPException(status_code=404, detail="Multi-user mode is not enabled")
+    user = _require_oidc_user(request)
+    revoke_webdav_app_password(user.id)
+    return {"status": "revoked"}
+
+
 @app.get("/api/status")
-def get_status():
+def get_status(request: Request):
+    if is_oidc_enabled():
+        token = request.cookies.get(AUTH_COOKIE_NAME)
+        user = get_auth_session_user(token)
+        if not user:
+            return _current_status(None)
+        if user.role == "admin":
+            raise HTTPException(status_code=403, detail="Admin accounts cannot access financial databases")
+        return _current_status(request)
     return _current_status()
 
 
 @app.get("/api/databases")
-def get_databases():
+def get_databases(request: Request):
+    if is_oidc_enabled():
+        user = _require_oidc_user(request)
+        storage_dir, active_mmb = _get_user_active_mmb(user)
+        return {
+            **_current_status(request),
+            "databases": list_mmb_files(storage_dir=storage_dir, active_mmb_path=active_mmb),
+        }
     return {
         **_current_status(),
         "databases": list_mmb_files(),
@@ -171,7 +650,20 @@ def get_databases():
 
 
 @app.post("/api/databases/select")
-def select_database(payload: SelectDatabaseRequest):
+def select_database(payload: SelectDatabaseRequest, request: Request):
+    if is_oidc_enabled():
+        user = _require_oidc_user(request)
+        storage_dir, _ = _get_user_active_mmb(user)
+        try:
+            target = resolve_db_file(payload.filename, storage_dir=storage_dir)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        if not target.is_file():
+            raise HTTPException(status_code=404, detail=f"Database '{target.name}' not found.")
+        USER_ACTIVE_MMB[user.id] = str(target)
+        _clear_user_unlock_sessions(user.id)
+        return _current_status(request)
+
     try:
         target = resolve_db_file(payload.filename)
     except ValueError as exc:
@@ -186,9 +678,33 @@ def select_database(payload: SelectDatabaseRequest):
 
 
 @app.delete("/api/databases/{filename}")
-def delete_database(filename: str):
+def delete_database(filename: str, request: Request):
     if not _is_upload_enabled():
         raise HTTPException(status_code=403, detail="Database upload/delete is disabled (MMB_UPLOAD_ENABLE=false).")
+
+    if is_oidc_enabled():
+        user = _require_oidc_user(request)
+        storage_dir, active_mmb = _get_user_active_mmb(user)
+        try:
+            target = resolve_db_file(filename, storage_dir=storage_dir)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        if not target.is_file():
+            raise HTTPException(status_code=404, detail=f"Database '{target.name}' not found.")
+        was_active = bool(active_mmb and str(target.resolve()) == str(Path(active_mmb).resolve()))
+        target.unlink()
+        if was_active:
+            _clear_user_unlock_sessions(user.id)
+            USER_ACTIVE_MMB.pop(user.id, None)
+            _, next_active = _get_user_active_mmb(user)
+        else:
+            next_active = active_mmb
+        return {
+            "status": "deleted",
+            "deleted": target.name,
+            **_current_status(request),
+            "databases": list_mmb_files(storage_dir=storage_dir, active_mmb_path=next_active),
+        }
 
     try:
         target = resolve_db_file(filename)
@@ -219,12 +735,19 @@ def delete_database(filename: str):
 
 
 @app.post("/api/upload")
-async def upload_database(file: UploadFile = File(...), overwrite: bool = Form(False)):
+async def upload_database(request: Request, file: UploadFile = File(...), overwrite: bool = Form(False)):
     if not _is_upload_enabled():
         raise HTTPException(status_code=403, detail="Database upload is disabled (MMB_UPLOAD_ENABLE=false).")
 
+    if is_oidc_enabled():
+        user = _require_oidc_user(request)
+        storage_dir, _ = _get_user_active_mmb(user)
+    else:
+        user = None
+        storage_dir = get_mmb_storage_dir()
+
     try:
-        target = resolve_db_file(file.filename or "")
+        target = resolve_db_file(file.filename or "", storage_dir=storage_dir)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -239,7 +762,6 @@ async def upload_database(file: UploadFile = File(...), overwrite: bool = Form(F
         )
 
     max_bytes = _max_upload_mb() * 1024 * 1024
-    storage_dir = get_mmb_storage_dir()
     storage_dir.mkdir(parents=True, exist_ok=True)
 
     fd, tmp_path = tempfile.mkstemp(prefix=".upload_", suffix=".tmp", dir=str(storage_dir))
@@ -267,6 +789,16 @@ async def upload_database(file: UploadFile = File(...), overwrite: bool = Form(F
             os.remove(tmp_path)
         raise
 
+    if user is not None:
+        USER_ACTIVE_MMB[user.id] = str(target)
+        _clear_user_unlock_sessions(user.id)
+        return {
+            "status": "uploaded",
+            "filename": target.name,
+            **_current_status(request),
+            "databases": list_mmb_files(storage_dir=storage_dir, active_mmb_path=str(target)),
+        }
+
     set_active_mmb_path(str(target))
     SESSIONS.clear()
     return {
@@ -278,15 +810,21 @@ async def upload_database(file: UploadFile = File(...), overwrite: bool = Form(F
 
 
 @app.post("/api/settings-db/upload")
-async def upload_settings_db(file: UploadFile = File(...), overwrite: bool = Form(False)):
+async def upload_settings_db(request: Request, file: UploadFile = File(...), overwrite: bool = Form(False)):
     if not _is_upload_enabled():
         raise HTTPException(status_code=403, detail="Settings database upload is disabled (MMB_UPLOAD_ENABLE=false).")
+
+    if is_oidc_enabled():
+        user = _require_oidc_user(request)
+        storage_dir, _ = _get_user_active_mmb(user)
+    else:
+        user = None
+        storage_dir = get_mmb_storage_dir()
 
     raw_name = (file.filename or "").strip()
     if Path(raw_name).suffix.lower() != ".db3":
         raise HTTPException(status_code=400, detail="Only .db3 settings files (mmexini.db3) are supported.")
 
-    storage_dir = get_mmb_storage_dir()
     storage_dir.mkdir(parents=True, exist_ok=True)
     target = (storage_dir / INI_FILENAME).resolve()
 
@@ -334,16 +872,23 @@ async def upload_settings_db(file: UploadFile = File(...), overwrite: bool = For
     return {
         "status": "uploaded",
         "filename": INI_FILENAME,
-        **_current_status(),
+        **_current_status(request if user is not None else None),
     }
 
 
 @app.delete("/api/settings-db")
-def delete_settings_db():
+def delete_settings_db(request: Request):
     if not _is_upload_enabled():
         raise HTTPException(status_code=403, detail="Settings database delete is disabled (MMB_UPLOAD_ENABLE=false).")
 
-    target = (get_mmb_storage_dir() / INI_FILENAME).resolve()
+    if is_oidc_enabled():
+        user = _require_oidc_user(request)
+        storage_dir, _ = _get_user_active_mmb(user)
+    else:
+        user = None
+        storage_dir = get_mmb_storage_dir()
+
+    target = (storage_dir / INI_FILENAME).resolve()
     if not target.is_file():
         raise HTTPException(status_code=404, detail=f"Settings file '{INI_FILENAME}' not found in folder.")
 
@@ -351,20 +896,33 @@ def delete_settings_db():
     return {
         "status": "deleted",
         "deleted": INI_FILENAME,
-        **_current_status(),
+        **_current_status(request if user is not None else None),
     }
 
 
 @app.post("/api/login")
-def login(payload: LoginRequest, response: Response):
-    try:
-        with open_mmb_readonly(payload.password):
-            pass
-    except Exception as exc:
-        raise HTTPException(status_code=401, detail=str(exc))
+def login(payload: LoginRequest, request: Request, response: Response):
+    if is_oidc_enabled():
+        user = _require_oidc_user(request)
+        _, active_mmb = _get_user_active_mmb(user)
+        if not active_mmb:
+            raise HTTPException(status_code=404, detail="No database found in your folder. Please upload a .mmb or .emb file.")
+        try:
+            with open_mmb_readonly(payload.password, mmb_path=active_mmb):
+                pass
+        except Exception as exc:
+            raise HTTPException(status_code=401, detail=str(exc))
+        token = secrets.token_urlsafe(32)
+        USER_SESSIONS[token] = (user.id, active_mmb, payload.password, time.time() + SESSION_TTL_SECONDS)
+    else:
+        try:
+            with open_mmb_readonly(payload.password):
+                pass
+        except Exception as exc:
+            raise HTTPException(status_code=401, detail=str(exc))
+        token = secrets.token_urlsafe(32)
+        SESSIONS[token] = (payload.password, time.time() + SESSION_TTL_SECONDS)
 
-    token = secrets.token_urlsafe(32)
-    SESSIONS[token] = (payload.password, time.time() + SESSION_TTL_SECONDS)
     response.set_cookie(
         key="mmex_session",
         value=token,
@@ -379,8 +937,9 @@ def login(payload: LoginRequest, response: Response):
 @app.post("/api/logout")
 def logout(request: Request, response: Response):
     token = request.cookies.get("mmex_session")
-    if token and token in SESSIONS:
-        del SESSIONS[token]
+    if token:
+        SESSIONS.pop(token, None)
+        USER_SESSIONS.pop(token, None)
     response.delete_cookie(
         key="mmex_session",
         httponly=True,
@@ -392,8 +951,7 @@ def logout(request: Request, response: Response):
 
 @app.get("/api/settings")
 def get_settings(request: Request):
-    password = _get_password(request)
-    with open_mmb_readonly(password) as conn:
+    with _open_user_db(request) as conn:
         s = load_db_settings(conn)
         return {
             "username": s["username"],
@@ -409,8 +967,7 @@ def get_settings(request: Request):
 
 @app.get("/api/accounts")
 def list_accounts(request: Request):
-    password = _get_password(request)
-    with open_mmb_readonly(password) as conn:
+    with _open_user_db(request) as conn:
         cur = conn.cursor()
         cur.execute("""
             SELECT ACCOUNTID, ACCOUNTNAME, ACCOUNTTYPE, FAVORITEACCT
@@ -433,15 +990,13 @@ def list_accounts(request: Request):
 
 @app.get("/api/date-ranges")
 def get_date_ranges(request: Request):
-    password = _get_password(request)
-    with open_mmb_readonly(password) as conn:
+    with _open_user_db(request) as conn:
         return load_date_ranges(conn)
 
 
 @app.get("/api/bank-accounts")
 def list_bank_accounts(request: Request):
-    password = _get_password(request)
-    with open_mmb_readonly(password) as conn:
+    with _open_user_db(request) as conn:
         return get_bank_accounts_payload(conn)
 
 
@@ -470,8 +1025,7 @@ def list_account_transactions(
     page: int = 1,
     page_size: int = 200,
 ):
-    password = _get_password(request)
-    with open_mmb_readonly(password) as conn:
+    with _open_user_db(request) as conn:
         data = get_account_transactions(
             conn,
             account_target=account_target,
@@ -503,8 +1057,7 @@ def list_account_transactions(
 
 @app.get("/api/transactions/{trans_id}")
 def read_transaction_detail(trans_id: int, request: Request):
-    password = _get_password(request)
-    with open_mmb_readonly(password) as conn:
+    with _open_user_db(request) as conn:
         detail = get_transaction_detail(conn, trans_id)
         if detail is None:
             raise HTTPException(status_code=404, detail="Transaction not found")
@@ -517,8 +1070,7 @@ def list_scheduled_transactions(
     sort_col: Optional[int] = None,
     sort_asc: Optional[bool] = None,
 ):
-    password = _get_password(request)
-    with open_mmb_readonly(password) as conn:
+    with _open_user_db(request) as conn:
         data = get_scheduled_transactions(conn, sort_col=sort_col, sort_asc=sort_asc)
         if data is None:
             raise HTTPException(status_code=404, detail="Scheduled transactions unavailable")
@@ -527,8 +1079,7 @@ def list_scheduled_transactions(
 
 @app.get("/api/scheduled-transactions/{bd_id}")
 def read_scheduled_transaction_detail(bd_id: int, request: Request):
-    password = _get_password(request)
-    with open_mmb_readonly(password) as conn:
+    with _open_user_db(request) as conn:
         detail = get_scheduled_transaction_detail(conn, bd_id)
         if detail is None:
             raise HTTPException(status_code=404, detail="Scheduled transaction not found")
@@ -537,9 +1088,8 @@ def read_scheduled_transaction_detail(bd_id: int, request: Request):
 
 @app.get("/api/reports")
 def list_reports(request: Request):
-    password = _get_password(request)
     manifest = _load_native_manifest()
-    with open_mmb_readonly(password) as conn:
+    with _open_user_db(request) as conn:
         settings = load_db_settings(conn)
         infotable = settings["infotable"]
         native_tree = build_visible_native_tree(
@@ -585,8 +1135,7 @@ def run_custom_report(
     begin_date: Optional[str] = None,
     end_date: Optional[str] = None,
 ):
-    password = _get_password(request)
-    with open_mmb_readonly(password) as conn:
+    with _open_user_db(request) as conn:
         cur = conn.cursor()
         cur.execute(
             "SELECT REPORTNAME, SQLCONTENT, LUACONTENT, TEMPLATECONTENT FROM REPORT_V1 WHERE REPORTID = ?",
@@ -623,8 +1172,7 @@ def run_transaction_details(
     trans_code: Optional[str] = None,
     trans_id: Optional[int] = None,
 ):
-    password = _get_password(request)
-    with open_mmb_readonly(password) as conn:
+    with _open_user_db(request) as conn:
         try:
             rendered = render_transaction_details(
                 conn,
@@ -658,8 +1206,7 @@ def run_native_report(
     month_shift: int = 0,
     view_mode: Optional[str] = None,
 ):
-    password = _get_password(request)
-    with open_mmb_readonly(password) as conn:
+    with _open_user_db(request) as conn:
         try:
             rendered = render_native_report(
                 conn,
