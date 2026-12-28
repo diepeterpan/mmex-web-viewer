@@ -2418,7 +2418,7 @@ def test_remaining_account_types_api(tmp_path, monkeypatch):
     # 5. HIDE_SHARE_ACCOUNTS=true hides Share Accounts; empty ASSETS_V1 hides Assets
     conn = sqlcipher.connect(str(db_file))
     conn.execute("PRAGMA key = 'demo1234';")
-    conn.execute("INSERT OR REPLACE INTO INFOTABLE_V1 (INFONAME, INFOVALUE) VALUES ('HIDE_SHARE_ACCOUNTS', '1')")
+    conn.execute("INSERT OR REPLACE INTO SETTING_V1 (SETTINGID, SETTINGNAME, SETTINGVALUE) VALUES (999, 'HIDE_SHARE_ACCOUNTS', '1')")
     conn.execute("DELETE FROM ASSETS_V1")
     conn.execute("DELETE FROM ACCOUNTLIST_V1 WHERE ACCOUNTTYPE = 'Asset'")
     conn.commit()
@@ -2505,8 +2505,8 @@ def test_remaining_account_types_ui_playwright(tmp_path):
             page.click("#trx-view-modal button:has-text('Cancel')")
 
             # Expand Stock Portfolios -> Global Equity Portfolio -> Cash Ledger
-            page.locator("#sidebar summary", has_text="Stock Portfolios").click()
-            page.locator("#sidebar summary", has_text="Global Equity Portfolio").click()
+            page.locator("#sidebar summary", has_text="Stock Portfolios").click(position={"x": 10, "y": 12})
+            page.locator("#sidebar summary", has_text="Global Equity Portfolio").click(position={"x": 10, "y": 12})
             page.locator("#sidebar .nav-item", has_text="Cash Ledger").click()
             page.wait_for_selector("#account-view", state="visible", timeout=10000)
 
