@@ -203,3 +203,20 @@ When a new version of Money Manager Ex is released, refresh both the native repo
 # Regenerate the 8 PNG screenshots in docs/screenshots/ (uses headless Chrome + Playwright)
 ./script/capture_screenshots.sh
 ```
+
+### Comparative Testing with MMEX Desktop (Docker + Xvfb)
+To run the real **MMEX Desktop** binary (`v1.9.5` by default) in an isolated Ubuntu 24.04 + Xvfb container against a temporary copy of `database.mmb` and `mmexini.db3` (without ever modifying your repo files):
+```bash
+# 1. Build the isolated MMEX Desktop container image
+./script/mmex_desktop.sh build
+
+# 2. Headless capture: unlocks a temp copy of database.mmb and saves PNGs to docs/desktop_compare/
+./script/mmex_desktop.sh capture
+
+# 3. Interactive browser VNC (noVNC on http://localhost:6080/vnc.html) to click through MMEX Desktop
+./script/mmex_desktop.sh vnc
+
+# 4. Clean up container & temporary captures (add --all to also remove the Docker image)
+./script/mmex_desktop.sh clean
+```
+Optional flags: `--tag <ver>`, `--db <path>`, `--ini <path>`, `--password <pw>`, `--out <dir>`, `--port <port>` (`./script/mmex_desktop.sh help`).

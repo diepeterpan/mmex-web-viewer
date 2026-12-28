@@ -2528,3 +2528,28 @@ def test_remaining_account_types_ui_playwright(tmp_path):
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             proc.kill()
+
+
+def test_mmex_desktop_docker_helper_scripts():
+    """Verify isolated Docker + Xvfb MMEX Desktop helper files and CLI help/error paths."""
+    import subprocess
+
+    root_dir = Path(__file__).resolve().parent.parent
+    dockerfile = root_dir / "docker" / "Dockerfile.mmex-desktop"
+    entrypoint = root_dir / "docker" / "mmex_desktop_entrypoint.sh"
+    manager = root_dir / "script" / "mmex_desktop.sh"
+
+    assert dockerfile.is_file()
+    assert entrypoint.is_file()
+    assert manager.is_file()
+    df_text = dockerfile.read_text(encoding="utf-8")
+    assert "ubuntu:24.04" in df_text
+    assert "xvfb" in df_text
+    assert "novnc" in df_text
+
+    help_res = subprocess.run([str(manager), "help"], capture_output=True, text=True, check=False)
+    assert help_res.returncode == 0
+    assert "build" in help_res.stdout and "capture" in help_res.stdout and "vnc" in help_res.stdout
+
+    bad_res = subprocess.run([str(manager), "unknown-cmd"], capture_output=True, text=True, check=False)
+    assert bad_res.returncode != 0

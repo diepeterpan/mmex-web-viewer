@@ -1,0 +1,33 @@
+FROM ubuntu:24.04
+
+ARG MMEX_VERSION=1.9.5
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    curl \
+    dbus-x11 \
+    fluxbox \
+    fonts-dejavu-core \
+    fonts-liberation \
+    novnc \
+    scrot \
+    websockify \
+    x11vnc \
+    xdotool \
+    xvfb \
+ && rm -rf /var/lib/apt/lists/*
+
+RUN curl -fsSL "https://github.com/moneymanagerex/moneymanagerex/releases/download/v${MMEX_VERSION}/mmex_${MMEX_VERSION}-Ubuntu.24.04.noble_amd64.deb" -o /tmp/mmex.deb \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends /tmp/mmex.deb \
+ && rm -f /tmp/mmex.deb \
+ && rm -rf /var/lib/apt/lists/*
+
+COPY docker/mmex_desktop_entrypoint.sh /usr/local/bin/mmex_desktop_entrypoint.sh
+RUN chmod +x /usr/local/bin/mmex_desktop_entrypoint.sh
+
+ENV DISPLAY=:99
+ENV SCREEN_RES=1440x900x24
+
+ENTRYPOINT ["/usr/local/bin/mmex_desktop_entrypoint.sh"]
