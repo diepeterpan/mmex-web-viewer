@@ -26,6 +26,7 @@ def _slug(text: str) -> str:
 
 def build_desktop_plan(db_path: Path, password: str, ini_path: Optional[Path], out_dir: Path) -> Path:
     """Write desktop_plan.tsv mirroring MMEX Desktop's exact Navigator tree order & filenames."""
+    import json
     from app.account_viewer import get_bank_accounts_payload
     from app.db import open_mmb_readonly
     from app.native_reports import build_visible_native_tree
@@ -35,12 +36,18 @@ def build_desktop_plan(db_path: Path, password: str, ini_path: Optional[Path], o
     if ini_path and ini_path.is_file():
         os.environ["MMEX_INI_PATH"] = str(ini_path)
 
+    manifest = json.loads((ROOT_DIR / "app" / "native_reports_manifest.json").read_text(encoding="utf-8"))
     rows: List[Tuple[str, str, str]] = []  # (action, filename, modal_filename)
     with open_mmb_readonly(password) as conn:
         payload = get_bank_accounts_payload(conn)
         settings = load_db_settings(conn)
         infotable = settings["infotable"]
-        native_tree = build_visible_native_tree(conn, infotable=infotable)
+        native_tree = build_visible_native_tree(
+            conn,
+            manifest=manifest,
+            hidden_reports=settings.get("hidden_reports", []),
+            infotable=infotable,
+        )
         cur = conn.cursor()
         cur.execute(
             "SELECT REPORTID, REPORTNAME, COALESCE(GROUPNAME, '') AS GROUPNAME FROM REPORT_V1 WHERE ACTIVE = 1 ORDER BY GROUPNAME COLLATE NOCASE, REPORTNAME COLLATE NOCASE"
