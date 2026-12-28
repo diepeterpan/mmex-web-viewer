@@ -36,21 +36,16 @@ open_modal_and_capture() {
   sleep 0.9
   scrot -o "${OUT_DIR}/${fname}"
 
-  # Close modal reliably (Escape, then windowclose if DatePicker/etc. swallowed Escape)
+  # Close wxDialog cleanly via Tab + Escape (never windowclose, which can abort ShowModal)
   local cur_win
-  cur_win="$(xdotool getactivewindow 2>/dev/null || true)"
-  if [ -n "${cur_win}" ] && [ "${cur_win}" != "${MAIN_WIN}" ]; then
-    xdotool key Escape
-    sleep 0.3
+  for _ in 1 2 3; do
     cur_win="$(xdotool getactivewindow 2>/dev/null || true)"
-    if [ -n "${cur_win}" ] && [ "${cur_win}" != "${MAIN_WIN}" ]; then
-      xdotool windowclose "${cur_win}" 2>/dev/null || true
-      sleep 0.3
-    fi
-  else
+    [ -z "${cur_win}" ] || [ "${cur_win}" = "${MAIN_WIN}" ] && break
+    xdotool key Tab
+    sleep 0.1
     xdotool key Escape
-    sleep 0.3
-  fi
+    sleep 0.35
+  done
   if [ -n "${MAIN_WIN}" ]; then
     xdotool windowactivate --sync "${MAIN_WIN}" 2>/dev/null || true
   fi
