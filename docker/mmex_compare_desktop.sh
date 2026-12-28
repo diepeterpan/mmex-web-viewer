@@ -36,9 +36,9 @@ capture_png() {
 open_modal_and_capture() {
   local fname="$1"
   [ -z "${fname}" ] && return 0
-  xdotool mousemove 600 300 click 1
+  xdotool mousemove 600 265 click 1
   sleep 0.25
-  xdotool key End Return
+  xdotool key Return
   sleep 0.9
   scrot -o "${OUT_DIR}/$(to_desktop_name "${fname}")"
 

@@ -53,6 +53,13 @@ def build_desktop_plan(db_path: Path, password: str, ini_path: Optional[Path], o
             "SELECT REPORTID, REPORTNAME, COALESCE(GROUPNAME, '') AS GROUPNAME FROM REPORT_V1 WHERE ACTIVE = 1 ORDER BY GROUPNAME COLLATE NOCASE, REPORTNAME COLLATE NOCASE"
         )
         custom_reports = cur.fetchall()
+        tx_acct_ids = set()
+        cur.execute("SELECT ACCOUNTID, TOACCOUNTID FROM CHECKINGACCOUNT_V1 WHERE IFNULL(DELETEDTIME, '') = ''")
+        for tr in cur.fetchall():
+            if tr["ACCOUNTID"] is not None:
+                tx_acct_ids.add(int(tr["ACCOUNTID"]))
+            if tr["TOACCOUNTID"] is not None and int(tr["TOACCOUNTID"]) > 0:
+                tx_acct_ids.add(int(tr["TOACCOUNTID"]))
 
     # From Dashboard (Home): Down=All Transactions, Down=Scheduled Transactions
     rows.append(("skip", "all-transactions", ""))
@@ -80,10 +87,13 @@ def build_desktop_plan(db_path: Path, password: str, ini_path: Optional[Path], o
                 idx += 1
                 for ch in children:
                     ch_slug = _slug(ch["name"])
-                    rows.append(("capture_modal", f"{idx:02d}-acct-{ch_slug}.png", f"{idx:02d}-acct-{ch_slug}-modal.png"))
+                    ch_aid = int(ch.get("id") or -1)
+                    ch_modal = f"{idx:02d}-acct-{ch_slug}-modal.png" if ch_aid in tx_acct_ids else ""
+                    rows.append(("capture_modal", f"{idx:02d}-acct-{ch_slug}.png", ch_modal))
                     idx += 1
             else:
-                modal_name = f"{idx:02d}-acct-{as_slug}-modal.png" if sec.get("account_type") != "Asset" else ""
+                aid = int(acct.get("id") or -1)
+                modal_name = f"{idx:02d}-acct-{as_slug}-modal.png" if (sec.get("account_type") != "Asset" and aid in tx_acct_ids) else ""
                 rows.append(("capture_modal", f"{idx:02d}-acct-{as_slug}.png", modal_name))
                 idx += 1
         if sec.get("account_type") == "Asset":
