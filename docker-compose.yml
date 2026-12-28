@@ -30,6 +30,8 @@ services:
       # - OIDC_DISPLAY_NAME=Authelia
       # - OIDC_SCOPES=openid profile email
       # - OIDC_USERNAME_CLAIM=preferred_username
+      # - OIDC_CA_CERT=/etc/ssl/certs/oidc-ca.crt
+      # - OIDC_TLS_SKIP_VERIFY=false
       # - ADMIN_USERNAME=admin
       # - ADMIN_PASSWORD=change-me-admin-password
       # - ADMIN_RESET_PASSWORD=
