@@ -1575,6 +1575,8 @@ def test_credit_card_cash_term_account_sections_and_navigator_settings(auth_clie
     idx_html = auth_client.get("/").text
     assert "<title>MMEX Web Viewer</title>" in idx_html
     assert "<strong>MMEX Web Viewer</strong>" in idx_html
+    assert ">☰ Menu</button>" in idx_html
+    assert ">☰ Reports</button>" not in idx_html
     assert "bankData.sections" in idx_html
     assert 'id="global-veil"' in idx_html
     assert 'id="content-veil"' in idx_html

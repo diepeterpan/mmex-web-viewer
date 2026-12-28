@@ -16,7 +16,7 @@ def _http_get_bytes(url: str) -> bytes:
     req = urllib.request.Request(
         url,
         headers={
-            "User-Agent": "mmex-web-reports-asset-sync/1.0",
+            "User-Agent": "mmex-web-viewer-asset-sync/1.0",
             "Accept": "application/vnd.github+json",
         },
     )

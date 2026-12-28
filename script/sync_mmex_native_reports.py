@@ -72,7 +72,7 @@ def _http_get_text(url: str) -> str:
     req = urllib.request.Request(
         url,
         headers={
-            "User-Agent": "mmex-web-reports-native-sync/1.0",
+            "User-Agent": "mmex-web-viewer-native-sync/1.0",
             "Accept": "application/vnd.github+json",
         },
     )
