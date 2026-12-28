@@ -11,9 +11,113 @@ import sys
 import time
 import urllib.request
 from pathlib import Path
-from typing import List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from playwright.sync_api import sync_playwright
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+
+
+def _slug(text: str) -> str:
+    return "".join(c if c.isalnum() else "-" for c in text.lower()).strip("-")
+
+
+def build_desktop_plan(db_path: Path, password: str, ini_path: Optional[Path], out_dir: Path) -> Path:
+    """Write desktop_plan.tsv mirroring MMEX Desktop's exact Navigator tree order & filenames."""
+    from app.account_viewer import get_bank_accounts_payload
+    from app.db import open_mmb_readonly
+    from app.native_reports import build_visible_native_tree
+    from app.settings import load_db_settings
+
+    os.environ["MMB_PATH"] = str(db_path)
+    if ini_path and ini_path.is_file():
+        os.environ["MMEX_INI_PATH"] = str(ini_path)
+
+    rows: List[Tuple[str, str, str]] = []  # (action, filename, modal_filename)
+    with open_mmb_readonly(password) as conn:
+        payload = get_bank_accounts_payload(conn)
+        settings = load_db_settings(conn)
+        infotable = settings["infotable"]
+        native_tree = build_visible_native_tree(conn, infotable=infotable)
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT REPORTID, REPORTNAME, COALESCE(GROUPNAME, '') AS GROUPNAME FROM REPORT_V1 WHERE ACTIVE = 1 ORDER BY GROUPNAME COLLATE NOCASE, REPORTNAME COLLATE NOCASE"
+        )
+        custom_reports = cur.fetchall()
+
+    # From Dashboard (Home): Down=All Transactions, Down=Scheduled Transactions
+    rows.append(("skip", "all-transactions", ""))
+    rows.append(("capture_modal", "01-scheduled-transactions.png", "01-scheduled-modal.png"))
+
+    # Favorites (if any non-Investment favorite open accounts exist)
+    has_fav = any(
+        acct.get("favorite") and acct.get("status") == "Open" and sec.get("account_type") != "Investment"
+        for sec in payload.get("sections", [])
+        for acct in sec.get("accounts", [])
+    )
+    if has_fav:
+        rows.append(("skip", "favorites", ""))
+
+    idx = 2
+    for sec in payload.get("sections", []):
+        sec_slug = _slug(sec["name"])
+        rows.append(("expand_capture", f"{idx:02d}-{sec_slug}.png", ""))
+        idx += 1
+        for acct in sec.get("accounts", []):
+            as_slug = _slug(acct["name"])
+            children = acct.get("children") or []
+            if children:
+                rows.append(("expand_capture", f"{idx:02d}-acct-{as_slug}.png", f"{idx:02d}-stock-modal.png" if sec.get("account_type") == "Investment" else ""))
+                idx += 1
+                for ch in children:
+                    ch_slug = _slug(ch["name"])
+                    rows.append(("capture_modal", f"{idx:02d}-acct-{ch_slug}.png", f"{idx:02d}-acct-{ch_slug}-modal.png"))
+                    idx += 1
+            else:
+                modal_name = f"{idx:02d}-acct-{as_slug}-modal.png" if sec.get("account_type") != "Asset" else ""
+                rows.append(("capture_modal", f"{idx:02d}-acct-{as_slug}.png", modal_name))
+                idx += 1
+        if sec.get("account_type") == "Asset":
+            # Desktop AssetPanel is at the section node itself; modal is captured there
+            pass
+
+    # Budget Planner & Transaction Report
+    rows.append(("skip", "budget-planner", ""))
+    rows.append(("skip", "transaction-report", ""))
+
+    # Reports
+    rows.append(("expand_skip", "reports-root", ""))
+    for node in native_tree:
+        children = node.get("children") or []
+        if children:
+            rows.append(("expand_skip", f"rep-grp-{_slug(node['name'])}", ""))
+            for ch in children:
+                rows.append(("capture", f"{idx:02d}-report-{_slug(ch['name'])}.png", ""))
+                idx += 1
+        else:
+            rows.append(("capture", f"{idx:02d}-report-{_slug(node['name'])}.png", ""))
+            idx += 1
+
+    # General Report Manager
+    rows.append(("expand_skip", "grm-root", ""))
+    seen_groups = set()
+    for r in custom_reports:
+        grp = str(r["GROUPNAME"] or "").strip()
+        if grp and grp not in seen_groups:
+            seen_groups.add(grp)
+            rows.append(("expand_skip", f"grm-grp-{_slug(grp)}", ""))
+        rows.append(("capture", f"{idx:02d}-report-{_slug(str(r['REPORTNAME']))}.png", ""))
+        idx += 1
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    plan_path = out_dir / "desktop_plan.tsv"
+    plan_path.write_text(
+        "\n".join(f"{act}\t{fname}\t{mname}" for act, fname, mname in rows) + "\n",
+        encoding="utf-8",
+    )
+    return plan_path
 
 
 def _free_port() -> int:
@@ -194,18 +298,29 @@ def capture_web_compare(db_path: Path, password: str, ini_path: Path | None, out
 
 def write_comparison_html(out_dir: Path, web_items: List[Tuple[str, str]]) -> Path:
     desktop_dir = out_dir / "desktop"
-    desktop_pngs = sorted(p.name for p in desktop_dir.glob("*.png")) if desktop_dir.is_dir() else []
+    desktop_set = {p.name for p in desktop_dir.glob("*.png")} if desktop_dir.is_dir() else set()
+    web_map: Dict[str, str] = {fname: label for label, fname in web_items}
 
-    cards_web = "\n".join(
-        f'<div class="card"><div class="cap">{html.escape(label)}</div>'
-        f'<a href="web/{html.escape(fname)}" target="_blank"><img src="web/{html.escape(fname)}" loading="lazy"></a></div>'
-        for label, fname in web_items
-    )
-    cards_desk = "\n".join(
-        f'<div class="card"><div class="cap">{html.escape(fname)}</div>'
-        f'<a href="desktop/{html.escape(fname)}" target="_blank"><img src="desktop/{html.escape(fname)}" loading="lazy"></a></div>'
-        for fname in desktop_pngs
-    )
+    all_names = sorted(desktop_set | set(web_map.keys()))
+    rows_html: List[str] = []
+    for fname in all_names:
+        title = web_map.get(fname) or fname.rsplit(".", 1)[0]
+        desk_cell = (
+            f'<a href="desktop/{html.escape(fname)}" target="_blank"><img src="desktop/{html.escape(fname)}" loading="lazy"></a>'
+            if fname in desktop_set
+            else '<div class="missing">Not captured on Desktop</div>'
+        )
+        web_cell = (
+            f'<a href="web/{html.escape(fname)}" target="_blank"><img src="web/{html.escape(fname)}" loading="lazy"></a>'
+            if fname in web_map
+            else '<div class="missing">Not captured on Web UI</div>'
+        )
+        rows_html.append(
+            f'<section class="pair">'
+            f'<div class="pair-head"><span>{html.escape(title)}</span><code>{html.escape(fname)}</code></div>'
+            f'<div class="pair-grid"><div class="pane">{desk_cell}</div><div class="pane">{web_cell}</div></div>'
+            f'</section>'
+        )
 
     page_html = f"""<!DOCTYPE html>
 <html lang="en">
@@ -214,30 +329,27 @@ def write_comparison_html(out_dir: Path, web_items: List[Tuple[str, str]]) -> Pa
   <title>MMEX Desktop vs Web Viewer Comparison</title>
   <style>
     body {{ font-family: system-ui, sans-serif; margin: 0; background: #0f172a; color: #e2e8f0; }}
-    header {{ padding: 14px 20px; background: #1e293b; border-bottom: 2px solid #2e7d32; }}
+    header {{ padding: 14px 20px; background: #1e293b; border-bottom: 2px solid #2e7d32; position: sticky; top: 0; z-index: 10; }}
     h1 {{ font-size: 18px; margin: 0 0 4px; }}
     .sub {{ font-size: 13px; color: #94a3b8; }}
-    .cols {{ display: grid; grid-template-columns: 1fr 1fr; gap: 16px; padding: 16px; }}
-    .col h2 {{ font-size: 15px; margin: 0 0 10px; color: #86efac; }}
-    .card {{ background: #1e293b; border: 1px solid #334155; border-radius: 8px; padding: 8px; margin-bottom: 12px; }}
-    .cap {{ font-size: 12px; font-weight: 600; margin-bottom: 6px; color: #cbd5e1; }}
-    img {{ width: 100%; border-radius: 4px; display: block; }}
+    .col-hdr {{ display: grid; grid-template-columns: 1fr 1fr; gap: 16px; padding: 10px 16px 0; font-size: 14px; font-weight: 700; color: #86efac; }}
+    .wrap {{ padding: 12px 16px 24px; }}
+    .pair {{ background: #1e293b; border: 1px solid #334155; border-radius: 8px; padding: 10px; margin-bottom: 14px; }}
+    .pair-head {{ display: flex; justify-content: space-between; align-items: center; font-size: 13px; font-weight: 600; margin-bottom: 8px; color: #f8fafc; }}
+    .pair-head code {{ font-size: 11px; color: #94a3b8; font-weight: 400; }}
+    .pair-grid {{ display: grid; grid-template-columns: 1fr 1fr; gap: 12px; align-items: start; }}
+    .pane img {{ width: 100%; border-radius: 4px; display: block; border: 1px solid #334155; }}
+    .missing {{ padding: 36px 12px; text-align: center; color: #64748b; background: #0f172a; border-radius: 4px; font-size: 12px; }}
   </style>
 </head>
 <body>
   <header>
     <h1>MMEX Desktop vs. MMEX Web Viewer — Visual Comparison</h1>
-    <div class="sub">Desktop captures: {len(desktop_pngs)} &bull; Web UI captures: {len(web_items)}</div>
+    <div class="sub">Desktop captures: {len(desktop_set)} &bull; Web UI captures: {len(web_items)}</div>
   </header>
-  <div class="cols">
-    <div class="col">
-      <h2>MMEX Desktop (Docker + Xvfb)</h2>
-      {cards_desk or '<p>No desktop captures found.</p>'}
-    </div>
-    <div class="col">
-      <h2>MMEX Web Viewer (Playwright)</h2>
-      {cards_web or '<p>No web captures found.</p>'}
-    </div>
+  <div class="col-hdr"><div>MMEX Desktop (Docker + Xvfb)</div><div>MMEX Web Viewer (Playwright)</div></div>
+  <div class="wrap">
+    {"".join(rows_html) or "<p>No captures found.</p>"}
   </div>
 </body>
 </html>
@@ -253,11 +365,18 @@ def main() -> int:
     parser.add_argument("--password", default="demo1234", help="Database password")
     parser.add_argument("--ini", default="mmexini.db3", help="Optional mmexini.db3 path")
     parser.add_argument("--out", default="docs/desktop_compare", help="Output directory")
+    parser.add_argument("--plan-only", action="store_true", help="Only generate desktop_plan.tsv")
     args = parser.parse_args()
 
     out_dir = Path(args.out).resolve()
     ini_path = Path(args.ini).resolve() if args.ini else None
-    items = capture_web_compare(Path(args.db).resolve(), args.password, ini_path, out_dir)
+    db_path = Path(args.db).resolve()
+    if args.plan_only:
+        plan_path = build_desktop_plan(db_path, args.password, ini_path, out_dir)
+        print(f"Desktop capture plan -> {plan_path}")
+        return 0
+
+    items = capture_web_compare(db_path, args.password, ini_path, out_dir)
     index_path = write_comparison_html(out_dir, items)
     print(f"Captured {len(items)} Web UI screenshots -> {out_dir / 'web'}")
     print(f"Comparison gallery -> {index_path}")

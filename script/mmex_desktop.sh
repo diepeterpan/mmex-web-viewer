@@ -102,6 +102,17 @@ case "${CMD}" in
       INI_ARGS=(--ini "${INI_ABS}")
     fi
 
+    PY_BIN="${ROOT_DIR}/.venv/bin/python3"
+    [ -x "${PY_BIN}" ] || PY_BIN="python3"
+
+    echo "==> Generating DB-driven capture plan (${OUT_ABS}/desktop_plan.tsv)..."
+    "${PY_BIN}" "${ROOT_DIR}/script/capture_compare.py" \
+      --db "${DB_ABS}" \
+      --password "${DB_PASS}" \
+      "${INI_ARGS[@]}" \
+      --out "${OUT_ABS}" \
+      --plan-only
+
     echo "==> Capturing MMEX Desktop screens into ${OUT_ABS}/desktop..."
     docker run --rm \
       -e "MMEX_DB_NAME=${DB_BASE}" \
@@ -111,8 +122,6 @@ case "${CMD}" in
       "${IMAGE_NAME}:${MMEX_TAG}" compare
 
     echo "==> Capturing Web UI screens & building side-by-side index.html..."
-    PY_BIN="${ROOT_DIR}/.venv/bin/python3"
-    [ -x "${PY_BIN}" ] || PY_BIN="python3"
     "${PY_BIN}" "${ROOT_DIR}/script/capture_compare.py" \
       --db "${DB_ABS}" \
       --password "${DB_PASS}" \
