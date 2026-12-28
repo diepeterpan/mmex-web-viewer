@@ -1975,6 +1975,9 @@ def test_multiuser_admin_bootstrap_reset_and_role_isolation(tmp_path, monkeypatc
     monkeypatch.delenv("ADMIN_RESET_PASSWORD", raising=False)
 
     with TestClient(app) as c:
+        idx_html = c.get("/").text
+        assert 'id="setup-password-confirm"' in idx_html
+        assert "Passwords do not match." in idx_html
         st0 = c.get("/api/auth/status").json()
         assert st0["oidc_mode"] is True
         assert st0["initialized"] is False

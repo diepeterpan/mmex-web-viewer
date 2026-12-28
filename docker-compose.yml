@@ -14,6 +14,7 @@ services:
       # Optional WebDAV push sync (e.g. FreeFileSync + RealTimeSync); requires writable /data mount below
       # - WEBDAV_ENABLE=true
       # - WEBDAV_PATH=/webdav
+      # Single-user WebDAV credentials (not needed when OIDC_ENABLED=true; OIDC users use per-user WebDAV App Passwords):
       # - WEBDAV_USER=mmexsync
       # - WEBDAV_PASSWORD=change-me-strong-password
       # - WEBDAV_PASSWORD_FILE=/run/secrets/webdav_password

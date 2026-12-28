@@ -309,6 +309,7 @@
     <form onsubmit="submitAdminSetup(event)">
       <input type="text" id="setup-username" placeholder="Admin username" required minlength="2">
       <input type="password" id="setup-password" placeholder="Admin password (min 8 chars)" required minlength="8">
+      <input type="password" id="setup-password-confirm" placeholder="Re-type admin password" required minlength="8">
       <button type="submit" class="btn-primary">Create Admin Account</button>
     </form>
     <div id="setup-error" class="auth-err"></div>
@@ -2719,12 +2720,18 @@
     async function submitAdminSetup(e) {
       e.preventDefault();
       document.getElementById('setup-error').textContent = '';
+      const pw = document.getElementById('setup-password').value;
+      const pw2 = document.getElementById('setup-password-confirm').value;
+      if (pw !== pw2) {
+        document.getElementById('setup-error').textContent = 'Passwords do not match.';
+        return;
+      }
       const res = await fetch('/api/auth/setup', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           username: document.getElementById('setup-username').value.trim(),
-          password: document.getElementById('setup-password').value,
+          password: pw,
         }),
       });
       if (res.ok) {

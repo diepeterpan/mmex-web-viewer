@@ -147,7 +147,7 @@ Set `OIDC_ENABLED=true` to enable multi-user mode (when `false`, MMEX Web Viewer
 - **Local Admin (`ADMIN_USERNAME` / `ADMIN_PASSWORD` or First-Run Setup):** Manages pre-approved OIDC users (no auto-provisioning) and cannot access any financial databases or reports.
 - **Emergency Admin Recovery (`ADMIN_RESET_PASSWORD`):** Set `ADMIN_RESET_PASSWORD` (min 8 chars) and restart the container to reset the Admin password and revoke old Admin sessions, then remove it from your environment.
 - **Per-User Isolation:** Each OIDC user gets `/data/users/<slug>/` for their own `.mmb`/`.emb` and `mmexini.db3` files.
-- **Per-User Chrooted WebDAV:** When `WEBDAV_ENABLE=true` in OIDC mode, each user (or Admin) can generate a **WebDAV App Password** (`WebDAV Sync` in the header). Connecting FreeFileSync or Rclone to `/webdav/` with their OIDC username + App Password automatically chroots `/` to `/data/users/<slug>/`.
+- **Per-User Chrooted WebDAV:** When `WEBDAV_ENABLE=true` in OIDC mode, `WEBDAV_USER`, `WEBDAV_PASSWORD`, and `WEBDAV_PASSWORD_FILE` are **not needed** (ignored). Instead, each user (or Admin) generates a **WebDAV App Password** (`WebDAV Sync` in the header), and connecting FreeFileSync or Rclone to `/webdav/` with their OIDC username + App Password automatically chroots `/` to `/data/users/<slug>/`.
 
 ---
 
