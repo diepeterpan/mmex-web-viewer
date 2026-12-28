@@ -274,6 +274,7 @@ def create_sample_db(output_path: str, password: str, compat: int = 4, force: bo
             cur.execute("PRAGMA cipher_compatibility = 3;")
 
         cur.executescript(SCHEMA_SQL)
+        cur.execute("PRAGMA user_version = 21;")
 
         # Currency
         cur.execute(

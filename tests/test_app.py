@@ -2549,7 +2549,15 @@ def test_mmex_desktop_docker_helper_scripts():
 
     help_res = subprocess.run([str(manager), "help"], capture_output=True, text=True, check=False)
     assert help_res.returncode == 0
-    assert "build" in help_res.stdout and "capture" in help_res.stdout and "vnc" in help_res.stdout
+    assert "build" in help_res.stdout and "capture" in help_res.stdout and "compare" in help_res.stdout and "vnc" in help_res.stdout
 
     bad_res = subprocess.run([str(manager), "unknown-cmd"], capture_output=True, text=True, check=False)
     assert bad_res.returncode != 0
+
+    from script.capture_compare import write_comparison_html
+    comp_dir = root_dir / "docs" / "desktop_compare"
+    comp_dir.mkdir(parents=True, exist_ok=True)
+    idx_file = write_comparison_html(comp_dir, [("Scheduled Transactions", "01-scheduled-transactions.png")])
+    assert idx_file.is_file()
+    assert "Scheduled Transactions" in idx_file.read_text(encoding="utf-8")
+    idx_file.unlink(missing_ok=True)

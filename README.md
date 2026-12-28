@@ -213,10 +213,13 @@ To run the real **MMEX Desktop** binary (`v1.9.5` by default) in an isolated Ubu
 # 2. Headless capture: unlocks a temp copy of database.mmb and saves PNGs to docs/desktop_compare/
 ./script/mmex_desktop.sh capture
 
-# 3. Interactive browser VNC (noVNC on http://localhost:6080/vnc.html) to click through MMEX Desktop
+# 3. Full side-by-side comparison suite (MMEX Desktop + Web UI + docs/desktop_compare/index.html)
+./script/mmex_desktop.sh compare
+
+# 4. Interactive browser VNC (noVNC on http://localhost:6080/vnc.html) to click through MMEX Desktop
 ./script/mmex_desktop.sh vnc
 
-# 4. Clean up container & temporary captures (add --all to also remove the Docker image)
+# 5. Clean up container & temporary captures (add --all to also remove the Docker image)
 ./script/mmex_desktop.sh clean
 ```
 Optional flags: `--tag <ver>`, `--db <path>`, `--ini <path>`, `--password <pw>`, `--out <dir>`, `--port <port>` (`./script/mmex_desktop.sh help`).

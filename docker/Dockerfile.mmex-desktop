@@ -25,7 +25,8 @@ RUN curl -fsSL "https://github.com/moneymanagerex/moneymanagerex/releases/downlo
  && rm -rf /var/lib/apt/lists/*
 
 COPY docker/mmex_desktop_entrypoint.sh /usr/local/bin/mmex_desktop_entrypoint.sh
-RUN chmod +x /usr/local/bin/mmex_desktop_entrypoint.sh
+COPY docker/mmex_compare_desktop.sh /usr/local/bin/mmex_compare_desktop.sh
+RUN chmod +x /usr/local/bin/mmex_desktop_entrypoint.sh /usr/local/bin/mmex_compare_desktop.sh
 
 ENV DISPLAY=:99
 ENV SCREEN_RES=1440x900x24
