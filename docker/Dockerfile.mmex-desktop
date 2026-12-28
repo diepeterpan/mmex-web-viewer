@@ -4,6 +4,7 @@ ARG MMEX_VERSION=1.9.5
 ENV DEBIAN_FRONTEND=noninteractive
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
+    at-spi2-core \
     ca-certificates \
     curl \
     dbus-x11 \
@@ -11,6 +12,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     fonts-dejavu-core \
     fonts-liberation \
     novnc \
+    python3-gi \
+    python3-pyatspi \
     scrot \
     websockify \
     x11vnc \
@@ -25,8 +28,8 @@ RUN curl -fsSL "https://github.com/moneymanagerex/moneymanagerex/releases/downlo
  && rm -rf /var/lib/apt/lists/*
 
 COPY docker/mmex_desktop_entrypoint.sh /usr/local/bin/mmex_desktop_entrypoint.sh
-COPY docker/mmex_compare_desktop.sh /usr/local/bin/mmex_compare_desktop.sh
-RUN chmod +x /usr/local/bin/mmex_desktop_entrypoint.sh /usr/local/bin/mmex_compare_desktop.sh
+COPY docker/mmex_compare_desktop.py /usr/local/bin/mmex_compare_desktop.py
+RUN chmod +x /usr/local/bin/mmex_desktop_entrypoint.sh /usr/local/bin/mmex_compare_desktop.py
 
 ENV DISPLAY=:99
 ENV SCREEN_RES=1440x900x24

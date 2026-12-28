@@ -31,7 +31,7 @@ if [ -f "/input/mmexini.db3" ]; then
 import sqlite3, sys
 c = sqlite3.connect(sys.argv[1])
 c.execute("CREATE TABLE IF NOT EXISTS SETTING_V1 (SETTINGID INTEGER PRIMARY KEY, SETTINGNAME TEXT UNIQUE, SETTINGVALUE TEXT)")
-for k, v in [("LASTFILENAME", sys.argv[2]), ("SHOW_BEGIN_APP_WIZARD", "FALSE"), ("OPEN_LAST_DATABASE", "TRUE")]:
+for k, v in [("LASTFILENAME", sys.argv[2]), ("SHOW_BEGIN_APP_WIZARD", "FALSE"), ("OPEN_LAST_DATABASE", "TRUE"), ("ENABLE_CHECK_UPDATE", "FALSE")]:
     c.execute("INSERT OR REPLACE INTO SETTING_V1 (SETTINGID, SETTINGNAME, SETTINGVALUE) VALUES ((SELECT COALESCE(MAX(SETTINGID),0)+1 FROM SETTING_V1), ?, ?)", (k, v))
 c.commit()
 c.close()
@@ -50,8 +50,15 @@ for _ in $(seq 1 30); do
   sleep 0.2
 done
 
+# Start D-Bus + AT-SPI accessibility bridge so Python pyatspi can inspect & verify GTK widgets
+eval "$(dbus-launch --sh-syntax)"
+export NO_AT_BRIDGE=0
+export GTK_MODULES=gail:atk-bridge
+/usr/libexec/at-spi-bus-launcher --launch-immediately >/tmp/atspi.log 2>&1 &
+sleep 0.4
+
 fluxbox >/tmp/fluxbox.log 2>&1 &
-sleep 0.8
+sleep 0.6
 
 if [ "${MODE}" = "vnc" ]; then
   x11vnc -display :99 -forever -shared -nopw -rfbport 5900 >/tmp/x11vnc.log 2>&1 &
@@ -99,7 +106,7 @@ if [ -n "${PASS_WIN}" ]; then
   sleep 4.0
 fi
 
-# Step 3: Dismiss any "Tip of the Day" / "What's New" modal if present
+# Step 3: Dismiss any startup modal (Tip of the Day / Update / etc.)
 for dlg in "Tip" "Update" "News"; do
   DLG_WIN="$(xdotool search --onlyvisible --name "${dlg}" 2>/dev/null | head -n 1 || true)"
   if [ -n "${DLG_WIN}" ]; then
@@ -110,7 +117,6 @@ for dlg in "Tip" "Update" "News"; do
   fi
 done
 
-# Verify main window is open and not an error dialog
 MAIN_WIN="$(xdotool search --onlyvisible --name "Money Manager Ex" 2>/dev/null | head -n 1 || true)"
 if [ -z "${MAIN_WIN}" ]; then
   echo "Warning: Money Manager Ex main window not detected; capturing current screen." >&2
@@ -121,8 +127,8 @@ fi
 xdotool windowactivate --sync "${MAIN_WIN}" 2>/dev/null || true
 sleep 0.5
 
-if [ "${MODE}" = "compare" ] && [ -n "${MMEX_COMPARE_DESKTOP_SCRIPT:-}" ] && [ -f "${MMEX_COMPARE_DESKTOP_SCRIPT}" ]; then
-  bash "${MMEX_COMPARE_DESKTOP_SCRIPT}" "${MAIN_WIN}"
+if [ "${MODE}" = "compare" ] && [ -f "/usr/local/bin/mmex_compare_desktop.py" ]; then
+  python3 /usr/local/bin/mmex_compare_desktop.py "${MAIN_WIN}"
 else
   scrot -o "/output/01-desktop-main.png"
   echo "Captured /output/01-desktop-main.png"

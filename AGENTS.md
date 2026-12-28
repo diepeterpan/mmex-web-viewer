@@ -32,7 +32,7 @@ Read-only, self-hosted web viewer for encrypted Money Manager Ex (`.mmb`) SQLCip
   - `capture_screenshots.py` & `capture_screenshots.sh` — launches Uvicorn against a fresh sample DB and captures 8 UI screenshots into `docs/screenshots/` using Playwright + headless Chrome.
   - `sync_mmex_native_reports.py` & `sync_mmex_native_reports.sh` — interrogates `moneymanagerex/moneymanagerex` (`src/app/mmFrame.cpp` & `src/report/_ReportBase.cpp`) to update `app/native_reports_manifest.json`.
   - `sync_mmex_assets.py` & `sync_mmex_assets.sh` — syncs official `master.css`, `apexcharts.min.js`, `jquery.min.js`, `sorttable.js`, `ChartNew.js`, logos, and icons from `moneymanagerex/moneymanagerex` + submodules into `app/static/`.
-  - `mmex_desktop.sh` (+ `docker/Dockerfile.mmex-desktop`, `docker/mmex_desktop_entrypoint.sh`, `docker/mmex_compare_desktop.sh`, `script/capture_compare.py`) — manages an isolated Ubuntu 24.04 + Xvfb + noVNC MMEX Desktop container (`build`, `capture`, `compare`, `vnc`, `clean`, `help`) for comparative testing against a temporary copy of `.mmb` + `mmexini.db3`.
+  - `mmex_desktop.sh` (+ `docker/Dockerfile.mmex-desktop`, `docker/mmex_desktop_entrypoint.sh`, `docker/mmex_compare_desktop.py`, `script/capture_compare.py`) — manages an isolated Ubuntu 24.04 + Xvfb + noVNC MMEX Desktop container (`build`, `capture`, `compare`, `vnc`, `clean`, `help`) for comparative testing against a temporary copy of `.mmb` + `mmexini.db3`.
 - `tests/` — `pytest` suite (`tests/test_app.py`).
 
 ## Build, Lint & Test Commands
