@@ -72,14 +72,10 @@ def click_button(win, names: Tuple[str, ...]) -> bool:
         if role == "push button":
             label = (node.name or "").strip().lower()
             if label in targets:
-                try:
-                    node.queryAction().doAction(0)
+                ext = get_extents(node)
+                if ext:
+                    xdo("mousemove", "--sync", ext[0] + ext[2] // 2, ext[1] + ext[3] // 2, "click", "1")
                     return True
-                except Exception:
-                    ext = get_extents(node)
-                    if ext:
-                        xdo("mousemove", "--sync", ext[0] + ext[2] // 2, ext[1] + ext[3] // 2, "click", "1")
-                        return True
     return False
 
 
@@ -191,15 +187,14 @@ def open_modal_and_capture(app, main_win_xid: str, nav_box: Tuple[int, int, int,
         print(f"Info: no visible list item for {modal_fname}; skipping modal capture.", file=sys.stderr)
         return
 
-    # Select row at exact AT-SPI coordinates
+    # Select row at exact AT-SPI coordinates and double-click (never AT-SPI doAction, which blocks ShowModal)
     rx, ry, rw, rh = list_row_ext
-    xdo("mousemove", "--sync", rx + min(120, max(20, rw // 4)), ry + rh // 2, "click", "1")
-    time.sleep(0.25)
-
-    # Open modal via AT-SPI 'Edit' button first, else double-click row
-    opened = click_button(frame, ("Edit", "Edit "))
-    if not opened:
-        xdo("mousemove", "--sync", rx + min(120, max(20, rw // 4)), ry + rh // 2, "click", "--repeat", "2", "--delay", "80", "1")
+    click_x = rx + min(120, max(20, rw // 4))
+    click_y = ry + rh // 2
+    xdo("mousemove", "--sync", click_x, click_y, "click", "1")
+    time.sleep(0.2)
+    if not click_button(frame, ("Edit", "Edit ")):
+        xdo("mousemove", "--sync", click_x, click_y, "click", "--repeat", "2", "--delay", "80", "1")
 
     deadline = time.monotonic() + 3.5
     while time.monotonic() < deadline:

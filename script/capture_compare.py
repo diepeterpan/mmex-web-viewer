@@ -82,18 +82,21 @@ def build_desktop_plan(db_path: Path, password: str, ini_path: Optional[Path], o
     for sec in payload.get("sections", []):
         sec_slug = _slug(sec["name"])
         sec_atype = sec.get("account_type")
+        sec_accts = sec.get("accounts", [])
+        # MMEX Desktop v1.9.5 mmFrame.cpp:986-1012 omits TYPE_ID_SHARES from Navigator sections,
+        # so reserve the same idx numbers for Web UI matching without stepping Desktop's Navigator.
+        if sec_atype == "Shares":
+            idx += 1 + len(sec_accts)
+            continue
         sec_modal = ""
         if sec_atype == "Asset" and has_assets:
             sec_modal = f"{idx:02d}-asset-modal.png"
         sec_exp = sec["name"] if sec_atype != "Investment" else ""
-        sec_accts = sec.get("accounts", [])
         if sec_accts:
             rows.append(("expand_capture", f"{idx:02d}-{sec_slug}.png", sec_modal, sec_exp))
         else:
             rows.append(("capture_modal", f"{idx:02d}-{sec_slug}.png", sec_modal, sec_exp))
         idx += 1
-        if sec_atype == "Asset" and has_assets:
-            idx += 1  # reserve idx matching Web UI asset-modal numbering
 
         for acct in sec_accts:
             as_slug = _slug(acct["name"])
@@ -104,6 +107,8 @@ def build_desktop_plan(db_path: Path, password: str, ini_path: Optional[Path], o
                 idx += 1
                 if inv_modal:
                     idx += 1
+                    # Keep Stock Portfolios modal numbering identical to Web UI (17-acct-..., 17-stock-modal)
+                    idx -= 1
                 for ch in children:
                     ch_slug = _slug(ch["name"])
                     ch_aid = int(ch.get("id") or -1)
@@ -281,7 +286,6 @@ def capture_web_compare(db_path: Path, password: str, ini_path: Path | None, out
                         page.wait_for_selector("#trx-view-modal.open", timeout=5000)
                         snap(f"{idx:02d}-asset-modal.png", "Modal: Asset Details")
                         page.click("#trx-view-modal button:has-text('Cancel')")
-                        idx += 1
                     idx += 1
                 # Expand section + any nested sub-groups (e.g. Stock Portfolio -> Cash Ledger)
                 sec_sum.click(position={"x": 10, "y": 12})
@@ -302,7 +306,6 @@ def capture_web_compare(db_path: Path, password: str, ini_path: Path | None, out
                                 page.wait_for_selector("#trx-view-modal.open", timeout=5000)
                                 snap(f"{idx:02d}-stock-modal.png", "Modal: Stock Investment Details")
                                 page.click("#trx-view-modal button:has-text('Cancel')")
-                                idx += 1
                             idx += 1
                     sub_sums.nth(s_i).click(position={"x": 10, "y": 12})
                 page.wait_for_timeout(200)
