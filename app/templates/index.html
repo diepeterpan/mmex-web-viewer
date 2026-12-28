@@ -362,6 +362,7 @@
       <form class="admin-row" onsubmit="changeAdminPassword(event)">
         <input type="password" id="admin-cur-pw" placeholder="Current password" required>
         <input type="password" id="admin-new-pw" placeholder="New password (min 8 chars)" required minlength="8">
+        <input type="password" id="admin-new-pw-confirm" placeholder="Re-type new password" required minlength="8">
         <button type="submit" class="btn-secondary" style="width:auto;margin-top:0;padding:8px 14px;">Update Password</button>
       </form>
       <div id="admin-pw-msg" class="auth-msg" style="text-align:left;"></div>
@@ -2870,18 +2871,25 @@
       e.preventDefault();
       document.getElementById('admin-pw-msg').textContent = '';
       document.getElementById('admin-pw-err').textContent = '';
+      const newPw = document.getElementById('admin-new-pw').value;
+      const newPw2 = document.getElementById('admin-new-pw-confirm').value;
+      if (newPw !== newPw2) {
+        document.getElementById('admin-pw-err').textContent = 'New passwords do not match.';
+        return;
+      }
       const res = await fetch('/api/auth/password', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           current_password: document.getElementById('admin-cur-pw').value,
-          new_password: document.getElementById('admin-new-pw').value,
+          new_password: newPw,
         }),
       });
       const data = await res.json();
       if (res.ok) {
         document.getElementById('admin-cur-pw').value = '';
         document.getElementById('admin-new-pw').value = '';
+        document.getElementById('admin-new-pw-confirm').value = '';
         document.getElementById('admin-pw-msg').textContent = 'Admin password updated.';
       } else {
         document.getElementById('admin-pw-err').textContent = data.detail || 'Update failed';
