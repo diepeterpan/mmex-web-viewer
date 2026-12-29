@@ -241,9 +241,40 @@ def capture_web_compare(db_path: Path, password: str, ini_path: Path | None, out
             page.wait_for_selector("#sidebar", state="visible", timeout=10000)
             page.wait_for_timeout(400)
 
+            # Pre-compute total Web screenshots for 1/N progress feedback
+            plan_file = out_dir / "desktop_plan.tsv"
+            web_total = 0
+            if plan_file.is_file():
+                for pln in plan_file.read_text(encoding="utf-8").splitlines():
+                    p = pln.split("\t")
+                    if p[0] in ("capture", "capture_modal", "expand_capture"):
+                        web_total += 1
+                    if p[0] in ("capture_modal", "expand_capture") and len(p) > 2 and p[2]:
+                        web_total += 1
+                # Add Web-only Share Accounts (section + per-account + modal)
+                try:
+                    with open_mmb_readonly(db_path, password) as _conn:
+                        _cur = _conn.cursor()
+                        _cur.execute("SELECT ACCOUNTID FROM ACCOUNTLIST_V1 WHERE ACCOUNTTYPE = 'Shares'")
+                        _shares = [int(r[0]) for r in _cur.fetchall()]
+                        if _shares:
+                            web_total += 1 + len(_shares)
+                            for _sid in _shares:
+                                _cur.execute(
+                                    "SELECT COUNT(*) FROM CHECKINGACCOUNT_V1 WHERE IFNULL(DELETEDTIME, '') = '' AND (ACCOUNTID = ? OR TOACCOUNTID = ?)",
+                                    (_sid, _sid),
+                                )
+                                if int(_cur.fetchone()[0]) > 0:
+                                    web_total += 1
+                except Exception:
+                    pass
+
             def snap(filename: str, label: str) -> None:
                 stem = filename[:-4] if filename.endswith(".png") else filename
                 web_name = f"{stem}-web.png"
+                n = len(captured) + 1
+                total_part = f"/{web_total}" if web_total >= n else ""
+                print(f"[Web {n}{total_part}] {label} ({web_name})", flush=True)
                 page.screenshot(path=str(out_dir / web_name))
                 captured.append((label, stem))
 

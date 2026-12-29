@@ -161,13 +161,21 @@ def to_desktop_name(fname: str) -> str:
     return fname[:-4] + "-desktop.png" if fname.endswith(".png") else fname + "-desktop.png"
 
 
-def capture_png(fname: str) -> None:
+def capture_png(fname: str, progress: str = "") -> None:
+    if progress:
+        print(progress, flush=True)
     time.sleep(0.25)
     out_file = OUT_DIR / to_desktop_name(fname)
     run(["scrot", "-o", str(out_file)])
 
 
-def open_modal_and_capture(app, main_win_xid: str, nav_box: Tuple[int, int, int, int], modal_fname: str) -> None:
+def open_modal_and_capture(
+    app,
+    main_win_xid: str,
+    nav_box: Tuple[int, int, int, int],
+    modal_fname: str,
+    progress: str = "",
+) -> None:
     if not modal_fname:
         return
     frame = get_main_frame(app)
@@ -211,7 +219,7 @@ def open_modal_and_capture(app, main_win_xid: str, nav_box: Tuple[int, int, int,
         return
 
     time.sleep(0.45)
-    capture_png(modal_fname)
+    capture_png(modal_fname, progress)
     dismiss_extra_windows(app, main_win_xid)
     nav_focus(nav_box)
 
@@ -244,7 +252,18 @@ def main() -> int:
     nav_box = find_navigator_box(app)
     print(f"AT-SPI Navigator box: {nav_box}")
 
-    capture_png("00-dashboard.png")
+    lines = [ln.rstrip("\n") for ln in PLAN_FILE.read_text(encoding="utf-8").splitlines() if ln.strip()] if PLAN_FILE.is_file() else []
+    total_shots = 1
+    for ln in lines:
+        p = ln.split("\t")
+        act = p[0]
+        if act in ("capture", "capture_modal", "expand_capture"):
+            total_shots += 1
+        if act in ("capture_modal", "expand_capture") and len(p) > 2 and p[2]:
+            total_shots += 1
+    shot_idx = 1
+
+    capture_png("00-dashboard.png", f"[Desktop {shot_idx}/{total_shots}] 00-dashboard.png")
     nav_focus(nav_box)
     xdo("key", "Home")
     time.sleep(0.3)
@@ -253,7 +272,6 @@ def main() -> int:
         print(f"Warning: {PLAN_FILE} missing; captured dashboard only.", file=sys.stderr)
         return 0
 
-    lines = [ln.rstrip("\n") for ln in PLAN_FILE.read_text(encoding="utf-8").splitlines() if ln.strip()]
     for ln in lines:
         parts = ln.split("\t")
         action = parts[0]
@@ -283,19 +301,24 @@ def main() -> int:
             time.sleep(0.3)
         elif action == "expand_capture":
             wait_for_expected(app, expected)
-            capture_png(fname)
+            shot_idx += 1
+            capture_png(fname, f"[Desktop {shot_idx}/{total_shots}] {fname}")
             if modal_fname:
-                open_modal_and_capture(app, main_win_xid, nav_box, modal_fname)
+                shot_idx += 1
+                open_modal_and_capture(app, main_win_xid, nav_box, modal_fname, f"[Desktop {shot_idx}/{total_shots}] {modal_fname}")
             xdo("key", "Right")
             time.sleep(0.3)
         elif action == "capture":
             wait_for_expected(app, expected)
-            capture_png(fname)
+            shot_idx += 1
+            capture_png(fname, f"[Desktop {shot_idx}/{total_shots}] {fname}")
         elif action == "capture_modal":
             wait_for_expected(app, expected)
-            capture_png(fname)
+            shot_idx += 1
+            capture_png(fname, f"[Desktop {shot_idx}/{total_shots}] {fname}")
             if modal_fname:
-                open_modal_and_capture(app, main_win_xid, nav_box, modal_fname)
+                shot_idx += 1
+                open_modal_and_capture(app, main_win_xid, nav_box, modal_fname, f"[Desktop {shot_idx}/{total_shots}] {modal_fname}")
 
     host_uid = os.environ.get("HOST_UID")
     host_gid = os.environ.get("HOST_GID")
