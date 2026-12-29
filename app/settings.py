@@ -173,7 +173,19 @@ def load_db_settings(conn) -> Dict[str, Any]:
             raw_view_accts = str(vrow["SETTINGVALUE"])
     view_accounts = str(raw_view_accts or "All").strip() or "All"
     do_not_color_future = _read_bool_setting("DO_NOT_COLOR_FUTURE_TRANSACTIONS", True)
-    do_special_color_reconciled = _read_bool_setting("DO_SPECIAL_COLOR_RECONCILED", False)
+    raw_special_rec = read_ini_setting("SPECIAL_COLOR_RECONCILED_TRANSACTIONS")
+    if raw_special_rec is None:
+        raw_special_rec = read_ini_setting("DO_SPECIAL_COLOR_RECONCILED")
+    if raw_special_rec is None and _table_exists(cur, "SETTING_V1"):
+        cur.execute(
+            "SELECT SETTINGVALUE FROM SETTING_V1 WHERE SETTINGNAME IN ('SPECIAL_COLOR_RECONCILED_TRANSACTIONS', 'DO_SPECIAL_COLOR_RECONCILED') LIMIT 1"
+        )
+        srow = cur.fetchone()
+        if srow and srow["SETTINGVALUE"] is not None:
+            raw_special_rec = str(srow["SETTINGVALUE"])
+    do_special_color_reconciled = (
+        True if raw_special_rec is None else str(raw_special_rec).strip().lower() in ("1", "true", "yes")
+    )
     treat_date_as_sn = _read_bool_setting("TRANSACTION_TREAT_DATE_AS_SN", True)
     use_per_account_filter = _read_bool_setting("USE_PER_ACCOUNT_FILTER", True)
     hide_share_accounts = _read_bool_setting("HIDE_SHARE_ACCOUNTS", False)
@@ -452,7 +464,7 @@ def load_journal_list_prefs(
         setting_name=setting_name,
         col_by_id=col_by_id,
         default_order=default_order,
-        default_hidden={1, 9, 21, 22},
+        default_hidden={21},
         default_sort_cols=[2, 1],
         default_sort_asc=[True, True],
     )
@@ -467,7 +479,7 @@ def load_sched_list_prefs(conn) -> Dict[str, Any]:
         setting_name="SCHEDULED",
         col_by_id=col_by_id,
         default_order=default_order,
-        default_hidden={1, 8},
+        default_hidden=set(),
         default_sort_cols=[2],
         default_sort_asc=[True],
     )
@@ -516,7 +528,7 @@ def load_stock_list_prefs(conn) -> Dict[str, Any]:
         setting_name="STOCKS",
         col_by_id=col_by_id,
         default_order=default_order,
-        default_hidden={1},
+        default_hidden=set(),
         default_sort_cols=[2],
         default_sort_asc=[True],
     )
@@ -531,7 +543,7 @@ def load_asset_list_prefs(conn) -> Dict[str, Any]:
         setting_name="ASSETS",
         col_by_id=col_by_id,
         default_order=default_order,
-        default_hidden={1},
+        default_hidden=set(),
         default_sort_cols=[3],
         default_sort_asc=[True],
     )

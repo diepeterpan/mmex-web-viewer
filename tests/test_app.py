@@ -1361,7 +1361,7 @@ def test_bank_account_viewer_columns_filters_sorting_coloring_and_modal(tmp_path
 
     row_901 = next(r for r in res["rows"] if r["id"] == 901)
     assert row_901["status"] == "V"
-    assert row_901["withdrawal"] == "" and row_901["deposit"] == ""  # Void has 0 flow
+    assert row_901["withdrawal"] == "* 500.00" and row_901["deposit"] == ""  # Void shows * amount with 0 flow
 
     # 5. Filters & Search & Bank-All view
     f_search = client.get(f"/api/accounts/{main_id}/transactions?search=INV-902").json()
@@ -2582,17 +2582,29 @@ def test_desktop_audit_p0_fixes_and_modal_enhancements(auth_client):
     assert loan_grp["rows"][0]["payee"] == "< Main Checking"
 
     bank_grp = auth_client.get("/api/accounts/bank-all/transactions").json()
+    assert bank_grp["account"]["show_summary"] is False
+    col_keys = [c["key"] for c in bank_grp["columns"]]
+    assert "sn" in col_keys and "id" in col_keys and "tags" in col_keys
     xfer_rows = [r for r in bank_grp["rows"] if r.get("number") == "XFER"]
     assert len(xfer_rows) >= 1
-    assert xfer_rows[0]["withdrawal"] == "500.00"
-    assert xfer_rows[0]["deposit"] == "500.00"
+    assert xfer_rows[0]["withdrawal"] == "$500.00"
+    assert xfer_rows[0]["deposit"] == "$500.00"
+    void_rows = [r for r in bank_grp["rows"] if r.get("status") == "V"]
+    assert len(void_rows) >= 1
+    assert void_rows[0]["style"]["bold"] is True
+    assert void_rows[0]["deposit"].startswith("* ")
 
     # P0-3: Credit Card usage progress bar CSS & unclamped >100% label
     cc_rows = auth_client.get("/api/bank-accounts").json()["sections"]
     cc_sec = next(s for s in cc_rows if s["account_type"] == "Credit Card")
     everyday_id = next(a["id"] for a in cc_sec["accounts"] if "Everyday" in a["name"])
     everyday_data = auth_client.get(f"/api/accounts/{everyday_id}/transactions").json()
+    assert everyday_data["account"]["show_summary"] is True
     assert everyday_data["summary"]["credit_usage_pct"] > 100.0
+    idx_html = auth_client.get("/").text
+    assert ".acct-credit-fill { display: block;" in idx_html
+    assert "const labelPct = Math.max(0, rawPct);" in idx_html
+    assert "1970-01-01" in idx_html
     idx_html = auth_client.get("/").text
     assert ".acct-credit-fill { display: block;" in idx_html
     assert "const labelPct = Math.max(0, rawPct);" in idx_html

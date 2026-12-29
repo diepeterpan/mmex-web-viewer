@@ -849,13 +849,38 @@ def get_account_transactions(
         tag_names = ", ".join(tn for _, tn in trx_tags)
         tag_ids_set = {tgid for tgid, _ in trx_tags}
 
-        if not is_account and tcode == "Transfer" and aid in target_set and toid in target_set and not is_void:
+        if is_void:
+            if tcode == "Withdrawal" and (is_account or aid in target_set):
+                withdrawal_val, deposit_val = amt, None
+            elif tcode == "Deposit" and (is_account or aid in target_set):
+                withdrawal_val, deposit_val = None, amt
+            elif tcode == "Transfer":
+                if not is_account and aid in target_set and toid in target_set:
+                    withdrawal_val, deposit_val = amt, to_amt
+                elif is_account and toid == target_ids[0]:
+                    withdrawal_val, deposit_val = None, to_amt
+                elif not is_account and aid not in target_set and toid in target_set:
+                    withdrawal_val, deposit_val = None, to_amt
+                else:
+                    withdrawal_val, deposit_val = amt, None
+            else:
+                withdrawal_val, deposit_val = None, None
+        elif not is_account and tcode == "Transfer" and aid in target_set and toid in target_set:
             withdrawal_val = amt
             deposit_val = to_amt
         else:
             withdrawal_val = -flow if flow < -1e-9 else None
             deposit_val = flow if flow > 1e-9 else None
         row_cur = acct_currency if is_account else acct_currencies.get(disp_acct_id, acct_currency)
+
+        use_sym = not is_account
+        w_str = format_currency(withdrawal_val, row_cur, with_symbol=use_sym) if withdrawal_val is not None else ""
+        d_str = format_currency(deposit_val, row_cur, with_symbol=use_sym) if deposit_val is not None else ""
+        if is_void:
+            if w_str:
+                w_str = f"* {w_str}"
+            if d_str:
+                d_str = f"* {d_str}"
 
         udfc_vals = udfc_by_trx.get(tid, {})
         all_rows.append(
@@ -878,9 +903,9 @@ def get_account_transactions(
                 "tags": tag_names,
                 "trans_code": tcode,
                 "withdrawal_val": withdrawal_val,
-                "withdrawal": format_currency(withdrawal_val, row_cur) if withdrawal_val is not None else "",
+                "withdrawal": w_str,
                 "deposit_val": deposit_val,
-                "deposit": format_currency(deposit_val, row_cur) if deposit_val is not None else "",
+                "deposit": d_str,
                 "balance_val": running_bal,
                 "balance": format_currency(running_bal, row_cur),
                 "credit_val": (credit_limit + running_bal) if has_credit else 0.0,
@@ -1094,6 +1119,7 @@ def get_account_transactions(
             "id": target,
             "name": account_title,
             "is_account": is_account,
+            "show_summary": is_account,
             "statement_date": statement_date,
             "has_credit": has_credit,
             "credit_limit": format_currency(credit_limit, acct_currency, True) if has_credit else None,

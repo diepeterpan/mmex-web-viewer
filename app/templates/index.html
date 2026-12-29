@@ -2037,13 +2037,22 @@
       document.querySelectorAll('#acct-period-menu .period-submenu-wrap.open').forEach(el => el.classList.remove('open'));
     }
 
+    function _todayIsoLocal() {
+      const now = new Date();
+      const y = now.getFullYear();
+      const m = String(now.getMonth() + 1).padStart(2, '0');
+      const d = String(now.getDate()).padStart(2, '0');
+      return `${y}-${m}-${d}`;
+    }
+
     function selectAcctPeriodRange(rangeId, reload = true) {
       const r = acctState.rangesById[rangeId];
       if (!r) return;
       acctState.activePresetId = rangeId;
       document.getElementById('acct-period-label').textContent = r.name;
-      document.getElementById('acct-begin-date').value = r.start_date || '';
-      document.getElementById('acct-end-date').value = r.end_date || '';
+      const isUnbounded = !r.start_date && !r.end_date;
+      document.getElementById('acct-begin-date').value = isUnbounded ? '1970-01-01' : (r.start_date || '');
+      document.getElementById('acct-end-date').value = isUnbounded ? _todayIsoLocal() : (r.end_date || '');
       document.querySelectorAll('#acct-period-menu .period-item').forEach(el => {
         el.classList.toggle('active', el.dataset.rangeId === rangeId);
       });
@@ -2294,10 +2303,12 @@
       showContentVeil('Loading transactions...', 150);
       try {
         const params = new URLSearchParams();
+        const activePreset = acctState.activePresetId ? acctState.rangesById[acctState.activePresetId] : null;
+        const isUnboundedPreset = !!(activePreset && !activePreset.start_date && !activePreset.end_date);
         const b = document.getElementById('acct-begin-date').value;
         const e = document.getElementById('acct-end-date').value;
-        if (b) params.set('begin_date', b);
-        if (e) params.set('end_date', e);
+        if (b && !isUnboundedPreset) params.set('begin_date', b);
+        if (e && !isUnboundedPreset) params.set('end_date', e);
         const q = document.getElementById('acct-search-input').value.trim();
         if (q) params.set('search', q);
         const f = acctState.filters;
@@ -2351,26 +2362,32 @@
 
       document.getElementById('acct-view-title').textContent = acct.name || 'Account';
       const balBox = document.getElementById('acct-view-balances');
-      let creditHtml = '';
-      if (sum.credit_limit || acct.credit_limit) {
-        const limitTxt = sum.credit_limit || acct.credit_limit;
-        creditHtml += `<span>Credit Limit: <strong>${escapeHtml(limitTxt)}</strong></span>`;
-        if (sum.available_credit !== undefined) {
-          creditHtml += `<span>Available Credit: <strong>${escapeHtml(sum.available_credit)}</strong></span>`;
+      if (acct.show_summary === false) {
+        balBox.innerHTML = '';
+        balBox.style.display = 'none';
+      } else {
+        balBox.style.display = 'flex';
+        let creditHtml = '';
+        if (sum.credit_limit || acct.credit_limit) {
+          const limitTxt = sum.credit_limit || acct.credit_limit;
+          creditHtml += `<span>Credit Limit: <strong>${escapeHtml(limitTxt)}</strong></span>`;
+          if (sum.available_credit !== undefined) {
+            creditHtml += `<span>Available Credit: <strong>${escapeHtml(sum.available_credit)}</strong></span>`;
+          }
+          if (typeof sum.credit_usage_pct === 'number') {
+            const rawPct = sum.credit_usage_pct;
+            const barPct = Math.max(0, Math.min(100, rawPct));
+            const labelPct = Math.max(0, rawPct);
+            const barColor = rawPct >= 85 ? '#dc2626' : (rawPct >= 60 ? '#d97706' : '#16a34a');
+            creditHtml += `<span class="acct-credit-meter" title="Credit Used: ${labelPct}%"><span class="acct-credit-bar"><span class="acct-credit-fill" style="width:${barPct}%;background:${barColor}"></span></span><strong>${labelPct}%</strong></span>`;
+          }
         }
-        if (typeof sum.credit_usage_pct === 'number') {
-          const rawPct = sum.credit_usage_pct;
-          const barPct = Math.max(0, Math.min(100, rawPct));
-          const labelPct = Math.max(0, rawPct);
-          const barColor = rawPct >= 85 ? '#dc2626' : (rawPct >= 60 ? '#d97706' : '#16a34a');
-          creditHtml += `<span class="acct-credit-meter" title="Credit Used: ${labelPct}%"><span class="acct-credit-bar"><span class="acct-credit-fill" style="width:${barPct}%;background:${barColor}"></span></span><strong>${labelPct}%</strong></span>`;
-        }
+        balBox.innerHTML =
+          `<span>Account Balance: <strong>${escapeHtml(sum.balance || '')}</strong></span>` +
+          `<span>Reconciled Balance: <strong>${escapeHtml(sum.reconciled_balance || '')}</strong></span>` +
+          `<span>Difference: <strong>${escapeHtml(sum.difference || '')}</strong></span>` +
+          creditHtml;
       }
-      balBox.innerHTML =
-        `<span>Account Balance: <strong>${escapeHtml(sum.balance || '')}</strong></span>` +
-        `<span>Reconciled Balance: <strong>${escapeHtml(sum.reconciled_balance || '')}</strong></span>` +
-        `<span>Difference: <strong>${escapeHtml(sum.difference || '')}</strong></span>` +
-        creditHtml;
 
       const colLabel = (cid) => {
         const found = cols.find(c => c.id === cid);
