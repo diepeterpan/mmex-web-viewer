@@ -634,8 +634,8 @@ def create_sample_db(output_path: str, password: str, compat: int = 4, force: bo
                       <TMPL_LOOP CONTENTS>
                       <tr>
                         <td><!-- TMPL_VAR NAME="MONTH" --></td>
-                        <td class="num"><TMPL_VAR NAME="INCOME" DEFAULT="0.00"></td>
-                        <td class="num"><TMPL_VAR NAME="EXPENSES" DEFAULT="0.00"></td>
+                        <td class="num"><TMPL_VAR NAME="INCOME"></td>
+                        <td class="num"><TMPL_VAR NAME="EXPENSES"></td>
                         <td class="num" style="color:<TMPL_VAR NAME="NET_COLOR">"><TMPL_VAR NAME="NET"></td>
                       </tr>
                       </TMPL_LOOP>
@@ -704,6 +704,7 @@ def create_sample_db(output_path: str, password: str, compat: int = 4, force: bo
                 """.strip(),
                 "",
                 """
+                <meta charset="utf-8">
                 <h2>Quick Account Snapshot (All Accounts)</h2>
                 <ul>
                   <TMPL_LOOP NAME="CONTENTS">

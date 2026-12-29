@@ -1783,19 +1783,149 @@ def _budget_report(conn, title: str, show_chart: bool, settings: Dict[str, Any])
 
 
 def _stocks_report(conn, title: str, settings: Dict[str, Any]) -> str:
+    """Render MMEX StocksReport: portfolio-grouped 10-column summary with Realized/Unrealized G/L & totals."""
     cur = conn.cursor()
     base_cur = settings["base_currency"]
+    date_fmt = settings.get("date_format", "%Y-%m-%d")
     if not _table_exists(cur, "STOCK_V1"):
         return render_report_document(title, "", "<div class='shadow'><p>No stock holdings found.</p></div>", settings, show_chart=False)
-    cur.execute("SELECT STOCKNAME, SYMBOL, NUMSHARES, CURRENTPRICE, ROUND(NUMSHARES * CURRENTPRICE, 2) AS VALUE FROM STOCK_V1 ORDER BY STOCKNAME")
+
+    has_acct = _table_exists(cur, "ACCOUNTLIST_V1")
+    has_cur = _table_exists(cur, "CURRENCYFORMATS_V1")
+    if has_acct and has_cur:
+        cur.execute(
+            """
+            SELECT s.*, a.ACCOUNTNAME, a.CURRENCYID,
+                   c.PFX_SYMBOL, c.SFX_SYMBOL, c.DECIMAL_POINT, c.GROUP_SEPARATOR, c.SCALE
+            FROM STOCK_V1 s
+            LEFT JOIN ACCOUNTLIST_V1 a ON a.ACCOUNTID = s.HELDAT
+            LEFT JOIN CURRENCYFORMATS_V1 c ON c.CURRENCYID = a.CURRENCYID
+            ORDER BY COALESCE(a.ACCOUNTNAME, '') COLLATE NOCASE, s.STOCKNAME COLLATE NOCASE
+            """
+        )
+    else:
+        cur.execute("SELECT *, '' AS ACCOUNTNAME, -1 AS CURRENCYID, NULL AS SCALE FROM STOCK_V1 ORDER BY STOCKNAME COLLATE NOCASE")
     rows = cur.fetchall()
-    trs = [
-        f"<tr><td>{html.escape(str(r['STOCKNAME'] or ''))}</td><td>{html.escape(str(r['SYMBOL'] or ''))}</td>"
-        f"<td class='text-right' sorttable_customkey='{float(r['NUMSHARES'] or 0):.6f}'>{float(r['NUMSHARES'] or 0):,.4f}</td>"
-        f"{money_cell(float(r['VALUE'] or 0), base_cur)}</tr>"
-        for r in rows
+
+    # Precompute realized gain/loss from TRANSLINK_V1 + SHAREINFO_V1
+    realized_by_stock: Dict[int, float] = {}
+    if _table_exists(cur, "TRANSLINK_V1") and _table_exists(cur, "SHAREINFO_V1") and _table_exists(cur, "CHECKINGACCOUNT_V1"):
+        cur.execute("PRAGMA table_info(CHECKINGACCOUNT_V1)")
+        del_clause = "AND IFNULL(t.DELETEDTIME, '') = ''" if any(str(c[1]).upper() == "DELETEDTIME" for c in cur.fetchall()) else ""
+        cur.execute(
+            f"""
+            SELECT tl.LINKRECORDID AS STOCKID, si.SHARENUMBER, si.SHAREPRICE, si.SHARECOMMISSION
+            FROM TRANSLINK_V1 tl
+            JOIN CHECKINGACCOUNT_V1 t ON t.TRANSID = tl.CHECKINGACCOUNTID
+            JOIN SHAREINFO_V1 si ON si.CHECKINGACCOUNTID = t.TRANSID
+            WHERE tl.LINKTYPE = 'Stock' AND IFNULL(t.STATUS, '') != 'V' {del_clause}
+            ORDER BY tl.LINKRECORDID, substr(t.TRANSDATE, 1, 10) ASC, t.TRANSID ASC
+            """
+        )
+        trades_by_sid: Dict[int, List[Tuple[float, float, float]]] = defaultdict(list)
+        for tr in cur.fetchall():
+            trades_by_sid[int(tr["STOCKID"])].append(
+                (float(tr["SHARENUMBER"] or 0.0), float(tr["SHAREPRICE"] or 0.0), float(tr["SHARECOMMISSION"] or 0.0))
+            )
+        for sid, trs in trades_by_sid.items():
+            tot_sh = 0.0
+            tot_cost = 0.0
+            avg_p = 0.0
+            rg = 0.0
+            for num, price, comm in trs:
+                if num > 0:
+                    tot_sh += num
+                    tot_cost += num * price + comm
+                    avg_p = (tot_cost / tot_sh) if tot_sh > 1e-9 else 0.0
+                elif num < 0:
+                    sold = min(-num, tot_sh) if tot_sh > 0 else -num
+                    rg += sold * (price - avg_p) - comm
+                    tot_sh = max(0.0, tot_sh - sold)
+                    tot_cost = tot_sh * avg_p
+            realized_by_stock[sid] = rg
+
+    rate_resolver = _CurrencyRateResolver(conn, settings)
+    today_iso = date.today().isoformat()
+
+    grouped: Dict[str, List[Any]] = defaultdict(list)
+    for r in rows:
+        grouped[str(r["ACCOUNTNAME"] or "Portfolio")].append(r)
+
+    trs: List[str] = []
+    grand_realized = 0.0
+    grand_unrealized = 0.0
+    grand_value = 0.0
+
+    for port_name, port_rows in grouped.items():
+        trs.append(f"<tr class='active'><td colspan='10'><strong>{html.escape(port_name)}</strong></td></tr>")
+        port_realized = 0.0
+        port_unrealized = 0.0
+        port_value = 0.0
+        for r in port_rows:
+            sid = int(r["STOCKID"])
+            row_cur = (
+                {k: r[k] for k in ("PFX_SYMBOL", "SFX_SYMBOL", "DECIMAL_POINT", "GROUP_SEPARATOR", "SCALE")}
+                if r["SCALE"] is not None
+                else base_cur
+            )
+            row_cur_4 = dict(row_cur)
+            row_cur_4["SCALE"] = 10000
+
+            shares = float(r["NUMSHARES"] or 0.0)
+            p_price = float(r["PURCHASEPRICE"] or 0.0)
+            c_price = float(r["CURRENTPRICE"] or 0.0)
+            comm = float(r["COMMISSION"] or 0.0)
+            t_cost = float(r["VALUE"]) if ("VALUE" in r.keys() and r["VALUE"] is not None) else (shares * p_price + comm)
+            c_val = shares * c_price
+            unrealized = c_val - t_cost
+            realized = realized_by_stock.get(sid, 0.0)
+
+            rate = rate_resolver.get_rate(int(r["CURRENCYID"] or -1), today_iso)
+            port_realized += realized * rate
+            port_unrealized += unrealized * rate
+            port_value += c_val * rate
+
+            p_date = str(r["PURCHASEDATE"] or "")[:10]
+            sh_disp = f"{shares:g}" if abs(shares - round(shares)) < 1e-6 else f"{shares:,.4f}"
+            trs.append(
+                f"<tr>"
+                f"<td>{html.escape(str(r['STOCKNAME'] or ''))}</td>"
+                f"<td>{html.escape(str(r['SYMBOL'] or ''))}</td>"
+                f"<td sorttable_customkey='{html.escape(p_date)}'>{html.escape(format_mmex_date(p_date, date_fmt))}</td>"
+                f"<td class='money' sorttable_customkey='{shares:.6f}'>{html.escape(sh_disp)}</td>"
+                f"{money_cell(t_cost, row_cur_4)}"
+                f"{money_cell(c_price, row_cur_4)}"
+                f"{money_cell(comm, row_cur_4)}"
+                f"{money_cell(realized, row_cur)}"
+                f"{money_cell(unrealized, row_cur)}"
+                f"{money_cell(c_val, row_cur)}"
+                f"</tr>"
+            )
+        grand_realized += port_realized
+        grand_unrealized += port_unrealized
+        grand_value += port_value
+        trs.append(
+            f"<tr class='success'>"
+            f"<td><strong>Total:</strong></td><td colspan='6'></td>"
+            f"{money_cell(port_realized, base_cur, bold=True)}"
+            f"{money_cell(port_unrealized, base_cur, bold=True)}"
+            f"{money_cell(port_value, base_cur, bold=True)}"
+            f"</tr>"
+        )
+
+    tfoot = (
+        f"<tfoot><tr class='success'>"
+        f"<td><strong>Grand Total:</strong></td><td colspan='6'></td>"
+        f"{money_cell(grand_realized, base_cur, bold=True)}"
+        f"{money_cell(grand_unrealized, base_cur, bold=True)}"
+        f"{money_cell(grand_value, base_cur, bold=True)}"
+        f"</tr></tfoot>"
+    )
+    headers = [
+        "Name", "Symbol", "Purchase Date", "Quantity", "Total Cost",
+        "Current Price", "Commission", "Realized Gain/Loss", "Unrealized Gain/Loss", "Current Value",
     ]
-    body = render_table(["Stock", "Symbol", "Shares", "Value"], "".join(trs))
+    body = render_table(headers, "".join(trs), footer_html=tfoot, right_cols=set(headers[3:]))
     return render_report_document(title, "", body, settings, show_chart=False)
 
 
@@ -1847,6 +1977,18 @@ def build_visible_native_tree(
     hidden_lower = {h.strip().lower() for h in hidden_reports if h.strip()}
     info = infotable or {}
 
+    flow_default_months = {
+        "cash-flow-daily": 6,
+        "cash-flow-monthly": 120,
+        "cash-flow-transactions": 24,
+    }
+
+    def _defaults_for(nid: Optional[str], mid: Optional[int]) -> Dict[str, Any]:
+        sd = extract_saved_report_defaults(info, mid) if mid is not None else {}
+        if nid in flow_default_months and "forward_months" not in sd:
+            sd["forward_months"] = flow_default_months[nid]
+        return sd
+
     visible: List[Dict[str, Any]] = []
     for node in manifest.get("tree", []):
         cond = node.get("condition")
@@ -1863,18 +2005,14 @@ def build_visible_native_tree(
                 "clickable": bool(node.get("clickable", False)),
                 "params": node.get("params", []),
                 "mmex_report_id": mmex_id,
-                "saved_defaults": extract_saved_report_defaults(info, mmex_id) if mmex_id is not None else {},
+                "saved_defaults": _defaults_for(node.get("id"), mmex_id),
                 "children": [
                     {
                         "id": ch.get("id"),
                         "name": ch.get("name"),
                         "params": ch.get("params", []),
                         "mmex_report_id": ch.get("mmex_report_id"),
-                        "saved_defaults": (
-                            extract_saved_report_defaults(info, ch.get("mmex_report_id"))
-                            if ch.get("mmex_report_id") is not None
-                            else {}
-                        ),
+                        "saved_defaults": _defaults_for(ch.get("id"), ch.get("mmex_report_id")),
                     }
                     for ch in node.get("children", [])
                     if (ch.get("name") or "").strip().lower() not in hidden_lower

@@ -174,14 +174,17 @@ def open_modal_and_capture(app, main_win_xid: str, nav_box: Tuple[int, int, int,
     if not frame:
         return
 
-    # Locate a visible list row (or Stock/Asset list item) via AT-SPI
+    # Locate the bottom-most visible list row (or Stock/Asset list item) via AT-SPI
+    # so Desktop grids stay at the bottom and modals inspect the same last row as Web.
     list_row_ext = None
+    best_y = -1
     for node, role, _ in iter_tree(frame, max_depth=14):
         if role == "list item":
             ext = get_extents(node)
             if ext and ext[0] >= 150 and ext[1] >= 100 and ext[1] < 820:
-                list_row_ext = ext
-                break
+                if ext[1] > best_y:
+                    best_y = ext[1]
+                    list_row_ext = ext
 
     if not list_row_ext:
         print(f"Info: no visible list item for {modal_fname}; skipping modal capture.", file=sys.stderr)

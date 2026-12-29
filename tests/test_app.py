@@ -2640,3 +2640,25 @@ def test_desktop_audit_p0_fixes_and_modal_enhancements(auth_client):
     assert buy_det["stock_link"]["symbol"] == "AAPL"
     assert buy_det["stock_link"]["share_lot"] == "LOT-A1"
 
+    # Phase 6B: Stocks Summary 10-column grouped report + Cash Flow defaults (6/120/24)
+    stocks_sum = auth_client.get("/api/reports/native/stocks-summary").text
+    assert "Global Equity Portfolio" in stocks_sum
+    for col_h in ("Purchase Date", "Quantity", "Total Cost", "Realized Gain/Loss", "Unrealized Gain/Loss", "Current Value"):
+        assert col_h in stocks_sum
+    assert "Total:" in stocks_sum and "Grand Total:" in stocks_sum
+
+    reports_tree = auth_client.get("/api/reports").json()["native_tree"]
+    cf_node = next(n for n in reports_tree if n["id"] == "cash-flow")
+    cf_by_id = {ch["id"]: ch["saved_defaults"].get("forward_months") for ch in cf_node["children"]}
+    assert cf_by_id["cash-flow-daily"] == 6
+    assert cf_by_id["cash-flow-monthly"] == 120
+    assert cf_by_id["cash-flow-transactions"] == 24
+
+    # Phase 6C: Sample DB custom reports free of Malformed tag & UTF-8 mojibake
+    custom_list = auth_client.get("/api/reports").json()["custom"]
+    mi_id = next(r["REPORTID"] for r in custom_list if r["REPORTNAME"] == "Monthly Income vs. Expenses")
+    qs_id = next(r["REPORTID"] for r in custom_list if r["REPORTNAME"] == "Quick Account Snapshot")
+    assert "Monthly Income vs. Expenses" in auth_client.get(f"/api/reports/custom/{mi_id}").text
+    assert "<meta charset=\"utf-8\">" in auth_client.get(f"/api/reports/custom/{qs_id}").text
+
+

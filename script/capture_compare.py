@@ -253,7 +253,7 @@ def capture_web_compare(db_path: Path, password: str, ini_path: Path | None, out
                 sched.click()
                 page.wait_for_selector("#sched-tbody tr", timeout=10000)
                 snap("01-scheduled-transactions.png", "Scheduled Transactions")
-                page.locator("#sched-tbody tr").first.click()
+                page.locator("#sched-tbody tr").last.click()
                 page.click("#sched-view-btn")
                 page.wait_for_selector("#trx-view-modal.open", timeout=5000)
                 snap("01-scheduled-modal.png", "Scheduled Transaction Modal")
@@ -281,7 +281,7 @@ def capture_web_compare(db_path: Path, password: str, ini_path: Path | None, out
                     page.wait_for_timeout(500)
                     snap(f"{idx:02d}-{sec_name.lower().replace(' ', '-')}.png", f"Section: {sec_name}")
                     if sec_name == "Assets" and page.locator("#asset-view").is_visible() and page.locator("#asset-tbody tr").count() > 0:
-                        page.locator("#asset-tbody tr").first.click()
+                        page.locator("#asset-tbody tr").last.click()
                         page.click("#asset-view-btn")
                         page.wait_for_selector("#trx-view-modal.open", timeout=5000)
                         snap(f"{idx:02d}-asset-modal.png", "Modal: Asset Details")
@@ -301,7 +301,7 @@ def capture_web_compare(db_path: Path, password: str, ini_path: Path | None, out
                             page.wait_for_timeout(450)
                             snap(f"{idx:02d}-acct-{_slug(sname)}.png", f"Portfolio: {sname}")
                             if page.locator("#stock-view").is_visible() and page.locator("#stock-tbody tr").count() > 0:
-                                page.locator("#stock-tbody tr").first.click()
+                                page.locator("#stock-tbody tr").last.click()
                                 page.click("#stock-view-btn")
                                 page.wait_for_selector("#trx-view-modal.open", timeout=5000)
                                 snap(f"{idx:02d}-stock-modal.png", "Modal: Stock Investment Details")
