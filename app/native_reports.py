@@ -89,6 +89,7 @@ def _resolve_accounts(
     conn,
     account_filter: Optional[str],
     include_investment: bool = False,
+    include_closed: bool = False,
 ) -> Tuple[List[int], str]:
     """Resolve account filter ('all', 'open', 'favorites', or account_id) -> (account_ids, label)."""
     cur = conn.cursor()
@@ -110,7 +111,8 @@ def _resolve_accounts(
         if row:
             return [int(row["ACCOUNTID"])], str(row["ACCOUNTNAME"])
 
-    cur.execute(f"SELECT ACCOUNTID FROM ACCOUNTLIST_V1 WHERE STATUS != 'Closed'{inv_clause}")
+    closed_clause = "1=1" if include_closed else "STATUS != 'Closed'"
+    cur.execute(f"SELECT ACCOUNTID FROM ACCOUNTLIST_V1 WHERE {closed_clause}{inv_clause}")
     return [int(r["ACCOUNTID"]) for r in cur.fetchall()], "All Accounts"
 
 
@@ -679,7 +681,7 @@ def _categories_monthly_over_time(
             )
         )
 
-    account_ids, acct_label = _resolve_accounts(conn, account_filter)
+    account_ids, acct_label = _resolve_accounts(conn, account_filter, include_investment=True)
     acct_sql = f"AND t.ACCOUNTID IN ({','.join('?' for _ in account_ids)})" if account_ids else ""
     d_sql, d_params = _date_clause(period_start.isoformat(), period_end.isoformat(), "t.TRANSDATE")
     params = account_ids + d_params
@@ -837,7 +839,7 @@ def _categories_report(
     base_cur = settings["base_currency"]
     date_fmt = settings["date_format"]
     start_day = int(settings.get("reporting_first_day") or 1)
-    account_ids, acct_label = _resolve_accounts(conn, account_filter)
+    account_ids, acct_label = _resolve_accounts(conn, account_filter, include_investment=True)
     acct_sql = f"AND t.ACCOUNTID IN ({','.join('?' for _ in account_ids)})" if account_ids else ""
     d_sql, d_params = _date_clause(begin_date, end_date, "t.TRANSDATE")
     params = account_ids + d_params
@@ -1119,7 +1121,7 @@ def _income_vs_expenses(
     base_cur = settings["base_currency"]
     date_fmt = settings["date_format"]
     start_day = int(settings.get("reporting_first_day") or 1)
-    account_ids, acct_label = _resolve_accounts(conn, account_filter)
+    account_ids, acct_label = _resolve_accounts(conn, account_filter, include_investment=True)
     acct_sql = f"AND t.ACCOUNTID IN ({','.join('?' for _ in account_ids)})" if account_ids else ""
     d_sql, d_params = _date_clause(begin_date, end_date, "t.TRANSDATE")
     params = account_ids + d_params
@@ -1506,24 +1508,31 @@ def _compute_assets_balance(conn, cp_iso: str, rate_resolver: _CurrencyRateResol
                 return val * math.exp(-daily_rate * days)
             return val
 
+        has_any_link = False
         linked_rows = []
         if has_links:
             cur.execute(
-                """
-                SELECT t.ACCOUNTID, t.TOACCOUNTID, t.TRANSCODE, t.TRANSAMOUNT, t.TOTRANSAMOUNT,
-                       substr(t.TRANSDATE, 1, 10) AS TDATE, a.CURRENCYID AS ACUR
-                FROM TRANSLINK_V1 tl
-                JOIN CHECKINGACCOUNT_V1 t ON t.TRANSID = tl.CHECKINGACCOUNTID
-                LEFT JOIN ACCOUNTLIST_V1 a ON a.ACCOUNTID = t.ACCOUNTID
-                WHERE tl.LINKTYPE = 'Asset' AND tl.LINKRECORDID = ?
-                  AND IFNULL(t.DELETEDTIME, '') = '' AND substr(t.TRANSDATE, 1, 10) <= ?
-                ORDER BY substr(t.TRANSDATE, 1, 10) ASC, t.TRANSID ASC
-                """,
-                (int(ar["ASSETID"]), cp_iso),
+                "SELECT 1 FROM TRANSLINK_V1 WHERE LINKTYPE = 'Asset' AND LINKRECORDID = ? LIMIT 1",
+                (int(ar["ASSETID"]),),
             )
-            linked_rows = cur.fetchall()
+            has_any_link = cur.fetchone() is not None
+            if has_any_link:
+                cur.execute(
+                    """
+                    SELECT t.ACCOUNTID, t.TOACCOUNTID, t.TRANSCODE, t.TRANSAMOUNT, t.TOTRANSAMOUNT,
+                           substr(t.TRANSDATE, 1, 10) AS TDATE, a.CURRENCYID AS ACUR
+                    FROM TRANSLINK_V1 tl
+                    JOIN CHECKINGACCOUNT_V1 t ON t.TRANSID = tl.CHECKINGACCOUNTID
+                    LEFT JOIN ACCOUNTLIST_V1 a ON a.ACCOUNTID = t.ACCOUNTID
+                    WHERE tl.LINKTYPE = 'Asset' AND tl.LINKRECORDID = ?
+                      AND IFNULL(t.DELETEDTIME, '') = '' AND substr(t.TRANSDATE, 1, 10) <= ?
+                    ORDER BY substr(t.TRANSDATE, 1, 10) ASC, t.TRANSID ASC
+                    """,
+                    (int(ar["ASSETID"]), cp_iso),
+                )
+                linked_rows = cur.fetchall()
 
-        if linked_rows:
+        if has_any_link:
             market = 0.0
             last_d: Optional[date] = None
             for lr in linked_rows:
@@ -1568,7 +1577,7 @@ def _summary_of_accounts(
     base_cur = settings["base_currency"]
     date_fmt = settings["date_format"]
     start_day = int(settings.get("reporting_first_day") or 1)
-    account_ids, acct_label = _resolve_accounts(conn, account_filter, include_investment=True)
+    account_ids, acct_label = _resolve_accounts(conn, account_filter, include_investment=True, include_closed=True)
     rate_resolver = _CurrencyRateResolver(conn, settings)
     by_accounts = (view_mode or "account_types").strip().lower() == "accounts"
 
@@ -2040,7 +2049,7 @@ def render_transaction_details(
         )
 
     # 2. Filtered Transaction Details list mode (TrxFilter::getHTML)
-    account_ids, acct_label = _resolve_accounts(conn, account)
+    account_ids, acct_label = _resolve_accounts(conn, account, include_investment=True)
     clauses = ["IFNULL(t.DELETEDTIME, '') = ''"]
     params: List[Any] = []
     if account and account != "all" and account_ids:

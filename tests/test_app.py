@@ -2558,3 +2558,73 @@ def test_mmex_desktop_docker_helper_scripts(tmp_path):
     idx_file = write_comparison_html(tmp_path, [("Scheduled Transactions", "01-scheduled-transactions.png")])
     assert idx_file.is_file()
     assert "Scheduled Transactions" in idx_file.read_text(encoding="utf-8")
+
+
+def test_desktop_audit_p0_fixes_and_modal_enhancements(auth_client):
+    """Verify P0-1..P0-5 audit fixes and Stock/Asset/Share modal enhancements against sample DB."""
+    # P0-1: Scheduled Transactions Date Paid (TRANSDATE) vs Date Due (NEXTOCCURRENCEDATE) + default sort
+    sched = auth_client.get("/api/scheduled-transactions").json()
+    first_row = sched["rows"][0]
+    assert first_row["payee"] == "City Power & Light"
+    assert "*2 days delay" in first_row["remaining"]
+    sched_det = auth_client.get(f"/api/scheduled-transactions/{first_row['id']}").json()
+    assert sched_det["date"] == first_row["payment_date"]
+    assert sched_det["schedule"]["due_date"] == first_row["due_date"]
+    assert sched_det["date"] != sched_det["schedule"]["due_date"]
+
+    # P0-2: Account group balances include INITIALBAL, Loan transfer perspective, Bank intra-group transfer amounts
+    cash_grp = auth_client.get("/api/accounts/cash-all/transactions").json()
+    assert cash_grp["summary"]["balance"] == "$597.50"
+
+    loan_grp = auth_client.get("/api/accounts/loan-all/transactions").json()
+    assert loan_grp["summary"]["balance"] == "$-183,750.00"
+    assert loan_grp["rows"][0]["account"] == "Home Mortgage"
+    assert loan_grp["rows"][0]["payee"] == "< Main Checking"
+
+    bank_grp = auth_client.get("/api/accounts/bank-all/transactions").json()
+    xfer_rows = [r for r in bank_grp["rows"] if r.get("number") == "XFER"]
+    assert len(xfer_rows) >= 1
+    assert xfer_rows[0]["withdrawal"] == "500.00"
+    assert xfer_rows[0]["deposit"] == "500.00"
+
+    # P0-3: Credit Card usage progress bar CSS & unclamped >100% label
+    cc_rows = auth_client.get("/api/bank-accounts").json()["sections"]
+    cc_sec = next(s for s in cc_rows if s["account_type"] == "Credit Card")
+    everyday_id = next(a["id"] for a in cc_sec["accounts"] if "Everyday" in a["name"])
+    everyday_data = auth_client.get(f"/api/accounts/{everyday_id}/transactions").json()
+    assert everyday_data["summary"]["credit_usage_pct"] > 100.0
+    idx_html = auth_client.get("/").text
+    assert ".acct-credit-fill { display: block;" in idx_html
+    assert "const labelPct = Math.max(0, rawPct);" in idx_html
+
+    # P0-4: Categories & Income vs. Expenses include Investment account transactions (BUY-AAPL / DIV-01)
+    goes_html = auth_client.get("/api/reports/native/categories-goes?chart=hide").text
+    assert "Transfer" in goes_html
+    comes_html = auth_client.get("/api/reports/native/categories-comes?chart=hide").text
+    assert "740.00" in comes_html  # $500 ESP + $240 DIV-01
+
+    # P0-5: Summary of Accounts Yearly has no 2025 $250k Asset spike and includes Closed Old Checking ($999)
+    sa_yearly = auth_client.get("/api/reports/native/summary-accounts-yearly?chart=hide").text
+    assert "292,068" not in sa_yearly
+    assert "-134,321.00" in sa_yearly
+
+    # Modal enhancements: Stock History, Asset Compounding Period, Share Transaction stock_link
+    stocks = auth_client.get("/api/stocks").json()["rows"]
+    aapl_id = next(r["id"] for r in stocks if r["symbol"] == "AAPL")
+    aapl_det = auth_client.get(f"/api/stocks/{aapl_id}").json()
+    assert len(aapl_det["history"]) >= 1
+
+    assets = auth_client.get("/api/assets").json()["rows"]
+    asset_det = auth_client.get(f"/api/assets/{assets[0]['id']}").json()
+    assert asset_det["compounding_period"] == "Day"
+    assert asset_det["value_change_rate"] == "4.500"
+
+    inv_sec = next(s for s in cc_rows if s["account_type"] == "Investment")
+    inv_id = inv_sec["accounts"][0]["id"]
+    cash_ledger = auth_client.get(f"/api/accounts/{inv_id}/transactions").json()["rows"]
+    buy_row = next(r for r in cash_ledger if r.get("number") == "BUY-AAPL")
+    buy_det = auth_client.get(f"/api/transactions/{buy_row['id']}").json()
+    assert buy_det["stock_link"] is not None
+    assert buy_det["stock_link"]["symbol"] == "AAPL"
+    assert buy_det["stock_link"]["share_lot"] == "LOT-A1"
+

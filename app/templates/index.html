@@ -158,7 +158,7 @@
     .acct-balances strong { color: #0f172a; font-variant-numeric: tabular-nums; }
     .acct-credit-meter { display: inline-flex; align-items: center; gap: 6px; }
     .acct-credit-bar { width: 84px; height: 8px; background: #e2e8f0; border-radius: 999px; overflow: hidden; border: 1px solid #cbd5e1; }
-    .acct-credit-fill { height: 100%; border-radius: 999px; transition: width 0.2s ease; }
+    .acct-credit-fill { display: block; height: 100%; border-radius: 999px; transition: width 0.2s ease; }
     .acct-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px; background: #f8fafc; border-bottom: 1px solid #e2e8f0; font-size: 13px; }
     .acct-toolbar label { display: flex; align-items: center; gap: 5px; color: #475569; font-weight: 500; }
     .acct-toolbar input[type="date"], .acct-toolbar input[type="search"] { padding: 5px 8px; border: 1px solid #cbd5e1; border-radius: 6px; background: #fff; color: #1e293b; font-size: 13px; font-family: inherit; }
@@ -2359,9 +2359,11 @@
           creditHtml += `<span>Available Credit: <strong>${escapeHtml(sum.available_credit)}</strong></span>`;
         }
         if (typeof sum.credit_usage_pct === 'number') {
-          const pct = Math.max(0, Math.min(100, sum.credit_usage_pct));
-          const barColor = pct >= 85 ? '#dc2626' : (pct >= 60 ? '#d97706' : '#16a34a');
-          creditHtml += `<span class="acct-credit-meter" title="Credit Used: ${pct}%"><span class="acct-credit-bar"><span class="acct-credit-fill" style="width:${pct}%;background:${barColor}"></span></span><strong>${pct}%</strong></span>`;
+          const rawPct = sum.credit_usage_pct;
+          const barPct = Math.max(0, Math.min(100, rawPct));
+          const labelPct = Math.max(0, rawPct);
+          const barColor = rawPct >= 85 ? '#dc2626' : (rawPct >= 60 ? '#d97706' : '#16a34a');
+          creditHtml += `<span class="acct-credit-meter" title="Credit Used: ${labelPct}%"><span class="acct-credit-bar"><span class="acct-credit-fill" style="width:${barPct}%;background:${barColor}"></span></span><strong>${labelPct}%</strong></span>`;
         }
       }
       balBox.innerHTML =
@@ -2610,10 +2612,28 @@
       if (!res.ok) return;
       const d = await res.json();
       const modalBox = document.querySelector('#trx-view-modal .mmex-modal');
-      modalBox.classList.remove('trx-modal-sched');
-      modalBox.classList.add('trx-modal-compact');
-      document.getElementById('trx-modal-title').textContent = 'View Transaction';
-      document.getElementById('trx-modal-body').innerHTML = buildTrxDetailsGroupHtml(d);
+      if (d.stock_link) {
+        const sl = d.stock_link;
+        modalBox.classList.remove('trx-modal-compact');
+        modalBox.classList.add('trx-modal-sched');
+        document.getElementById('trx-modal-title').textContent = 'View Share Transaction';
+        let leftHtml = `<div class="trx-fieldset"><div class="trx-fieldset-title">Stock Investment Details</div>`;
+        leftHtml += _trxFormRow('Company Name', _trxRoInput(sl.company_name || ''));
+        leftHtml += _trxFormRow('Stock Symbol', _trxRoInput(sl.symbol || ''));
+        leftHtml += _trxFormRow('Share Lot', _trxRoInput(sl.share_lot || ''));
+        leftHtml += _trxFormRow('Share Number', _trxRoInput(sl.share_number || '', false, true));
+        leftHtml += _trxFormRow('Share Price', _trxRoInput(sl.share_price || '', false, true));
+        leftHtml += _trxFormRow('Deductible Comm.', _trxRoInput(sl.commission || '', false, true));
+        leftHtml += `<div class="trx-notes-colour-row"><span class="trx-form-label regular">Notes</span></div>`;
+        leftHtml += `<textarea class="trx-notes-box" readonly tabindex="-1">${escapeHtml(sl.notes || '')}</textarea>`;
+        leftHtml += `</div>`;
+        document.getElementById('trx-modal-body').innerHTML = `<div class="trx-sched-columns">${leftHtml}${buildTrxDetailsGroupHtml(d)}</div>`;
+      } else {
+        modalBox.classList.remove('trx-modal-sched');
+        modalBox.classList.add('trx-modal-compact');
+        document.getElementById('trx-modal-title').textContent = 'View Transaction';
+        document.getElementById('trx-modal-body').innerHTML = buildTrxDetailsGroupHtml(d);
+      }
       document.getElementById('trx-view-modal').classList.add('open');
     }
 
@@ -2996,35 +3016,46 @@
       if (!res.ok) return;
       const d = await res.json();
       const modalBox = document.querySelector('#trx-view-modal .mmex-modal');
-      modalBox.classList.remove('trx-modal-compact', 'trx-modal-sched');
+      modalBox.classList.remove('trx-modal-compact');
+      modalBox.classList.add('trx-modal-sched');
       document.getElementById('trx-modal-title').textContent = 'Stock Investment Details';
-      let html = `<div class="trx-fieldset">`;
-      html += _trxFormRow('Portfolio', _trxRoInput(d.account_name || ''));
-      html += _trxFormRow('Company Name', _trxRoInput(d.name || ''));
-      html += _trxFormRow('Symbol', _trxRoInput(d.symbol || ''));
-      html += _trxFormRow('Purchase Date', _trxRoInput(d.purchase_date || '', false, false, 'trx-date-input'));
-      html += _trxFormRow('Share Total', _trxRoInput(d.shares || ''));
-      html += _trxFormRow('Avg Price', _trxRoInput(d.purchase_price || ''));
-      html += _trxFormRow('Curr. Price', _trxRoInput(`${d.current_price || ''} (${d.price_date || ''})`));
-      html += _trxFormRow('Commission', _trxRoInput(d.commission || ''));
-      html += _trxFormRow('Total Cost', _trxRoInput(d.total_cost || ''));
-      html += _trxFormRow('Current Value', _trxRoInput(d.current_value || ''));
-      html += _trxFormRow('Unrealized G/L', _trxRoInput(d.unrealized_gain || ''));
-      html += _trxFormRow('Realized G/L', _trxRoInput(d.realized_gain || ''));
-      if (d.notes) {
-        html += `<div class="trx-notes-colour-row"><span class="trx-form-label regular">Notes</span></div>`;
-        html += `<textarea class="trx-notes-box" readonly tabindex="-1">${escapeHtml(d.notes)}</textarea>`;
-      }
-      html += `</div>`;
-      if (Array.isArray(d.trades) && d.trades.length > 0) {
-        html += `<div class="trx-group-title" style="margin-top:12px;">Trade History</div>`;
-        html += `<table class="trx-splits-table"><thead><tr><th>Date</th><th>Lot</th><th>Shares</th><th>Trade Type</th><th>Price</th><th>Commission</th><th>Total</th></tr></thead><tbody>`;
-        d.trades.forEach(t => {
-          html += `<tr><td>${escapeHtml(t.date)}</td><td>${escapeHtml(t.lot)}</td><td>${escapeHtml(t.shares)}</td><td>${escapeHtml(t.trade_type)}</td><td>${escapeHtml(t.price)}</td><td>${escapeHtml(t.commission)}</td><td>${escapeHtml(t.total)}</td></tr>`;
+      let leftHtml = `<div class="trx-fieldset"><div class="trx-fieldset-title">Stock Investment Details</div>`;
+      leftHtml += _trxFormRow('Portfolio', _trxRoInput(d.account_name || ''));
+      leftHtml += _trxFormRow('Company Name', _trxRoInput(d.name || ''));
+      leftHtml += _trxFormRow('Stock Symbol', _trxRoInput(d.symbol || ''));
+      leftHtml += _trxFormRow('Purchase Date', _trxRoInput(d.purchase_date || '', false, false, 'trx-date-input'));
+      leftHtml += _trxFormRow('Share Total', _trxRoInput(d.shares || '', false, true));
+      leftHtml += _trxFormRow('Avg Price', _trxRoInput(d.purchase_price || '', false, true));
+      leftHtml += _trxFormRow('Deductible Comm.', _trxRoInput(d.commission || '', false, true));
+      leftHtml += _trxFormRow('Curr. Share Price', _trxRoInput(`${d.current_price || ''} (${d.price_date || ''})`));
+      leftHtml += _trxFormRow('Current Value', _trxRoInput(d.current_value || '', false, true));
+      leftHtml += _trxFormRow('Unrealized G/L', _trxRoInput(d.unrealized_gain || '', false, true));
+      leftHtml += _trxFormRow('Realized G/L', _trxRoInput(d.realized_gain || '', false, true));
+      leftHtml += `<div class="trx-notes-colour-row"><span class="trx-form-label regular">Notes</span></div>`;
+      leftHtml += `<textarea class="trx-notes-box" readonly tabindex="-1">${escapeHtml(d.notes || '')}</textarea>`;
+      leftHtml += `</div>`;
+
+      let rightHtml = `<div class="trx-fieldset"><div class="trx-fieldset-title">Stock History Options</div>`;
+      if (Array.isArray(d.history) && d.history.length > 0) {
+        rightHtml += `<table class="trx-splits-table"><thead><tr><th>Date</th><th style="text-align:right">Price</th></tr></thead><tbody>`;
+        d.history.forEach(h => {
+          rightHtml += `<tr><td>${escapeHtml(h.date)}</td><td style="text-align:right">${escapeHtml(h.price)}</td></tr>`;
         });
-        html += `</tbody></table>`;
+        rightHtml += `</tbody></table>`;
+      } else {
+        rightHtml += `<div style="color:#64748b;font-size:12px;padding:6px 0;">No price history entries.</div>`;
       }
-      document.getElementById('trx-modal-body').innerHTML = html;
+      if (Array.isArray(d.trades) && d.trades.length > 0) {
+        rightHtml += `<div class="trx-group-title" style="margin-top:12px;">Trade History</div>`;
+        rightHtml += `<table class="trx-splits-table"><thead><tr><th>Date</th><th>Lot</th><th>Shares</th><th>Type</th><th>Price</th></tr></thead><tbody>`;
+        d.trades.forEach(t => {
+          rightHtml += `<tr><td>${escapeHtml(t.date)}</td><td>${escapeHtml(t.lot)}</td><td>${escapeHtml(t.shares)}</td><td>${escapeHtml(t.trade_type)}</td><td>${escapeHtml(t.price)}</td></tr>`;
+        });
+        rightHtml += `</tbody></table>`;
+      }
+      rightHtml += `</div>`;
+
+      document.getElementById('trx-modal-body').innerHTML = `<div class="trx-sched-columns">${leftHtml}${rightHtml}</div>`;
       document.getElementById('trx-view-modal').classList.add('open');
     }
 
@@ -3215,9 +3246,11 @@
       html += _trxFormRow('Start Date', _trxRoInput(d.start_date || '', false, false, 'trx-date-input'));
       html += _trxFormRow('Asset Type', _trxRoInput(d.asset_type || ''));
       html += _trxFormRow('Status', _trxRoInput(d.status || 'Open'));
-      html += _trxFormRow('Initial Value', _trxRoInput(d.initial_value || ''));
-      html += _trxFormRow('Current Value', _trxRoInput(d.current_value || ''));
-      html += _trxFormRow('Change', _trxRoInput(`${d.value_change || 'None'} (${d.value_change_rate || '0.00'}% ${d.value_change_mode || ''})`));
+      html += _trxFormRow('Initial Value', _trxRoInput(d.initial_value || '', false, true));
+      html += _trxFormRow('Current Value', _trxRoInput(d.current_value || '', false, true));
+      html += _trxFormRow('Change in Value', _trxRoInput(d.value_change || 'None', true));
+      html += _trxFormRow('Compounding Period', _trxRoInput(d.compounding_period || 'Day', true));
+      html += _trxFormRow('% Rate', _trxRoInput(d.value_change_rate || '0.000', false, true));
       if (d.notes) {
         html += `<div class="trx-notes-colour-row"><span class="trx-form-label regular">Notes</span></div>`;
         html += `<textarea class="trx-notes-box" readonly tabindex="-1">${escapeHtml(d.notes)}</textarea>`;

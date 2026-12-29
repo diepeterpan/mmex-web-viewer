@@ -741,7 +741,15 @@ def get_account_transactions(
     )
 
     target_set = set(target_ids)
-    running_bal = float(acct_info.get("INITIALBAL") or 0.0) if acct_info else 0.0
+    if acct_info:
+        running_bal = float(acct_info.get("INITIALBAL") or 0.0)
+    else:
+        rate_resolver = _CurrencyRateResolver(conn, settings)
+        today_iso_bal = date.today().isoformat()
+        running_bal = sum(
+            float(chk["INITIALBAL"] or 0.0) * rate_resolver.get_rate(int(chk["CURRENCYID"] or -1), today_iso_bal)
+            for chk in all_chk
+        )
     reconciled_bal = running_bal
     credit_limit = float(acct_info.get("CREDITLIMIT") or 0.0) if acct_info else 0.0
     today_iso = date.today().isoformat()
@@ -816,9 +824,13 @@ def get_account_transactions(
             reconciled_bal += flow
         sn += 1
 
-        # Payee display (for transfers, mirror MMEX > Account / < Account)
+        # Account & Payee display (for transfers, mirror MMEX > Account / < Account)
+        disp_acct_id = aid
         if tcode == "Transfer" and toid > 0:
             if is_account and toid == target_ids[0]:
+                payee_disp = f"< {acct_names.get(aid, '')}"
+            elif not is_account and aid not in target_set and toid in target_set:
+                disp_acct_id = toid
                 payee_disp = f"< {acct_names.get(aid, '')}"
             else:
                 payee_disp = f"> {acct_names.get(toid, '')}"
@@ -837,9 +849,13 @@ def get_account_transactions(
         tag_names = ", ".join(tn for _, tn in trx_tags)
         tag_ids_set = {tgid for tgid, _ in trx_tags}
 
-        withdrawal_val = -flow if flow < -1e-9 else None
-        deposit_val = flow if flow > 1e-9 else None
-        row_cur = acct_currency if is_account else acct_currencies.get(aid, acct_currency)
+        if not is_account and tcode == "Transfer" and aid in target_set and toid in target_set and not is_void:
+            withdrawal_val = amt
+            deposit_val = to_amt
+        else:
+            withdrawal_val = -flow if flow < -1e-9 else None
+            deposit_val = flow if flow > 1e-9 else None
+        row_cur = acct_currency if is_account else acct_currencies.get(disp_acct_id, acct_currency)
 
         udfc_vals = udfc_by_trx.get(tid, {})
         all_rows.append(
@@ -850,8 +866,8 @@ def get_account_transactions(
                 "date_disp": format_mmex_date(tdate, date_fmt),
                 "time": ttime,
                 "number": tnum,
-                "account_id": aid,
-                "account": acct_names.get(aid, ""),
+                "account_id": disp_acct_id,
+                "account": acct_names.get(disp_acct_id, ""),
                 "payee_id": pid,
                 "payee": payee_disp,
                 "status": tstatus,
@@ -1068,7 +1084,7 @@ def get_account_transactions(
         avail_credit = credit_limit + running_bal
         used_pct = 0.0
         if credit_limit > 0 and running_bal < 0:
-            used_pct = min(100.0, max(0.0, (-running_bal / credit_limit) * 100.0))
+            used_pct = max(0.0, (-running_bal / credit_limit) * 100.0)
         summary_payload["credit_limit"] = format_currency(credit_limit, acct_currency, True)
         summary_payload["available_credit"] = format_currency(avail_credit, acct_currency, True)
         summary_payload["credit_usage_pct"] = round(used_pct, 1)
@@ -1231,6 +1247,37 @@ def get_transaction_detail(conn, trans_id: int) -> Optional[Dict[str, Any]]:
             weekday = ""
     is_advanced = (tcode == "Transfer" and abs(to_amt - amt) > 1e-9)
 
+    stock_link: Optional[Dict[str, Any]] = None
+    if _table_exists(cur, "TRANSLINK_V1") and _table_exists(cur, "STOCK_V1"):
+        cur.execute(
+            """
+            SELECT s.STOCKNAME, s.SYMBOL, s.NOTES AS STOCKNOTES,
+                   si.SHARENUMBER, si.SHAREPRICE, si.SHARECOMMISSION, si.SHARELOT
+            FROM TRANSLINK_V1 tl
+            JOIN STOCK_V1 s ON s.STOCKID = tl.LINKRECORDID
+            LEFT JOIN SHAREINFO_V1 si ON si.CHECKINGACCOUNTID = tl.CHECKINGACCOUNTID
+            WHERE tl.LINKTYPE = 'Stock' AND tl.CHECKINGACCOUNTID = ?
+            LIMIT 1
+            """,
+            (trans_id,),
+        )
+        slr = cur.fetchone()
+        if slr:
+            row_cur_4 = dict(row_cur)
+            row_cur_4["SCALE"] = 10000
+            sh_num = float(slr["SHARENUMBER"] or 0.0)
+            sh_price = float(slr["SHAREPRICE"] or 0.0)
+            sh_comm = float(slr["SHARECOMMISSION"] or 0.0)
+            stock_link = {
+                "company_name": str(slr["STOCKNAME"] or ""),
+                "symbol": str(slr["SYMBOL"] or ""),
+                "share_lot": str(slr["SHARELOT"] or ""),
+                "share_number": _format_shares(abs(sh_num)) if sh_num else "0",
+                "share_price": format_currency(sh_price, row_cur_4, with_symbol=False),
+                "commission": format_currency(sh_comm, row_cur_4, with_symbol=False),
+                "notes": str(slr["STOCKNOTES"] or ""),
+            }
+
     return {
         "id": trans_id,
         "date": format_mmex_date(tdate, date_fmt),
@@ -1258,6 +1305,7 @@ def get_transaction_detail(conn, trans_id: int) -> Optional[Dict[str, Any]]:
         "tags": tags,
         "attachments": attachments,
         "custom_fields": custom_fields,
+        "stock_link": stock_link,
     }
 
 
@@ -1426,7 +1474,7 @@ def get_scheduled_transactions(
             COALESCE(p.PAYEENAME, '') AS PAYEENAME
         FROM BILLSDEPOSITS_V1 b
         LEFT JOIN PAYEE_V1 p ON b.PAYEEID = p.PAYEEID
-        ORDER BY b.NEXTOCCURRENCEDATE ASC, b.BDID ASC
+        ORDER BY b.TRANSDATE ASC, b.BDID ASC
         """
     )
 
@@ -1445,8 +1493,8 @@ def get_scheduled_transactions(
         tstatus = str(r["STATUS"] or "").strip()
         is_void = tstatus.upper() == "V"
 
-        pay_iso = str(r["NEXTOCCURRENCEDATE"] or "")[:10]
-        due_iso = str(r["TRANSDATE"] or "")[:10]
+        pay_iso = str(r["TRANSDATE"] or "")[:10]
+        due_iso = str(r["NEXTOCCURRENCEDATE"] or "")[:10]
 
         due_days = 0
         pay_days = 0
@@ -1676,9 +1724,9 @@ def get_scheduled_transaction_detail(conn, bd_id: int) -> Optional[Dict[str, Any
     if not r:
         return None
 
-    pay_dt_raw = str(r["NEXTOCCURRENCEDATE"] or "")
+    pay_dt_raw = str(r["TRANSDATE"] or "")
     pay_iso = pay_dt_raw[:10]
-    due_iso = str(r["TRANSDATE"] or "")[:10]
+    due_iso = str(r["NEXTOCCURRENCEDATE"] or "")[:10]
     tcode = str(r["TRANSCODE"] or "")
     tstatus = str(r["STATUS"] or "").strip()
     amt = float(r["TRANSAMOUNT"] or 0)
@@ -2139,14 +2187,22 @@ def get_stock_detail(conn, stock_id: int) -> Optional[Dict[str, Any]]:
     realized = _compute_stock_realized_gain(conn, stock_id)
 
     price_date = p_date
+    history: List[Dict[str, str]] = []
     if _table_exists(cur, "STOCKHISTORY_V1") and r["SYMBOL"]:
         cur.execute(
-            "SELECT MAX(substr(DATE, 1, 10)) AS LASTDATE FROM STOCKHISTORY_V1 WHERE SYMBOL = ?",
+            "SELECT substr(DATE, 1, 10) AS HDATE, VALUE FROM STOCKHISTORY_V1 WHERE SYMBOL = ? ORDER BY substr(DATE, 1, 10) DESC, HISTID DESC",
             (str(r["SYMBOL"]),),
         )
-        hr = cur.fetchone()
-        if hr and hr["LASTDATE"]:
-            price_date = str(hr["LASTDATE"])
+        hist_rows = cur.fetchall()
+        if hist_rows:
+            price_date = str(hist_rows[0]["HDATE"] or p_date)
+            for hr in hist_rows:
+                history.append(
+                    {
+                        "date": format_mmex_date(str(hr["HDATE"] or ""), date_fmt),
+                        "price": format_currency(float(hr["VALUE"] or 0.0), row_cur_4, with_symbol=False),
+                    }
+                )
 
     trades: List[Dict[str, Any]] = []
     if _table_exists(cur, "TRANSLINK_V1") and _table_exists(cur, "SHAREINFO_V1") and _table_exists(cur, "CHECKINGACCOUNT_V1"):
@@ -2203,6 +2259,7 @@ def get_stock_detail(conn, stock_id: int) -> Optional[Dict[str, Any]]:
         "is_loss": unrealized < -1e-9,
         "notes": str(r["NOTES"] or ""),
         "trades": trades,
+        "history": history,
     }
 
 
@@ -2420,6 +2477,9 @@ def get_asset_detail(conn, asset_id: int) -> Optional[Dict[str, Any]]:
                 }
             )
 
+    infotable = settings.get("infotable") or {}
+    compounding = str(infotable.get("ASSET_COMPOUNDING") or "Day").strip() or "Day"
+
     return {
         "id": asset_id,
         "name": str(r["ASSETNAME"] or ""),
@@ -2428,7 +2488,8 @@ def get_asset_detail(conn, asset_id: int) -> Optional[Dict[str, Any]]:
         "status": str(r["ASSETSTATUS"] or "Open"),
         "value_change": str(r["VALUECHANGE"] or "None"),
         "value_change_mode": str(r["VALUECHANGEMODE"] or "Percentage"),
-        "value_change_rate": f"{float(r['VALUECHANGERATE'] or 0.0):.2f}",
+        "compounding_period": compounding,
+        "value_change_rate": f"{float(r['VALUECHANGERATE'] or 0.0):.3f}",
         "initial_value": format_currency(init_v, base_cur, with_symbol=True),
         "current_value": format_currency(curr_v, base_cur, with_symbol=True),
         "notes": str(r["NOTES"] or ""),
