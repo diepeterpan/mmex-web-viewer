@@ -1256,7 +1256,7 @@
           const openBtn = document.createElement('button');
           openBtn.type = 'button';
           openBtn.className = 'btn-sm btn-open';
-          openBtn.textContent = 'Open';
+          openBtn.textContent = 'Select';
           openBtn.onclick = () => selectDatabase(db.name);
           actions.appendChild(openBtn);
 
@@ -1687,10 +1687,12 @@
       }
       const data = await res.json();
 
+      let dbEncrypted = true;
       const stRes = await fetch('/api/status');
       if (stRes.ok) {
         const stData = await stRes.json();
         activeDbFilename = stData.db_filename || 'default';
+        dbEncrypted = stData.db_encrypted !== false;
       }
       await loadSettings();
       await loadAccounts();
@@ -1701,7 +1703,9 @@
       document.getElementById('login-view').style.display = 'none';
       document.getElementById('app-view').style.display = 'flex';
       document.getElementById('menu-btn').style.display = 'inline-block';
-      document.getElementById('logout-btn').style.display = 'inline-block';
+      const logoutBtn = document.getElementById('logout-btn');
+      logoutBtn.textContent = dbEncrypted ? 'Lock' : 'Close';
+      logoutBtn.style.display = 'inline-block';
       restoreSidebarState();
 
       const sidebar = document.getElementById('sidebar');

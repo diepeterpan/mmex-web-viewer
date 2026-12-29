@@ -2948,18 +2948,20 @@ def test_encrypted_and_unencrypted_databases(tmp_path, monkeypatch):
                 assert page.inner_text("#unlock-submit-btn").strip() == "Open Database"
                 page.click("#unlock-submit-btn")
                 page.wait_for_selector("#app-view", state="visible")
+                assert page.inner_text("#logout-btn").strip() == "Close"
                 page.click("#logout-btn")
                 page.wait_for_selector("#login-view", state="visible")
 
                 # Switch to encrypted.mmb in UI and verify password input returns
                 page.click("#browse-db-btn")
-                page.locator(".db-row", has_text="encrypted.mmb").first.locator("button:has-text('Open')").click()
+                page.locator(".db-row", has_text="encrypted.mmb").first.locator("button:has-text('Select')").click()
                 page.wait_for_selector("#db-password", state="visible")
                 assert not page.is_visible("#db-unenc-warn")
                 assert page.inner_text("#unlock-submit-btn").strip() == "Unlock"
                 page.fill("#db-password", "secret99")
                 page.click("#unlock-submit-btn")
                 page.wait_for_selector("#app-view", state="visible")
+                assert page.inner_text("#logout-btn").strip() == "Lock"
                 browser.close()
         finally:
             proc.terminate()
