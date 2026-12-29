@@ -11,6 +11,21 @@ from sqlcipher3 import dbapi2 as sqlcipher
 
 ALLOWED_DB_EXTENSIONS = {".mmb", ".emb"}
 INI_FILENAME = "mmexini.db3"
+SQLITE_HEADER = b"SQLite format 3\x00"
+
+
+def is_mmb_encrypted(mmb_path: Optional[str | Path]) -> bool:
+    """Return False when the file starts with the unencrypted SQLite3 header, else True."""
+    if not mmb_path:
+        return True
+    p = Path(mmb_path)
+    if not p.is_file():
+        return True
+    try:
+        with p.open("rb") as fh:
+            return fh.read(len(SQLITE_HEADER)) != SQLITE_HEADER
+    except OSError:
+        return True
 
 # Stores (env_mmb_path_at_set_time, selected_path) so env overrides in tests reset automatically
 _active_override: Optional[Tuple[str, str]] = None
@@ -99,6 +114,7 @@ def list_mmb_files(
                 "size_bytes": st.st_size,
                 "modified": datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
                 "active": bool(active_resolved and str(entry.resolve()) == active_resolved),
+                "encrypted": is_mmb_encrypted(entry),
             }
         )
     return items
@@ -122,27 +138,38 @@ def open_mmb_readonly(password: str, mmb_path: Optional[str] = None):
     conn = None
     try:
         shutil.copy2(resolved_mmb, tmp_path)
-        escaped_pw = _escape_pragma(password)
 
-        # Try SQLCipher 4 defaults first, then fall back to SQLCipher 3
-        for compat in (4, 3):
-            conn = sqlcipher.connect(tmp_path)
-            conn.row_factory = sqlcipher.Row
-            cur = conn.cursor()
-            cur.execute(f"PRAGMA key = '{escaped_pw}';")
-            if compat == 3:
-                cur.execute("PRAGMA cipher_compatibility = 3;")
-            try:
-                cur.execute("SELECT count(*) FROM sqlite_master;")
-                cur.fetchone()
-                cur.execute("PRAGMA query_only = ON;")
-                break
-            except sqlcipher.DatabaseError:
-                conn.close()
-                conn = None
+        if not is_mmb_encrypted(resolved_mmb):
+            if password:
+                raise ValueError("Database is not encrypted; leave password empty.")
+            conn = sqlite3.connect(tmp_path)
+            conn.row_factory = sqlite3.Row
+            conn.execute("SELECT count(*) FROM sqlite_master;").fetchone()
+            conn.execute("PRAGMA query_only = ON;")
+        else:
+            if not password:
+                raise ValueError("Database password is required.")
+            escaped_pw = _escape_pragma(password)
 
-        if conn is None:
-            raise ValueError("Invalid database password or unsupported SQLCipher format.")
+            # Try SQLCipher 4 defaults first, then fall back to SQLCipher 3
+            for compat in (4, 3):
+                conn = sqlcipher.connect(tmp_path)
+                conn.row_factory = sqlcipher.Row
+                cur = conn.cursor()
+                cur.execute(f"PRAGMA key = '{escaped_pw}';")
+                if compat == 3:
+                    cur.execute("PRAGMA cipher_compatibility = 3;")
+                try:
+                    cur.execute("SELECT count(*) FROM sqlite_master;")
+                    cur.fetchone()
+                    cur.execute("PRAGMA query_only = ON;")
+                    break
+                except sqlcipher.DatabaseError:
+                    conn.close()
+                    conn = None
+
+            if conn is None:
+                raise ValueError("Invalid database password or unsupported SQLCipher format.")
 
         yield conn
     finally:

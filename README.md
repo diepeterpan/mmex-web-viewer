@@ -95,6 +95,9 @@ Open `http://<your-server-ip>:8085` on your computer, iPad, or phone and unlock 
 
 > **Security Tip:** On a trusted LAN or Tailscale/WireGuard VPN, plain HTTP works out of the box. If exposing to the public internet, put it behind an HTTPS reverse proxy and set `SECURE_COOKIES=true`.
 
+> [!CAUTION]
+> **Unencrypted Databases (`SQLite format 3`):** MMEX Web Viewer also supports unencrypted `.mmb` / `.emb` files (detecting the plain SQLite3 header and opening them without a password). In **single-user mode** (`OIDC_ENABLED=false`), an unencrypted database has **no password gate** — anyone who can reach the web UI can open and view your financial data. For any network-exposed deployment, always encrypt your database with a strong SQLCipher password in MMEX Desktop, enable **Option 4 (Multi-User OIDC)**, or place the app behind reverse-proxy authentication.
+
 > **Tip — Syncing Your Custom Desktop Period Menu (`mmexini.db3`):** Desktop MMEX saves custom Period ranges (`REPORTING_RANGE`) and `HTMLSCALE` in `mmexini.db3`, which you can copy/sync into `/data/mmexini.db3` or upload in **Browse Databases**:
 > - **Windows:** `%APPDATA%\MoneyManagerEx\mmexini.db3`
 > - **macOS:** `~/Library/Application Support/MoneyManagerEx/mmexini.db3`

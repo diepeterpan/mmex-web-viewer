@@ -52,6 +52,7 @@ from app.db import (
     get_active_mmb_path,
     get_mmb_storage_dir,
     get_mmex_ini_info,
+    is_mmb_encrypted,
     list_mmb_files,
     open_mmb_readonly,
     reset_active_mmb_path,
@@ -111,7 +112,7 @@ if is_oidc_enabled():
 
 
 class LoginRequest(BaseModel):
-    password: str
+    password: str = ""
 
 
 class SelectDatabaseRequest(BaseModel):
@@ -269,6 +270,7 @@ def _current_status(request: Optional[Request] = None) -> Dict[str, Any]:
                 "oidc_mode": True,
                 "db_exists": False,
                 "db_filename": "",
+                "db_encrypted": True,
                 "db_count": 0,
                 "upload_enabled": _is_upload_enabled(),
                 "max_upload_mb": _max_upload_mb(),
@@ -285,6 +287,7 @@ def _current_status(request: Optional[Request] = None) -> Dict[str, Any]:
             "oidc_mode": True,
             "db_exists": bool(active_path and active_path.is_file()),
             "db_filename": active_path.name if active_path else "",
+            "db_encrypted": is_mmb_encrypted(active_path) if (active_path and active_path.is_file()) else True,
             "db_count": len(files),
             "upload_enabled": _is_upload_enabled(),
             "max_upload_mb": _max_upload_mb(),
@@ -300,6 +303,7 @@ def _current_status(request: Optional[Request] = None) -> Dict[str, Any]:
         "oidc_mode": False,
         "db_exists": active_path.is_file(),
         "db_filename": active_path.name,
+        "db_encrypted": is_mmb_encrypted(active_path) if active_path.is_file() else True,
         "db_count": len(files),
         "upload_enabled": _is_upload_enabled(),
         "max_upload_mb": _max_upload_mb(),

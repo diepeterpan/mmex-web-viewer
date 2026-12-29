@@ -2231,9 +2231,11 @@ def test_multiuser_chrooted_webdav_and_app_passwords(tmp_path, monkeypatch):
 def test_oidc_user_sees_unlock_screen_in_browser(tmp_path, monkeypatch):
     """Playwright browser test: signed-in OIDC user with synced .emb sees visible #login-view and can unlock."""
     import os
+    import os
     import shutil
     import socket
     import subprocess
+    import sys
     import sys
     import time
     import urllib.request
@@ -2431,9 +2433,11 @@ def test_remaining_account_types_api(tmp_path, monkeypatch):
 def test_remaining_account_types_ui_playwright(tmp_path):
     """End-to-end Playwright check for Loan, Stock Portfolios, Cash Ledger, Shares, and Assets."""
     import os
+    import os
     import shutil
     import socket
     import subprocess
+    import sys
     import sys
     import time
     import urllib.request
@@ -2832,6 +2836,137 @@ def test_dashboard_endpoint_and_settings(auth_client, sample_mmb):
     dash_top = auth_client.get("/api/dashboard").text
     assert "Top Withdrawals: 1 Month Ago to Date" in dash_top
     assert "AncientHugeCat" not in dash_top
+
+
+def test_encrypted_and_unencrypted_databases(tmp_path, monkeypatch):
+    """Verify both encrypted (SQLCipher) and unencrypted (plain SQLite3) .mmb databases end-to-end."""
+    import sqlite3
+    from app.db import is_mmb_encrypted, open_mmb_readonly, set_active_mmb_path
+
+    # 1. Create an encrypted sample DB and an unencrypted plain SQLite3 .mmb DB
+    enc_mmb = tmp_path / "encrypted.mmb"
+    create_sample_db(str(enc_mmb), "secret99", compat=4, force=True)
+
+    from sqlcipher3 import dbapi2 as sqlcipher
+
+    plain_mmb = tmp_path / "plain_unencrypted.mmb"
+    sc = sqlcipher.connect(str(enc_mmb))
+    sc.execute("PRAGMA key = 'secret99';")
+    sc.execute(f"ATTACH DATABASE '{plain_mmb}' AS plaintext KEY '';")
+    sc.execute("SELECT sqlcipher_export('plaintext');")
+    sc.execute("DETACH DATABASE plaintext;")
+    sc.close()
+
+    assert is_mmb_encrypted(enc_mmb) is True
+    assert is_mmb_encrypted(plain_mmb) is False
+
+    # 2. Direct open_mmb_readonly() check for both
+    with open_mmb_readonly("", mmb_path=str(plain_mmb)) as c:
+        assert c.execute("SELECT COUNT(*) FROM ACCOUNTLIST_V1").fetchone()[0] > 0
+    with pytest.raises(ValueError, match="not encrypted"):
+        with open_mmb_readonly("wrongpw", mmb_path=str(plain_mmb)):
+            pass
+    with pytest.raises(ValueError):
+        with open_mmb_readonly("", mmb_path=str(enc_mmb)):
+            pass
+
+    # 3. API lifecycle with encrypted vs unencrypted DBs
+    monkeypatch.setenv("MMB_PATH", str(plain_mmb))
+    set_active_mmb_path(str(plain_mmb))
+    client = TestClient(app)
+
+    st = client.get("/api/status").json()
+    assert st["db_exists"] is True
+    assert st["db_filename"] == "plain_unencrypted.mmb"
+    assert st["db_encrypted"] is False
+
+    dbs = client.get("/api/databases").json()["databases"]
+    by_name = {d["name"]: d for d in dbs}
+    assert by_name["plain_unencrypted.mmb"]["encrypted"] is False
+    assert by_name["encrypted.mmb"]["encrypted"] is True
+
+    # Reject non-empty password on unencrypted DB
+    assert client.post("/api/login", json={"password": "any"}).status_code == 401
+    # Accept empty password on unencrypted DB
+    assert client.post("/api/login", json={"password": ""}).status_code == 200
+    assert client.get("/api/dashboard").status_code == 200
+    assert "Bank Accounts" in client.get("/api/dashboard").text
+    assert client.get("/api/bank-accounts").status_code == 200
+    assert client.get("/api/reports").status_code == 200
+    assert client.post("/api/logout").status_code == 200
+
+    # Switch to encrypted DB: empty password fails, valid password succeeds
+    sel = client.post("/api/databases/select", json={"filename": "encrypted.mmb"})
+    assert sel.status_code == 200
+    assert sel.json()["db_encrypted"] is True
+    assert client.post("/api/login", json={"password": ""}).status_code == 401
+    assert client.post("/api/login", json={"password": "secret99"}).status_code == 200
+    assert client.get("/api/dashboard").status_code == 200
+
+    # 4. Playwright UI check: unencrypted hides #db-password, shows warning & Open Database;
+    #    encrypted shows #db-password & Unlock.
+    import os
+    import shutil
+    import socket
+    import subprocess
+    import sys
+    import time
+    import urllib.request
+    from playwright.sync_api import sync_playwright
+
+    exec_path = next(
+        (shutil.which(b) for b in ("google-chrome", "chromium", "chromium-browser") if shutil.which(b)),
+        None,
+    )
+    if exec_path:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.bind(("127.0.0.1", 0))
+            port = int(s.getsockname()[1])
+        env = os.environ.copy()
+        env["MMB_PATH"] = str(plain_mmb)
+        env["WEBDAV_ENABLE"] = "false"
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(port), "--log-level", "warning"],
+            cwd=str(Path(__file__).resolve().parent.parent),
+            env=env,
+        )
+        base_url = f"http://127.0.0.1:{port}"
+        try:
+            for _ in range(50):
+                try:
+                    if urllib.request.urlopen(f"{base_url}/api/status", timeout=1).status == 200:
+                        break
+                except Exception:
+                    time.sleep(0.15)
+            with sync_playwright() as pw:
+                browser = pw.chromium.launch(headless=True, executable_path=exec_path)
+                page = browser.new_page(viewport={"width": 1280, "height": 800})
+                page.goto(base_url, wait_until="networkidle")
+                page.wait_for_selector("#unlock-form", state="visible")
+                assert not page.is_visible("#db-password")
+                assert page.is_visible("#db-unenc-warn")
+                assert page.inner_text("#unlock-submit-btn").strip() == "Open Database"
+                page.click("#unlock-submit-btn")
+                page.wait_for_selector("#app-view", state="visible")
+                page.click("#logout-btn")
+                page.wait_for_selector("#login-view", state="visible")
+
+                # Switch to encrypted.mmb in UI and verify password input returns
+                page.click("#browse-db-btn")
+                page.locator(".db-row", has_text="encrypted.mmb").first.locator("button:has-text('Open')").click()
+                page.wait_for_selector("#db-password", state="visible")
+                assert not page.is_visible("#db-unenc-warn")
+                assert page.inner_text("#unlock-submit-btn").strip() == "Unlock"
+                page.fill("#db-password", "secret99")
+                page.click("#unlock-submit-btn")
+                page.wait_for_selector("#app-view", state="visible")
+                browser.close()
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
 
 
 

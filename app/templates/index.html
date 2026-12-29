@@ -48,6 +48,8 @@
     .db-row-name { font-weight: 600; color: #0f172a; word-break: break-all; }
     .db-row-meta { color: #64748b; font-size: 11px; margin-top: 2px; }
     .db-active-badge { display: inline-block; background: #dcfce7; color: #166534; font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 10px; margin-left: 5px; }
+    .db-unenc-badge { display: inline-block; background: #fee2e2; color: #991b1b; font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 10px; margin-left: 5px; }
+    .db-unenc-warn { display: none; font-size: 12px; color: #991b1b; background: #fef2f2; border: 1px solid #fecaca; border-radius: 6px; padding: 8px 10px; margin-bottom: 12px; line-height: 1.4; }
     .db-row-actions { display: flex; gap: 5px; flex-shrink: 0; }
     .upload-box { margin-top: 10px; padding-top: 10px; border-top: 1px dashed #cbd5e1; }
     .upload-box label { display: block; font-size: 12px; font-weight: 600; color: #334155; margin-bottom: 6px; }
@@ -392,12 +394,15 @@
   <div id="login-view">
     <img src="/static/mmexlogo.png" alt="Money Manager Ex" class="login-logo">
     <h2>Unlock Database</h2>
-    <p class="login-sub">Enter your encrypted .mmb / .emb password to view reports.</p>
+    <p id="login-sub" class="login-sub">Enter your encrypted .mmb / .emb password to view reports.</p>
     <div id="db-status-pill" class="db-status-pill">Checking database...</div>
+    <div id="db-unenc-warn" class="db-unenc-warn">
+      <strong>Security Warning:</strong> This database is unencrypted. Without OIDC enabled, anyone who can reach this page can open it without a password.
+    </div>
 
     <form id="unlock-form" onsubmit="login(event)">
       <input type="password" id="db-password" placeholder="Database password" required autofocus>
-      <button type="submit" class="btn-primary">Unlock</button>
+      <button id="unlock-submit-btn" type="submit" class="btn-primary">Unlock</button>
     </form>
 
     <button id="browse-db-btn" type="button" class="btn-secondary" style="display:none;" onclick="toggleDbBrowser()">Browse Databases</button>
@@ -1233,6 +1238,12 @@
             badge.textContent = 'Active';
             nameDiv.appendChild(badge);
           }
+          if (db.encrypted === false) {
+            const ubadge = document.createElement('span');
+            ubadge.className = 'db-unenc-badge';
+            ubadge.textContent = 'Unencrypted';
+            nameDiv.appendChild(ubadge);
+          }
           const meta = document.createElement('div');
           meta.className = 'db-row-meta';
           meta.textContent = `${formatBytes(db.size_bytes)} • ${db.modified}`;
@@ -1268,19 +1279,41 @@
     function renderStatus(status) {
       const pill = document.getElementById('db-status-pill');
       const unlockForm = document.getElementById('unlock-form');
+      const pwInput = document.getElementById('db-password');
+      const submitBtn = document.getElementById('unlock-submit-btn');
+      const loginSub = document.getElementById('login-sub');
+      const unencWarn = document.getElementById('db-unenc-warn');
       const browseBtn = document.getElementById('browse-db-btn');
       const uploadForm = document.getElementById('upload-form');
 
       if (status.db_exists) {
-        pill.textContent = `Active database: ${status.db_filename}`;
+        const isEncrypted = status.db_encrypted !== false;
+        pill.textContent = isEncrypted
+          ? `Active database: ${status.db_filename}`
+          : `Active database: ${status.db_filename} (Unencrypted)`;
         pill.classList.remove('missing');
         unlockForm.style.display = 'block';
+        if (isEncrypted) {
+          pwInput.style.display = 'block';
+          pwInput.required = true;
+          submitBtn.textContent = 'Unlock';
+          if (loginSub) loginSub.textContent = 'Enter your encrypted .mmb / .emb password to view reports.';
+          if (unencWarn) unencWarn.style.display = 'none';
+        } else {
+          pwInput.value = '';
+          pwInput.required = false;
+          pwInput.style.display = 'none';
+          submitBtn.textContent = 'Open Database';
+          if (loginSub) loginSub.textContent = 'This database is unencrypted and can be opened directly.';
+          if (unencWarn) unencWarn.style.display = status.oidc_mode ? 'none' : 'block';
+        }
       } else {
         pill.textContent = status.upload_enabled
           ? 'No database found. Upload a .mmb or .emb file to begin.'
           : `No database found at ${status.db_filename}.`;
         pill.classList.add('missing');
         unlockForm.style.display = 'none';
+        if (unencWarn) unencWarn.style.display = 'none';
       }
 
       uploadForm.style.display = status.upload_enabled ? 'block' : 'none';
@@ -1334,10 +1367,14 @@
       }
       renderStatus(data);
       await refreshDatabaseList();
-      document.getElementById('login-msg').textContent = `Selected '${filename}'. Enter its password to unlock.`;
       const pwInput = document.getElementById('db-password');
       pwInput.value = '';
-      pwInput.focus();
+      if (data.db_encrypted === false) {
+        document.getElementById('login-msg').textContent = `Selected unencrypted '${filename}'. Click Open Database to continue.`;
+      } else {
+        document.getElementById('login-msg').textContent = `Selected '${filename}'. Enter its password to unlock.`;
+        pwInput.focus();
+      }
     }
 
     async function deleteDatabase(filename) {
