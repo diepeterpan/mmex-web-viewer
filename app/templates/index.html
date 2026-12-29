@@ -294,7 +294,8 @@
     .btn-icon-gear { display: inline-flex; align-items: center; justify-content: center; padding: 6px 9px; background: rgba(255,255,255,0.12); border-radius: 6px; }
     .btn-icon-gear:hover { background: rgba(255,255,255,0.22); }
     .btn-icon-gear img { width: 17px; height: 17px; display: block; filter: brightness(0) invert(1); }
-    .pref-modal-box { max-width: 820px; width: 96%; max-height: 90vh; }
+    .pref-modal-box { max-width: 820px; width: 96%; max-height: 90vh; position: relative; }
+    .modal-veil { position: absolute; inset: 0; z-index: 25; border-radius: inherit; }
     .pref-layout { display: flex; flex: 1; min-height: 0; overflow: hidden; }
     .pref-nav { width: 132px; flex-shrink: 0; background: #f8fafc; border-right: 1px solid #e2e8f0; padding: 8px 6px; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; }
     .pref-nav-btn { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 8px 6px; border-radius: 6px; background: transparent; color: #334155; font-size: 12px; font-weight: 500; text-align: center; }
@@ -3795,6 +3796,10 @@
   </div>
   <div id="pref-modal" class="mmex-modal-backdrop" onclick="if (event.target === this) closeSettingsModal()">
     <div class="mmex-modal pref-modal-box">
+      <div id="pref-veil" class="loading-veil modal-veil" aria-live="polite" aria-busy="true">
+        <div class="veil-spinner"></div>
+        <div id="pref-veil-text">Saving settings...</div>
+      </div>
       <div class="mmex-modal-head">
         <span>MMEX Options</span>
         <button class="trx-modal-close" type="button" onclick="closeSettingsModal()">&times;</button>
@@ -4217,7 +4222,11 @@
 
   <!-- Navigator & Account Types Sub-Modal -->
   <div id="nav-edit-modal" class="mmex-modal-backdrop" onclick="if (event.target === this) closeNavigatorModal()">
-    <div class="mmex-modal" style="max-width:520px;">
+    <div class="mmex-modal" style="max-width:520px;position:relative;">
+      <div id="nav-edit-veil" class="loading-veil modal-veil" aria-live="polite" aria-busy="true">
+        <div class="veil-spinner"></div>
+        <div>Saving navigator...</div>
+      </div>
       <div class="mmex-modal-head">
         <span>Navigator and account types</span>
         <button class="trx-modal-close" type="button" onclick="closeNavigatorModal()">&times;</button>
@@ -4553,20 +4562,26 @@
       };
     }
 
+    let prefSaving = false;
+    let navSaving = false;
+
     async function openSettingsModal() {
       const res = await fetch('/api/preferences');
       if (!res.ok) return;
       const data = await res.json();
       populatePreferencesModal(data);
       switchPrefTab(activePrefTab || 'general');
+      document.getElementById('pref-veil').classList.remove('open');
       document.getElementById('pref-modal').classList.add('open');
     }
 
     function closeSettingsModal() {
+      if (prefSaving) return;
       document.getElementById('pref-modal').classList.remove('open');
     }
 
     async function saveSettingsModal(page) {
+      if (prefSaving) return;
       const msgEl = document.getElementById('pref-msg-banner');
       const errEl = document.getElementById('pref-err-banner');
       msgEl.style.display = 'none';
@@ -4585,26 +4600,38 @@
         confirmPurge = true;
       }
 
-      const res = await fetch('/api/preferences', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ page, values, confirm_purge_currency_history: confirmPurge }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        errEl.textContent = data.detail || 'Failed to save settings.';
+      const veil = document.getElementById('pref-veil');
+      prefSaving = true;
+      veil.classList.add('open');
+      try {
+        const res = await fetch('/api/preferences', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ page, values, confirm_purge_currency_history: confirmPurge }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          errEl.textContent = data.detail || 'Failed to save settings.';
+          errEl.style.display = 'block';
+          return;
+        }
+        if (data.preferences) {
+          populatePreferencesModal(data.preferences);
+        }
+        await loadApp();
+        if (page) {
+          msgEl.textContent = `${_PREF_TAB_TITLES[page] || page} page has been saved.`;
+          msgEl.style.display = 'block';
+        } else {
+          prefSaving = false;
+          closeSettingsModal();
+        }
+      } catch (err) {
+        errEl.textContent = 'Failed to save settings.';
         errEl.style.display = 'block';
-        return;
-      }
-      if (data.preferences) {
-        populatePreferencesModal(data.preferences);
-      }
-      await loadApp();
-      if (page) {
-        msgEl.textContent = `${_PREF_TAB_TITLES[page] || page} page has been saved.`;
-        msgEl.style.display = 'block';
-      } else {
-        closeSettingsModal();
+      } finally {
+        prefSaving = false;
+        veil.classList.remove('open');
       }
     }
 
@@ -4658,23 +4685,35 @@
 
     function openNavigatorModal() {
       renderNavigatorEditList();
+      document.getElementById('nav-edit-veil').classList.remove('open');
       document.getElementById('nav-edit-save-btn').disabled = !prefState.editable;
       document.getElementById('nav-edit-modal').classList.add('open');
     }
 
     function closeNavigatorModal() {
+      if (navSaving) return;
       document.getElementById('nav-edit-modal').classList.remove('open');
     }
 
     async function saveNavigatorModal() {
-      const res = await fetch('/api/preferences/navigator', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ items: prefState.navigator }),
-      });
-      if (!res.ok) return;
-      closeNavigatorModal();
-      await loadApp();
+      if (navSaving) return;
+      const veil = document.getElementById('nav-edit-veil');
+      navSaving = true;
+      veil.classList.add('open');
+      try {
+        const res = await fetch('/api/preferences/navigator', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ items: prefState.navigator }),
+        });
+        if (!res.ok) return;
+        navSaving = false;
+        closeNavigatorModal();
+        await loadApp();
+      } finally {
+        navSaving = false;
+        veil.classList.remove('open');
+      }
     }
   </script>
 </body>

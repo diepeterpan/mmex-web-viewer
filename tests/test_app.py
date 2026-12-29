@@ -3106,9 +3106,11 @@ def test_preferences_modal_read_write_and_formats(tmp_path, monkeypatch):
                 page.fill("#pref-gen-username", "Browser Household")
                 page.click("#pref-apply-btn")
                 page.wait_for_selector("#pref-msg-banner", state="visible")
+                assert not page.is_visible("#pref-veil")
                 assert "General page has been saved." in page.inner_text("#pref-msg-banner")
                 page.click("#pref-ok-btn")
                 page.wait_for_selector("#pref-modal.open", state="hidden")
+                assert not page.is_visible("#pref-veil")
                 assert "Browser Household" in page.inner_text("#db-username")
                 browser.close()
         finally:
