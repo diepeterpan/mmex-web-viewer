@@ -389,7 +389,15 @@ def _open_user_db(request: Request):
 
 @app.get("/", response_class=HTMLResponse)
 def index(request: Request):
-    return templates.TemplateResponse(request=request, name="index.html", context={"version": APP_VERSION})
+    manifest = _load_native_manifest()
+    return templates.TemplateResponse(
+        request=request,
+        name="index.html",
+        context={
+            "version": APP_VERSION,
+            "mmex_release": manifest.get("tag", "") or "v1.9.5",
+        },
+    )
 
 
 # --- Multi-User Auth, OIDC & Admin User Management Endpoints ---

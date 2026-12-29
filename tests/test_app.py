@@ -2717,11 +2717,15 @@ def test_dashboard_endpoint_and_settings(auth_client, sample_mmb):
     # Only 1 currency used by open accounts in sample_mmb -> hidden per htmlWidgetCurrency
     assert "Currency Exchange Rates" not in dash_html
 
-    # 4. Frontend wires Dashboard landing page & postMessage link routing
+    # 4. Frontend wires Dashboard landing page & postMessage link routing + header brand links
     idx_html = auth_client.get("/").text
     assert "selectDashboardView" in idx_html
     assert "mmex-dashboard-nav" in idx_html
     assert "NAV_HOME.svg" in idx_html
+    assert "Supports MMEX v1.9.5" in idx_html
+    assert "https://moneymanagerex.org/" in idx_html
+    assert "https://github.com/diepeterpan/mmex-web-viewer" in idx_html
+    assert "`Reports${relLabel}`" not in idx_html
 
     # 5. DB-driven Dashboard customization (range=16 Last N Days, show_reconciled=0, toggles, NAVIGATOR_SETTINGS)
     from sqlcipher3 import dbapi2 as sqlcipher
