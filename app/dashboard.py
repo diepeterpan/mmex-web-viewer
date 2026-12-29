@@ -7,7 +7,7 @@ from datetime import date, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.account_viewer import _resolve_navigator_sections
-from app.date_ranges import evaluate_range_label
+from app.date_ranges import _add_months
 from app.html_builder import (
     COLOR_CREDIT,
     COLOR_DEBIT,
@@ -22,26 +22,6 @@ from app.native_reports import (
     _table_exists,
 )
 from app.settings import load_db_settings
-
-# Matches DashboardPref.cpp m_all_date_ranges order (0..16)
-_HOMEPAGE_INCEXP_PRESETS: List[Tuple[str, str]] = [
-    ("Current Month", "M"),
-    ("Current Month to Date", "M .. T"),
-    ("Last Month", "-1 M"),
-    ("Last 30 Days", "-30 D .. T"),
-    ("Last 90 Days", "-90 D .. T"),
-    ("Last 3 Months", "-2 M .. M"),
-    ("Last 12 Months", "-11 M .. M"),
-    ("Current Year", "Y"),
-    ("Current Year to Date", "Y .. T"),
-    ("Last Year", "-1 Y"),
-    ("Last Year Before", "-2 Y"),
-    ("Current Financial Year", "Y F"),
-    ("Current Financial Year to Date", "Y F .. T"),
-    ("Last Financial Year", "-1 Y F"),
-    ("All Time", "A"),
-    ("Last 365 Days", "-365 D .. T"),
-]
 
 # Maps MMEX account type to Dashboard toggle id (DashboardPanel::onLinkClicked)
 _ACCOUNT_TYPE_TOGGLE_ID: Dict[str, str] = {
@@ -76,32 +56,106 @@ def _plural_days(n: int, singular: str, plural: str) -> str:
     return f"{n} {singular if n == 1 else plural}"
 
 
+def _mmex_month_bounds(ref: date, today: date, start_day: int) -> Tuple[date, date]:
+    """Mirror mmDateRange::findBeginOfMonth() / findEndOfMonth() using REPORTING_FIRSTDAY."""
+    sd = max(1, min(28, start_day))
+    base = _add_months(ref, -1) if today.day < sd else ref
+    start_d = date(base.year, base.month, sd)
+    end_d = _add_months(start_d, 1) - timedelta(days=1)
+    return start_d, end_d
+
+
+def _mmex_last_30_days_bounds(today: date) -> Tuple[str, str, str]:
+    """Mirror mmLast30Days (mmDateRange.cpp:104-112): 1 month ago + 1 day .. today."""
+    start_d = _add_months(today, -1) + timedelta(days=1)
+    return ("1 Month Ago to Date", start_d.isoformat(), today.isoformat())
+
+
 def _resolve_incexp_range(settings: Dict[str, Any], today: date) -> Tuple[str, Optional[str], Optional[str]]:
+    """Mirror DashboardPref.cpp m_all_date_ranges[0..16] + mmDateRange.cpp exactly."""
     sel_id = int(settings.get("homepage_incexp_range") or 0)
+    if sel_id < 0 or sel_id > 16:
+        sel_id = 0
+    start_day = max(1, min(28, int(settings.get("reporting_first_day") or 1)))
     fy = settings.get("financial_year") or {"month": 7, "day": 1}
-    fy_month = int(fy.get("month") or 7)
-    fy_day = int(fy.get("day") or 1)
-    first_wd = int(settings.get("reporting_first_weekday_idx") or 0)
+    fy_month = max(1, min(12, int(fy.get("month") or 7)))
+    fy_day = max(1, min(28, int(fy.get("day") or 1)))
+    ignore_future = bool(settings.get("ignore_future_transactions", False))
 
-    if sel_id == 16:
+    def _clamp(d: Optional[date]) -> Optional[date]:
+        if ignore_future and (d is None or d > today):
+            return today
+        return d
+
+    def _fy_start() -> date:
+        cand = date(today.year, fy_month, fy_day)
+        return date(today.year - 1, fy_month, fy_day) if cand > today else cand
+
+    cur_m_start, cur_m_end = _mmex_month_bounds(today, today, start_day)
+    start_d: Optional[date]
+    end_d: Optional[date]
+
+    if sel_id == 0:  # mmCurrentMonth
+        title, start_d, end_d = "Current Month", cur_m_start, _clamp(cur_m_end)
+    elif sel_id == 1:  # mmCurrentMonthToDate
+        title, start_d, end_d = "Current Month to Date", cur_m_start, today
+    elif sel_id == 2:  # mmLastMonth
+        prev_ref = _add_months(today, -1)
+        start_d, end_d = _mmex_month_bounds(prev_ref, today, start_day)
+        title = "Previous Month"
+    elif sel_id == 3:  # mmLast30Days
+        return _mmex_last_30_days_bounds(today)
+    elif sel_id == 4:  # mmLast90Days
+        title = "3 Months Ago to Date"
+        start_d, end_d = _add_months(today, -3) + timedelta(days=1), today
+    elif sel_id == 5:  # mmLast3Months
+        start_d, _ = _mmex_month_bounds(_add_months(today, -2), today, start_day)
+        title, end_d = "Latest 3 Months", _clamp(cur_m_end)
+    elif sel_id == 6:  # mmLast12Months
+        start_d, _ = _mmex_month_bounds(_add_months(today, -11), today, start_day)
+        title, end_d = "Latest 12 Months", _clamp(cur_m_end)
+    elif sel_id == 7:  # mmCurrentYear
+        start_d = date(cur_m_start.year, 1, start_day)
+        end_d = _clamp(_add_months(start_d, 12) - timedelta(days=1))
+        title = "Current Year"
+    elif sel_id == 8:  # mmCurrentYearToDate
+        start_d, end_d = date(cur_m_start.year, 1, start_day), today
+        title = "Current Year to Date"
+    elif sel_id == 9:  # mmLastYear
+        start_d = date(cur_m_start.year - 1, 1, start_day)
+        end_d = _add_months(start_d, 12) - timedelta(days=1)
+        title = "Previous Year"
+    elif sel_id == 10:  # mmLastYearBefore
+        start_d = date(cur_m_start.year - 2, 1, start_day)
+        end_d = _add_months(start_d, 12) - timedelta(days=1)
+        title = "Year Before Last"
+    elif sel_id == 11:  # mmCurrentFinancialYear
+        start_d = _fy_start()
+        end_d = _clamp(_add_months(start_d, 12) - timedelta(days=1))
+        title = "Current Financial Year"
+    elif sel_id == 12:  # mmCurrentFinancialYearToDate
+        start_d, end_d = _fy_start(), today
+        title = "Current Financial Year to Date"
+    elif sel_id == 13:  # mmLastFinancialYear
+        fy_s = _fy_start()
+        start_d = date(fy_s.year - 1, fy_s.month, fy_s.day)
+        end_d = _add_months(start_d, 12) - timedelta(days=1)
+        title = "Previous Financial Year"
+    elif sel_id == 14:  # mmAllTime
+        title, start_d, end_d = "Over Time", None, _clamp(None)
+    elif sel_id == 15:  # mmLast365Days
+        title = "1 Year Ago to Date"
+        start_d, end_d = _add_months(today, -12) + timedelta(days=1), today
+    else:  # 16: mmLastNDays
         days = max(1, int(settings.get("homepage_incexp_days") or 14))
-        b_str = (today - timedelta(days=days)).isoformat()
-        e_str = today.isoformat()
-        return (f"Last {days} Days", b_str, e_str)
+        title = f"Last {days} Days"
+        start_d, end_d = today - timedelta(days=days) + timedelta(days=1), today
 
-    if 0 <= sel_id < len(_HOMEPAGE_INCEXP_PRESETS):
-        title, spec = _HOMEPAGE_INCEXP_PRESETS[sel_id]
-    else:
-        title, spec = _HOMEPAGE_INCEXP_PRESETS[0]
-
-    b_str, e_str = evaluate_range_label(
-        spec,
-        today=today,
-        fy_month=fy_month,
-        fy_day=fy_day,
-        first_weekday=first_wd,
+    return (
+        title,
+        start_d.isoformat() if start_d else None,
+        end_d.isoformat() if end_d else None,
     )
-    return (title, b_str, e_str)
 
 
 def _load_currencies(conn) -> Dict[int, Dict[str, Any]]:
@@ -753,12 +807,12 @@ def _render_top7_categories_widget(
     foreign_links: set,
     today: date,
 ) -> str:
-    """Render htmlWidgetTop7Categories (Last 30 Days) matching DashboardWidget.cpp."""
+    """Render htmlWidgetTop7Categories (mmLast30Days: 1 Month Ago to Date) matching DashboardWidget.cpp."""
     cur = conn.cursor()
     if not _table_exists(cur, "CHECKINGACCOUNT_V1"):
         return ""
 
-    b_str, e_str = evaluate_range_label("-30 D .. T", today=today)
+    range_title, b_str, e_str = _mmex_last_30_days_bounds(today)
     cur.execute("PRAGMA table_info(CHECKINGACCOUNT_V1)")
     cols = {str(r["name"]).upper() for r in cur.fetchall()}
     del_sql = "AND IFNULL(DELETEDTIME, '') = ''" if "DELETEDTIME" in cols else ""
@@ -827,7 +881,7 @@ def _render_top7_categories_widget(
         '<div class="shadow">'
         "<table class='table'>"
         "<tr class='active'>"
-        "<th>Top Withdrawals: Last 30 Days</th>"
+        f"<th>Top Withdrawals: {html.escape(range_title)}</th>"
         "<th nowrap class='text-right sorttable_nosort'>"
         "<a id='TOP_CATEGORIES_label' onclick=\"toggleTable('TOP_CATEGORIES');\" "
         "href='#TOP_CATEGORIES' oncontextmenu='return false;'>[-]</a>"
@@ -1020,7 +1074,9 @@ def render_dashboard_html(conn) -> str:
             if _is_foreign_as_transfer(r, foreign_links):
                 continue
             aid = int(r["ACCOUNTID"])
-            cid = acct_currency.get(aid, -1)
+            if aid not in acct_currency:
+                continue
+            cid = acct_currency[aid]
             rate = rate_resolver.get_rate(cid, str(r["TRANSDATE"] or "")[:10])
             amt = float(r["TRANSAMOUNT"] or 0.0) * rate
             if str(r["TRANSCODE"] or "").strip() == "Deposit":

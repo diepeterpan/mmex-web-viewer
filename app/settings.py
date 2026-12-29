@@ -193,6 +193,7 @@ def load_db_settings(conn) -> Dict[str, Any]:
     stock_show_non_zero = _read_bool_setting("STOCKPANEL_SHOW_NON_ZERO", False)
     homepage_incexp_range = _safe_int(info_upper.get("HOMEPAGE_INCEXP_RANGE"), 0, 0, 16)
     homepage_incexp_days = _safe_int(info_upper.get("HOMEPAGE_INCEXP_DAYS"), 14, 1, 100000)
+    ignore_future_transactions = _read_bool_setting("IGNORE_FUTURE_TRANSACTIONS", False)
     ignore_future_transactions_homepage = _read_bool_setting("IGNORE_FUTURE_TRANSACTIONS_HOMEPAGE", True)
     show_reconciled_in_home_page = _read_bool_setting("SHOW_RECONCILED_IN_HOME_PAGE", True)
     home_page_status: Dict[str, bool] = {}
@@ -252,6 +253,7 @@ def load_db_settings(conn) -> Dict[str, Any]:
         "stock_show_non_zero": stock_show_non_zero,
         "homepage_incexp_range": homepage_incexp_range,
         "homepage_incexp_days": homepage_incexp_days,
+        "ignore_future_transactions": ignore_future_transactions,
         "ignore_future_transactions_homepage": ignore_future_transactions_homepage,
         "show_reconciled_in_home_page": show_reconciled_in_home_page,
         "home_page_status": home_page_status,

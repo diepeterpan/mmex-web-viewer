@@ -2783,6 +2783,50 @@ def test_dashboard_endpoint_and_settings(auth_client, sample_mmb):
     assert "*1 day overdue" in dash_sched
     assert "*1 day delay" in dash_sched
 
+    # 7. Exact mmDateRange.cpp alignment: Top Withdrawals ("1 Month Ago to Date") excludes old txns,
+    # REPORTING_FIRSTDAY shifts Current Month, and IGNORE_FUTURE_TRANSACTIONS clamps end_date to today.
+    from app.dashboard import _mmex_last_30_days_bounds, _resolve_incexp_range
+
+    title_30, b_30, e_30 = _mmex_last_30_days_bounds(date(2026, 12, 29))
+    assert title_30 == "1 Month Ago to Date"
+    assert b_30 == "2026-11-30" and e_30 == "2026-12-29"
+
+    # REPORTING_FIRSTDAY = 12 on 2026-12-29 -> 2026-12-12 .. 2027-01-11 (or .. 2026-12-29 if ignore_future)
+    t_cm, b_cm, e_cm = _resolve_incexp_range(
+        {"homepage_incexp_range": 0, "reporting_first_day": 12, "ignore_future_transactions": False},
+        date(2026, 12, 29),
+    )
+    assert t_cm == "Current Month" and b_cm == "2026-12-12" and e_cm == "2027-01-11"
+
+    t_cm2, b_cm2, e_cm2 = _resolve_incexp_range(
+        {"homepage_incexp_range": 0, "reporting_first_day": 12, "ignore_future_transactions": True},
+        date(2026, 12, 29),
+    )
+    assert t_cm2 == "Current Month" and b_cm2 == "2026-12-12" and e_cm2 == "2026-12-29"
+
+    # Financial year starting Mar 1 on 2026-12-29 -> 2026-03-01 .. 2027-02-28
+    t_fy, b_fy, e_fy = _resolve_incexp_range(
+        {"homepage_incexp_range": 11, "financial_year": {"month": 3, "day": 1}, "ignore_future_transactions": False},
+        date(2026, 12, 29),
+    )
+    assert t_fy == "Current Financial Year" and b_fy == "2026-03-01" and e_fy == "2027-02-28"
+
+    # Verify Top Withdrawals excludes transactions older than 1 month (regression for '-30 D .. T' All-Time bug)
+    c3 = sqlcipher.connect(str(sample_mmb))
+    c3.execute("PRAGMA key = 'demo1234';")
+    c3.execute(
+        "INSERT INTO CATEGORY_V1 (CATEGID, CATEGNAME, ACTIVE, PARENTID) VALUES (9999, 'AncientHugeCat', 1, -1)"
+    )
+    c3.execute(
+        "INSERT INTO CHECKINGACCOUNT_V1 (ACCOUNTID, TOACCOUNTID, PAYEEID, TRANSCODE, TRANSAMOUNT, STATUS, TRANSACTIONNUMBER, NOTES, CATEGID, TRANSDATE, FOLLOWUPID, TOTRANSAMOUNT) "
+        "VALUES (1, -1, 1, 'Withdrawal', 999999.0, 'R', '', '', 9999, '2020-01-15', -1, 999999.0)"
+    )
+    c3.commit()
+    c3.close()
+    dash_top = auth_client.get("/api/dashboard").text
+    assert "Top Withdrawals: 1 Month Ago to Date" in dash_top
+    assert "AncientHugeCat" not in dash_top
+
 
 
 
