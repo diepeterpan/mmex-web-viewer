@@ -29,6 +29,7 @@ A read-only, self-hosted web viewer for encrypted **Money Manager Ex (`.mmb`)** 
 ---
 
 ## Key Features
+- **MMEX Desktop-Aligned Options / Settings Modal (`OPTIONS.svg`):** Click the top-bar gear icon (to the left of the user pill) to view or edit all 8 MMEX Desktop `v1.9.5` settings tabs (**General**, **View**, **Dashboard**, **Transactions**, **Attachments**, **Network**, **PocketBase**, and **Other**) plus **Navigator and account types** (`NAVIGATOR_SETTINGS`). Supports **[OK]**, **[Apply]** (per-tab save), and **[Cancel]**, writing back in exact MMEX Desktop formats to `INFOTABLE_V1` (`.mmb`/`.emb`) and `SETTING_V1` (`mmexini.db3`, auto-created if missing), or automatically falling back to read-only mode when `SETTINGS_EDIT_ENABLE=false` or the data volume is mounted `:ro`.
 - **MMEX Desktop-Aligned Dashboard Landing Page:** Opens directly on the **Dashboard** (`NAV_HOME.svg` at the top of the sidebar, honoring `INFOTABLE_V1.NAVIGATOR_SETTINGS` visibility/label) with a sticky **Total Net Worth** bar, grouped account balance tables (`Checking`, `Credit Card`, `Cash`, `Loan`, `Term`), **Stocks**, **Assets**, **Currency Exchange Rates**, **Income vs. Expenses** ApexCharts bar chart (`HOMEPAGE_INCEXP_RANGE` / `HOMEPAGE_INCEXP_DAYS`), **Upcoming Transactions** (14-day window with overdue highlights), **Top Withdrawals: 1 Month Ago to Date**, and **Transaction Statistics**. Respects `SHOW_RECONCILED_IN_HOME_PAGE`, `IGNORE_FUTURE_TRANSACTIONS_HOMEPAGE`, `VIEW_ACCOUNTS`, `HTMLSCALE`, and `HOME_PAGE_STATUS` section toggles (`[-]`/`[+]`), with clickable links to accounts, stocks, assets, and scheduled transactions.
 - **100% Read-Only & Sync-Safe:** Copies your `.mmb` file into RAM (`/dev/shm`) per request, unlocks it with SQLCipher (`v4`/`v3` auto-detect), runs queries with `PRAGMA query_only = ON;`, and immediately deletes the temporary copy.
 - **Responsive UI & Loading Feedback:** Mobile/iPad-friendly layout with collapsible sidebar, full-screen loading veil during database unlock, and non-flickering (150ms debounced) content-pane loading veil when switching accounts or reports.
@@ -207,6 +208,7 @@ Set `OIDC_ENABLED=true` to enable multi-user mode (when `false`, MMEX Web Viewer
 |---|---|---|
 | `SECURE_COOKIES` | `false` | Set `true` behind an HTTPS reverse proxy to mark session cookies `Secure`. |
 | `SESSION_TTL_HOURS` | `12` | In-memory database unlock & OIDC auth session lifetime in hours. |
+| `SETTINGS_EDIT_ENABLE` | `true` | Allow writing settings back to `.mmb` (`INFOTABLE_V1`) and `mmexini.db3` (`SETTING_V1`) via the Options modal (`false` or `:ro` mount forces read-only view). |
 | `REPORT_SHOW_LUA_ERRORS` | `false` | When `false`, mirrors MMEX Desktop by swallowing `handle_record`/`complete` Lua runtime errors; set `true` to show a top red alert box for debugging. |
 
 ### WebDAV Sync

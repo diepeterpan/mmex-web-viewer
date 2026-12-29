@@ -1,0 +1,14 @@
+<svg width="24px" height="24px" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <!-- Database cylinder (PocketBase = database backend) -->
+  <ellipse cx="9.5" cy="9" rx="5" ry="1.8" stroke="#006633" stroke-width="1.5"/>
+  <path d="M4.5 9V17C4.5 17.99 6.74 18.8 9.5 18.8C12.26 18.8 14.5 17.99 14.5 17V9" stroke="#006633" stroke-width="1.5" stroke-linecap="round"/>
+  <path d="M4.5 13C4.5 13.99 6.74 14.8 9.5 14.8C12.26 14.8 14.5 13.99 14.5 13" stroke="#006633" stroke-width="1.5" stroke-linecap="round"/>
+
+  <!-- Sync arrow (synchronization) -->
+  <path d="M17.5 9.5C19.5 10.5 20.5 12 20.5 14C20.5 16.5 18.5 18.5 16 18.5" stroke="#006633" stroke-width="1.5" stroke-linecap="round"/>
+  <path d="M16 18.5L17.5 16.8M16 18.5L17.8 20" stroke="#006633" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- BETA badge (beta indicator) -->
+  <rect x="12.5" y="0.5" width="11" height="6.5" rx="3.25" fill="#F59E0B"/>
+  <text x="18" y="3.9" font-size="4" fill="white" text-anchor="middle" dominant-baseline="central" font-family="Arial, Helvetica, sans-serif" font-weight="bold">BETA</text>
+</svg>

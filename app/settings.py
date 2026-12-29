@@ -189,7 +189,19 @@ def load_db_settings(conn) -> Dict[str, Any]:
     treat_date_as_sn = _read_bool_setting("TRANSACTION_TREAT_DATE_AS_SN", True)
     use_per_account_filter = _read_bool_setting("USE_PER_ACCOUNT_FILTER", True)
     hide_share_accounts = _read_bool_setting("HIDE_SHARE_ACCOUNTS", True)
-    show_navigator_cash_ledger = _read_bool_setting("SHOW_NAVIGATOR_CASH_LEDGER", True)
+    raw_nav_cash = read_ini_setting("NAVIGATOR_SHOW_CASHLEDGER")
+    if raw_nav_cash is None:
+        raw_nav_cash = read_ini_setting("SHOW_NAVIGATOR_CASH_LEDGER")
+    if raw_nav_cash is None and _table_exists(cur, "SETTING_V1"):
+        cur.execute(
+            "SELECT SETTINGVALUE FROM SETTING_V1 WHERE SETTINGNAME IN ('NAVIGATOR_SHOW_CASHLEDGER', 'SHOW_NAVIGATOR_CASH_LEDGER') LIMIT 1"
+        )
+        crow = cur.fetchone()
+        if crow and crow["SETTINGVALUE"] is not None:
+            raw_nav_cash = str(crow["SETTINGVALUE"])
+    show_navigator_cash_ledger = (
+        True if raw_nav_cash is None else str(raw_nav_cash).strip().lower() in ("1", "true", "yes")
+    )
     stock_show_non_zero = _read_bool_setting("STOCKPANEL_SHOW_NON_ZERO", False)
     homepage_incexp_range = _safe_int(info_upper.get("HOMEPAGE_INCEXP_RANGE"), 0, 0, 16)
     homepage_incexp_days = _safe_int(info_upper.get("HOMEPAGE_INCEXP_DAYS"), 14, 1, 100000)

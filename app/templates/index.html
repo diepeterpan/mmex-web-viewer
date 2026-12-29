@@ -290,6 +290,46 @@
     .badge-muted { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; background: #f1f5f9; color: #475569; }
     .badge-warn { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; background: #fef3c7; color: #92400e; }
     .pw-reveal-box { background: #0f172a; color: #f8fafc; padding: 10px 12px; border-radius: 6px; font-family: monospace; font-size: 13px; word-break: break-all; margin: 10px 0; }
+    /* MMEX Desktop Options / Settings Modal (PrefManager) */
+    .btn-icon-gear { display: inline-flex; align-items: center; justify-content: center; padding: 6px 9px; background: rgba(255,255,255,0.12); border-radius: 6px; }
+    .btn-icon-gear:hover { background: rgba(255,255,255,0.22); }
+    .btn-icon-gear img { width: 17px; height: 17px; display: block; filter: brightness(0) invert(1); }
+    .pref-modal-box { max-width: 820px; width: 96%; max-height: 90vh; }
+    .pref-layout { display: flex; flex: 1; min-height: 0; overflow: hidden; }
+    .pref-nav { width: 132px; flex-shrink: 0; background: #f8fafc; border-right: 1px solid #e2e8f0; padding: 8px 6px; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; }
+    .pref-nav-btn { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 8px 6px; border-radius: 6px; background: transparent; color: #334155; font-size: 12px; font-weight: 500; text-align: center; }
+    .pref-nav-btn:hover { background: #e2e8f0; }
+    .pref-nav-btn.active { background: #dcfce7; color: #166534; font-weight: 700; }
+    .pref-nav-btn img { width: 32px; height: 32px; object-fit: contain; }
+    .pref-pane-wrap { flex: 1; overflow-y: auto; padding: 14px 16px; min-width: 0; }
+    .pref-tab { display: none; flex-direction: column; gap: 12px; }
+    .pref-tab.active { display: flex; }
+    .pref-box { border: 1px solid #cbd5e1; border-radius: 7px; padding: 10px 12px; background: #fff; }
+    .pref-box legend { font-weight: 700; font-size: 13px; color: #0f172a; padding: 0 6px; }
+    .pref-grid { display: grid; grid-template-columns: minmax(150px, auto) 1fr; gap: 8px 12px; align-items: center; font-size: 13px; }
+    .pref-grid label { color: #334155; font-weight: 500; }
+    .pref-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; margin-bottom: 6px; }
+    .pref-row:last-child { margin-bottom: 0; }
+    .pref-check { display: flex; align-items: center; gap: 7px; font-size: 13px; color: #1e293b; margin: 4px 0; cursor: pointer; }
+    .pref-input, .pref-select { padding: 5px 8px; border: 1px solid #cbd5e1; border-radius: 5px; font-size: 13px; font-family: inherit; background: #fff; color: #1e293b; max-width: 100%; }
+    .pref-input-wide { width: 100%; }
+    .pref-hint { font-size: 12px; color: #64748b; }
+    .pref-btn-sm { padding: 5px 10px; font-size: 12px; border: 1px solid #cbd5e1; background: #f8fafc; color: #1e293b; border-radius: 5px; }
+    .pref-btn-sm:hover:not(:disabled) { background: #e2e8f0; }
+    .pref-btn-sm:disabled { opacity: 0.55; cursor: not-allowed; }
+    .pref-colors-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .pref-color-wrap { display: inline-flex; flex-direction: column; align-items: center; gap: 2px; font-size: 11px; color: #475569; }
+    .pref-color-input { width: 34px; height: 28px; padding: 1px; border: 1px solid #cbd5e1; border-radius: 4px; cursor: pointer; background: #fff; }
+    .pref-banner-ro { display: none; background: #fef3c7; color: #92400e; border-bottom: 1px solid #fde68a; padding: 7px 14px; font-size: 12px; font-weight: 500; }
+    .pref-banner-msg { display: none; background: #dcfce7; color: #166534; border-bottom: 1px solid #bbf7d0; padding: 7px 14px; font-size: 12px; font-weight: 600; }
+    .pref-banner-err { display: none; background: #fee2e2; color: #991b1b; border-bottom: 1px solid #fecaca; padding: 7px 14px; font-size: 12px; font-weight: 600; }
+    .nav-edit-row { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border: 1px solid #e2e8f0; border-radius: 6px; margin-bottom: 5px; background: #fff; font-size: 13px; }
+    @media (max-width: 640px) {
+      .pref-layout { flex-direction: column; }
+      .pref-nav { width: 100%; flex-direction: row; border-right: none; border-bottom: 1px solid #e2e8f0; overflow-x: auto; }
+      .pref-nav-btn { flex-shrink: 0; min-width: 78px; }
+      .pref-grid { grid-template-columns: 1fr; }
+    }
     @media (max-width: 768px) {
       aside { position: fixed; top: 49px; bottom: 0; left: 0; z-index: 20; transform: translateX(-100%); transition: transform 0.2s; box-shadow: 4px 0 16px rgba(0,0,0,0.1); }
       aside.open { transform: translateX(0); }
@@ -316,6 +356,9 @@
       </div>
     </div>
     <div class="header-actions">
+      <button id="settings-btn" class="btn-icon-gear" style="display:none;" onclick="openSettingsModal()" title="Options / Settings" aria-label="Options / Settings">
+        <img src="/static/icons/OPTIONS.svg" alt="Settings">
+      </button>
       <span id="auth-user-pill" class="auth-pill" style="display:none;"></span>
       <button id="webdav-sync-btn" class="btn-ghost" style="display:none;" onclick="openWebdavModal(null)">WebDAV Sync</button>
       <button id="logout-btn" class="btn-ghost" style="display:none;" onclick="logout()">Lock</button>
@@ -1703,6 +1746,7 @@
       document.getElementById('login-view').style.display = 'none';
       document.getElementById('app-view').style.display = 'flex';
       document.getElementById('menu-btn').style.display = 'inline-block';
+      document.getElementById('settings-btn').style.display = 'inline-flex';
       const logoutBtn = document.getElementById('logout-btn');
       logoutBtn.textContent = dbEncrypted ? 'Lock' : 'Close';
       logoutBtn.style.display = 'inline-block';
@@ -3749,5 +3793,889 @@
       </div>
     </div>
   </div>
+  <div id="pref-modal" class="mmex-modal-backdrop" onclick="if (event.target === this) closeSettingsModal()">
+    <div class="mmex-modal pref-modal-box">
+      <div class="mmex-modal-head">
+        <span>MMEX Options</span>
+        <button class="trx-modal-close" type="button" onclick="closeSettingsModal()">&times;</button>
+      </div>
+      <div id="pref-ro-banner" class="pref-banner-ro"></div>
+      <div id="pref-msg-banner" class="pref-banner-msg"></div>
+      <div id="pref-err-banner" class="pref-banner-err"></div>
+      <div class="pref-layout">
+        <div class="pref-nav" id="pref-nav">
+          <button type="button" class="pref-nav-btn active" data-tab="general" onclick="switchPrefTab('general')">
+            <img src="/static/icons/GENERAL.svg" alt=""><span>General</span>
+          </button>
+          <button type="button" class="pref-nav-btn" data-tab="view" onclick="switchPrefTab('view')">
+            <img src="/static/icons/VIEW.svg" alt=""><span>View</span>
+          </button>
+          <button type="button" class="pref-nav-btn" data-tab="dashboard" onclick="switchPrefTab('dashboard')">
+            <img src="/static/icons/HOME.svg" alt=""><span>Dashboard</span>
+          </button>
+          <button type="button" class="pref-nav-btn" data-tab="transactions" onclick="switchPrefTab('transactions')">
+            <img src="/static/icons/NEW_TRX.svg" alt=""><span>Transactions</span>
+          </button>
+          <button type="button" class="pref-nav-btn" data-tab="attachments" onclick="switchPrefTab('attachments')">
+            <img src="/static/icons/ATTACHMENTS.svg" alt=""><span>Attachments</span>
+          </button>
+          <button type="button" class="pref-nav-btn" data-tab="network" onclick="switchPrefTab('network')">
+            <img src="/static/icons/NETWORK.svg" alt=""><span>Network</span>
+          </button>
+          <button type="button" class="pref-nav-btn" data-tab="pocketbase" onclick="switchPrefTab('pocketbase')">
+            <img src="/static/icons/POCKETBASE.svg" alt=""><span>PocketBase</span>
+          </button>
+          <button type="button" class="pref-nav-btn" data-tab="other" onclick="switchPrefTab('other')">
+            <img src="/static/icons/OTHERS.svg" alt=""><span>Other</span>
+          </button>
+        </div>
+        <div class="pref-pane-wrap">
+          <!-- 1. General -->
+          <div id="pref-tab-general" class="pref-tab active">
+            <fieldset class="pref-box">
+              <legend>Display Heading</legend>
+              <div class="pref-grid">
+                <label for="pref-gen-username">User Name</label>
+                <input id="pref-gen-username" class="pref-input pref-input-wide" type="text" title="The User Name is used as a title for the database.">
+              </div>
+            </fieldset>
+            <fieldset class="pref-box">
+              <legend>User Interface Language</legend>
+              <div class="pref-row">
+                <select id="pref-gen-language" class="pref-select" title="Change user interface language">
+                  <option value="-1">System default</option>
+                  <option value="0">English</option>
+                </select>
+              </div>
+            </fieldset>
+            <fieldset class="pref-box">
+              <legend>Date Format</legend>
+              <div class="pref-row">
+                <select id="pref-gen-date-format" class="pref-select" onchange="updatePrefDateSample()"></select>
+                <span class="pref-hint">Date format sample: <strong id="pref-gen-date-sample"></strong></span>
+              </div>
+            </fieldset>
+            <fieldset class="pref-box">
+              <legend>Currency</legend>
+              <div class="pref-grid">
+                <label for="pref-gen-base-currency">Base Currency</label>
+                <select id="pref-gen-base-currency" class="pref-select"></select>
+                <label for="pref-gen-locale">Locale</label>
+                <div class="pref-row">
+                  <input id="pref-gen-locale" class="pref-input" type="text" list="pref-locale-list" style="width:120px;" oninput="updatePrefLocaleSample()">
+                  <datalist id="pref-locale-list">
+                    <option value=""></option><option value="en_US"></option><option value="en_GB"></option>
+                    <option value="en_ZA"></option><option value="de_DE"></option><option value="fr_FR"></option>
+                    <option value="es_ES"></option><option value="pt_BR"></option><option value="ja_JP"></option>
+                  </datalist>
+                  <span id="pref-gen-locale-sample" class="pref-hint"></span>
+                </div>
+              </div>
+              <div class="pref-hint" style="margin-top:4px;">Format derived from locale. Leave blank to manually set format via 'Currency Manager | Edit'</div>
+              <label class="pref-check" style="margin-top:8px;">
+                <input id="pref-gen-use-cur-hist" type="checkbox"> Use historical currency
+              </label>
+            </fieldset>
+            <fieldset class="pref-box">
+              <legend>Financial Year</legend>
+              <div class="pref-grid">
+                <label for="pref-gen-fy-day">First Day</label>
+                <input id="pref-gen-fy-day" class="pref-input" type="number" min="1" max="31" style="width:80px;">
+                <label for="pref-gen-fy-month">First Month</label>
+                <select id="pref-gen-fy-month" class="pref-select" style="width:110px;">
+                  <option value="1">Jan</option><option value="2">Feb</option><option value="3">Mar</option>
+                  <option value="4">Apr</option><option value="5">May</option><option value="6">Jun</option>
+                  <option value="7">Jul</option><option value="8">Aug</option><option value="9">Sep</option>
+                  <option value="10">Oct</option><option value="11">Nov</option><option value="12">Dec</option>
+                </select>
+              </div>
+            </fieldset>
+          </div>
+
+          <!-- 2. View -->
+          <div id="pref-tab-view" class="pref-tab">
+            <fieldset class="pref-box">
+              <legend>View</legend>
+              <div class="pref-grid">
+                <label for="pref-view-accounts">Accounts Visible</label>
+                <select id="pref-view-accounts" class="pref-select">
+                  <option value="ALL">ALL</option>
+                  <option value="Open">Open</option>
+                  <option value="Favorites">Favorites</option>
+                </select>
+                <label for="pref-view-categ-delim">Category Delimiter</label>
+                <input id="pref-view-categ-delim" class="pref-input" type="text" list="pref-delim-list" style="width:100px;">
+                <datalist id="pref-delim-list">
+                  <option value=":"></option><option value=": "></option><option value=" : "></option><option value="-"></option>
+                </datalist>
+                <label>Toolbar</label>
+                <button type="button" class="pref-btn-sm" disabled title="Desktop MMEX only" style="width:max-content;">Edit</button>
+                <label>Navigator and account types</label>
+                <button type="button" id="pref-view-nav-edit-btn" class="pref-btn-sm" onclick="openNavigatorModal()" style="width:max-content;">Edit</button>
+              </div>
+              <label class="pref-check"><input id="pref-view-cash-ledger" type="checkbox"> Show cash ledger for portfolios</label>
+              <label class="pref-check"><input id="pref-view-panel-resize" type="checkbox"> Automatically resize columns to fit panel</label>
+              <div style="margin-top:6px;font-weight:600;font-size:12px;color:#475569;">Transactions</div>
+              <label class="pref-check"><input id="pref-view-no-color-future" type="checkbox"> Do not use color for future transactions</label>
+              <label class="pref-check"><input id="pref-view-special-rec" type="checkbox"> Emphasize not reconciled transactions</label>
+              <label class="pref-check"><input id="pref-view-tooltips" type="checkbox"> Show Tooltips</label>
+              <label class="pref-check"><input id="pref-view-moneytips" type="checkbox"> Show Money Tips</label>
+            </fieldset>
+            <fieldset class="pref-box">
+              <legend>User Interface</legend>
+              <div class="pref-grid">
+                <label>Style Template</label>
+                <button type="button" class="pref-btn-sm" disabled title="Desktop MMEX only" style="width:max-content;">Open Theme Manager</button>
+                <label for="pref-view-theme-mode">Theme</label>
+                <select id="pref-view-theme-mode" class="pref-select" style="width:120px;">
+                  <option value="0">System</option><option value="1">Light</option><option value="2">Dark</option>
+                </select>
+                <label for="pref-view-html-scale">HTML Scale Factor</label>
+                <input id="pref-view-html-scale" class="pref-input" type="number" min="25" max="300" style="width:85px;">
+                <label for="pref-view-font-size">Font Size</label>
+                <select id="pref-view-font-size" class="pref-select" style="width:130px;">
+                  <option value="0">Normal</option><option value="1">Enlarged</option><option value="2">Large</option><option value="3">Huge</option>
+                </select>
+                <label>Custom Icons</label>
+                <button type="button" class="pref-btn-sm" disabled title="Desktop MMEX only" style="width:max-content;">Open Icon Manager</button>
+              </div>
+              <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:10px;font-size:12px;">
+                <div>
+                  <label for="pref-view-tb-icon" style="display:block;margin-bottom:3px;font-weight:500;">Toolbar Icon Size</label>
+                  <select id="pref-view-tb-icon" class="pref-select" style="width:100%;">
+                    <option value="16">Small (16 px)</option><option value="24">Normal (24 px)</option>
+                    <option value="32">Large (32 px)</option><option value="48">Huge (48 px)</option>
+                  </select>
+                </div>
+                <div>
+                  <label for="pref-view-nav-icon" style="display:block;margin-bottom:3px;font-weight:500;">Navigator Icon Size</label>
+                  <select id="pref-view-nav-icon" class="pref-select" style="width:100%;">
+                    <option value="16">Small (16 px)</option><option value="24">Normal (24 px)</option>
+                    <option value="32">Large (32 px)</option><option value="48">Huge (48 px)</option>
+                  </select>
+                </div>
+                <div>
+                  <label for="pref-view-oth-icon" style="display:block;margin-bottom:3px;font-weight:500;">Others Icon Size</label>
+                  <select id="pref-view-oth-icon" class="pref-select" style="width:100%;">
+                    <option value="16">Small (16 px)</option><option value="24">Normal (24 px)</option>
+                    <option value="32">Large (32 px)</option><option value="48">Huge (48 px)</option>
+                  </select>
+                </div>
+              </div>
+            </fieldset>
+          </div>
+
+          <!-- 3. Dashboard -->
+          <div id="pref-tab-dashboard" class="pref-tab">
+            <fieldset class="pref-box">
+              <legend>Income vs. Expenses</legend>
+              <div class="pref-row">
+                <select id="pref-dash-range" class="pref-select" onchange="togglePrefDashDays()"></select>
+                <input id="pref-dash-days" class="pref-input" type="number" min="1" max="100000" style="width:90px;display:none;">
+              </div>
+            </fieldset>
+            <fieldset class="pref-box">
+              <legend>Miscellaneous</legend>
+              <label class="pref-check"><input id="pref-dash-ignore-future" type="checkbox"> Ignore Future Transactions</label>
+              <label class="pref-check"><input id="pref-dash-show-rec" type="checkbox"> Show reconciled values</label>
+            </fieldset>
+          </div>
+
+          <!-- 4. Transactions -->
+          <div id="pref-tab-transactions" class="pref-tab">
+            <fieldset class="pref-box">
+              <legend>New Transaction</legend>
+              <div class="pref-grid">
+                <label for="pref-trx-date">Default Date</label>
+                <select id="pref-trx-date" class="pref-select"><option value="0">None</option><option value="1">Last Used</option></select>
+                <label for="pref-trx-payee">Default Payee</label>
+                <select id="pref-trx-payee" class="pref-select"><option value="0">None</option><option value="1">Last Used</option><option value="2">Unused</option></select>
+                <label for="pref-trx-cat">Default Deposit/Withdrawal Category</label>
+                <select id="pref-trx-cat" class="pref-select"><option value="0">None</option><option value="1">Last used for payee</option><option value="2">Unused</option><option value="3">Use default for payee</option></select>
+                <label for="pref-trx-tcat">Default Transfer Category</label>
+                <select id="pref-trx-tcat" class="pref-select"><option value="0">None</option><option value="1">Last Used</option></select>
+                <label for="pref-trx-status">Default Status</label>
+                <select id="pref-trx-status" class="pref-select">
+                  <option value="0">None</option><option value="1">Reconciled</option><option value="2">Void</option><option value="3">Follow up</option><option value="4">Duplicate</option>
+                </select>
+              </div>
+            </fieldset>
+            <fieldset class="pref-box">
+              <legend>Transaction</legend>
+              <label class="pref-check"><input id="pref-trx-org-cp" type="checkbox"> Use Original Date when Pasting Transactions</label>
+              <label class="pref-check"><input id="pref-trx-org-dup" type="checkbox"> Use Original Date when Duplicating Transactions</label>
+              <label class="pref-check"><input id="pref-trx-org-state" type="checkbox"> Use Original State when Duplicating or Pasting Transactions</label>
+              <div class="pref-row" style="margin-top:6px;">
+                <label for="pref-trx-sound">Transaction Sound</label>
+                <select id="pref-trx-sound" class="pref-select"><option value="0">None</option><option value="1">drop.wav</option><option value="2">cash.wav</option></select>
+              </div>
+            </fieldset>
+            <fieldset class="pref-box">
+              <legend>Transaction/Budget</legend>
+              <label class="pref-check"><input id="pref-trx-bdg-fy" type="checkbox"> View Budgets as Financial Years</label>
+              <label class="pref-check"><input id="pref-trx-bdg-tr" type="checkbox"> View Budgets with 'transfer' transactions</label>
+              <label class="pref-check"><input id="pref-trx-bdg-sum" type="checkbox"> View Budget Category Report with Summaries</label>
+              <label class="pref-check"><input id="pref-trx-bdg-ovr" type="checkbox"> Override yearly budget with monthly budget</label>
+              <label class="pref-check"><input id="pref-trx-bdg-ded" type="checkbox"> Subtract monthly budgets from yearly budget in reporting</label>
+              <div class="pref-grid" style="margin-top:6px;">
+                <label for="pref-trx-bdg-off">Budget Offset (days)</label>
+                <input id="pref-trx-bdg-off" class="pref-input" type="number" min="-30" max="30" style="width:80px;">
+                <label for="pref-trx-first-day">First Day of Month</label>
+                <input id="pref-trx-first-day" class="pref-input" type="number" min="1" max="28" style="width:80px;">
+                <label for="pref-trx-first-wd">First Weekday</label>
+                <select id="pref-trx-first-wd" class="pref-select" style="width:120px;"><option value="0">Sunday</option><option value="1">Monday</option></select>
+              </div>
+              <label class="pref-check" style="margin-top:6px;"><input id="pref-trx-ignore-fut" type="checkbox"> Ignore Future Transactions</label>
+              <label class="pref-check"><input id="pref-trx-use-dt" type="checkbox"> Use 'Time' in transaction recording/reporting</label>
+              <label class="pref-check"><input id="pref-trx-date-sn" type="checkbox"> Sort Date identically to Sequence Number (SN)</label>
+            </fieldset>
+            <fieldset class="pref-box">
+              <legend>Transaction Colors</legend>
+              <div class="pref-colors-row">
+                <span class="pref-color-wrap"><input id="pref-trx-col1" class="pref-color-input" type="color"><span>1</span></span>
+                <span class="pref-color-wrap"><input id="pref-trx-col2" class="pref-color-input" type="color"><span>2</span></span>
+                <span class="pref-color-wrap"><input id="pref-trx-col3" class="pref-color-input" type="color"><span>3</span></span>
+                <span class="pref-color-wrap"><input id="pref-trx-col4" class="pref-color-input" type="color"><span>4</span></span>
+                <span class="pref-color-wrap"><input id="pref-trx-col5" class="pref-color-input" type="color"><span>5</span></span>
+                <span class="pref-color-wrap"><input id="pref-trx-col6" class="pref-color-input" type="color"><span>6</span></span>
+                <span class="pref-color-wrap"><input id="pref-trx-col7" class="pref-color-input" type="color"><span>7</span></span>
+                <button type="button" class="pref-btn-sm" onclick="resetPrefColors()">Default</button>
+              </div>
+            </fieldset>
+          </div>
+
+          <!-- 5. Attachments -->
+          <div id="pref-tab-attachments" class="pref-tab">
+            <fieldset class="pref-box">
+              <legend>Attachments</legend>
+              <div class="pref-hint" style="margin-bottom:6px;">Attachment archive folder for Unix only:</div>
+              <div class="pref-row">
+                <input id="pref-att-folder-uni" class="pref-input" type="text" list="pref-att-presets" style="flex:1;min-width:180px;">
+                <datalist id="pref-att-presets">
+                  <option value="%DOCUMENTS%"></option><option value="%USERPROFILE%"></option>
+                  <option value="%DATABASE%"></option><option value="%APPDATA%"></option>
+                </datalist>
+                <button type="button" class="pref-btn-sm" disabled title="Desktop MMEX only">...</button>
+              </div>
+              <div class="pref-hint" style="margin:6px 0;">Real path: <span id="pref-att-real-path"></span></div>
+              <fieldset class="pref-box" style="margin:8px 0;background:#f8fafc;">
+                <legend style="font-style:italic;font-size:12px;">Legend (can be used as variables at the beginning of above path)</legend>
+                <div class="pref-hint" style="line-height:1.5;">
+                  %DOCUMENTS% : User document directory<br>
+                  %USERPROFILE% : User profile folder<br>
+                  %DATABASE% : Folder of .MMB database file<br>
+                  %APPDATA% : MMEX Application data folder
+                </div>
+              </fieldset>
+              <fieldset class="pref-box" style="margin:8px 0;background:#f8fafc;">
+                <legend style="font-style:italic;font-size:12px;">Other OS folders</legend>
+                <div class="pref-hint" style="line-height:1.5;">
+                  <div>Windows folder: <span id="pref-att-win"></span></div>
+                  <div>Mac folder: <span id="pref-att-mac"></span></div>
+                </div>
+              </fieldset>
+              <label class="pref-check"><input id="pref-att-subfolder" type="checkbox"> Create and use Attachments subfolder</label>
+              <div id="pref-att-sub-name" class="pref-hint" style="margin-left:20px;margin-bottom:8px;"></div>
+              <label class="pref-check"><input id="pref-att-delete" type="checkbox"> Delete file after import</label>
+              <label class="pref-check"><input id="pref-att-trash" type="checkbox"> When remove attachment, move file instead of delete</label>
+              <label class="pref-check"><input id="pref-att-dup" type="checkbox"> When duplicating transactions duplicate the attachments also</label>
+            </fieldset>
+          </div>
+
+          <!-- 6. Network -->
+          <div id="pref-tab-network" class="pref-tab">
+            <fieldset class="pref-box">
+              <legend>WebApp</legend>
+              <div class="pref-grid">
+                <label for="pref-net-webapp-url">URL</label>
+                <input id="pref-net-webapp-url" class="pref-input pref-input-wide" type="text">
+                <label for="pref-net-webapp-guid">GUID</label>
+                <input id="pref-net-webapp-guid" class="pref-input pref-input-wide" type="text" placeholder="{XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}">
+              </div>
+              <div style="margin-top:6px;font-size:12px;"><a href="https://moneymanagerex.org/" target="_blank" rel="noopener noreferrer">More information about WebApp</a></div>
+            </fieldset>
+            <fieldset class="pref-box">
+              <legend>Proxy</legend>
+              <div class="pref-row">
+                <label for="pref-net-proxy-ip">Proxy</label>
+                <input id="pref-net-proxy-ip" class="pref-input" type="text" style="width:180px;" oninput="togglePrefNetworkStates()">
+                <label for="pref-net-proxy-port">Port</label>
+                <input id="pref-net-proxy-port" class="pref-input" type="number" min="0" max="65535" style="width:90px;">
+              </div>
+            </fieldset>
+            <fieldset class="pref-box">
+              <legend>Usage Statistics</legend>
+              <label class="pref-check"><input id="pref-net-usage" type="checkbox"> Send anonymous statistics usage data</label>
+            </fieldset>
+            <fieldset class="pref-box">
+              <legend>News</legend>
+              <label class="pref-check"><input id="pref-net-news" type="checkbox"> Check for latest news on startup</label>
+            </fieldset>
+            <fieldset class="pref-box">
+              <legend>Timeout</legend>
+              <div class="pref-row">
+                <label for="pref-net-timeout">Seconds</label>
+                <input id="pref-net-timeout" class="pref-input" type="number" min="1" max="150" style="width:85px;">
+              </div>
+            </fieldset>
+            <fieldset class="pref-box">
+              <legend>Updates</legend>
+              <div class="pref-row">
+                <label class="pref-check"><input id="pref-net-upd-chk" type="checkbox" onchange="togglePrefNetworkStates()"> Check for updates at StartUp</label>
+                <select id="pref-net-upd-src" class="pref-select" style="width:130px;">
+                  <option value="0">Stable</option><option value="1">Unstable</option>
+                </select>
+              </div>
+            </fieldset>
+          </div>
+
+          <!-- 7. PocketBase -->
+          <div id="pref-tab-pocketbase" class="pref-tab">
+            <fieldset class="pref-box">
+              <legend>PocketBase</legend>
+              <div class="pref-grid">
+                <label for="pref-pb-url">Instance URL</label>
+                <input id="pref-pb-url" class="pref-input pref-input-wide" type="text">
+                <label for="pref-pb-email">Account email</label>
+                <input id="pref-pb-email" class="pref-input pref-input-wide" type="text">
+                <label for="pref-pb-pw">Password</label>
+                <input id="pref-pb-pw" class="pref-input pref-input-wide" type="password" disabled title="Desktop MMEX only">
+              </div>
+              <div class="pref-row" style="margin-top:10px;">
+                <button type="button" class="pref-btn-sm" disabled title="Desktop MMEX only" style="flex:1;">Sign in</button>
+                <button type="button" class="pref-btn-sm" disabled title="Desktop MMEX only" style="flex:1;">Sign out</button>
+              </div>
+              <textarea id="pref-pb-status" class="pref-input pref-input-wide" rows="2" readonly style="margin-top:8px;resize:none;background:#f8fafc;"></textarea>
+              <div style="display:grid;grid-template-columns:repeat(2,1fr);gap:6px;margin-top:8px;">
+                <button type="button" class="pref-btn-sm" disabled title="Desktop MMEX only">Sync currencies</button>
+                <button type="button" class="pref-btn-sm" disabled title="Desktop MMEX only">Sync accounts</button>
+                <button type="button" class="pref-btn-sm" disabled title="Desktop MMEX only">Sync categories</button>
+                <button type="button" class="pref-btn-sm" disabled title="Desktop MMEX only">Sync payees</button>
+                <button type="button" class="pref-btn-sm" disabled title="Desktop MMEX only">Sync transactions</button>
+                <button type="button" class="pref-btn-sm" disabled title="Desktop MMEX only">Sync investments</button>
+              </div>
+              <div class="pref-hint" style="margin-top:8px;line-height:1.4;">
+                Use HTTPS for remote instances. Missing records are not treated as deletions and may be imported again.
+              </div>
+            </fieldset>
+          </div>
+
+          <!-- 8. Other -->
+          <div id="pref-tab-other" class="pref-tab">
+            <fieldset class="pref-box">
+              <legend>Stocks</legend>
+              <label for="pref-oth-stock-url" style="display:block;font-size:13px;font-weight:500;margin-bottom:4px;">Stock Quote Web Page</label>
+              <input id="pref-oth-stock-url" class="pref-input pref-input-wide" type="text" list="pref-stock-url-list">
+              <datalist id="pref-stock-url-list"><option value="https://finance.yahoo.com/quote/%s"></option></datalist>
+              <div class="pref-row" style="margin-top:8px;">
+                <label for="pref-oth-share-prec">Share Precision</label>
+                <input id="pref-oth-share-prec" class="pref-input" type="number" min="2" max="10" style="width:75px;">
+                <label class="pref-check" style="margin-left:10px;"><input id="pref-oth-refresh-quotes" type="checkbox"> Refresh at Startup</label>
+              </div>
+            </fieldset>
+            <fieldset class="pref-box">
+              <legend>Assets</legend>
+              <div class="pref-grid">
+                <label for="pref-oth-asset-comp">Asset Compounding Period</label>
+                <select id="pref-oth-asset-comp" class="pref-select" style="width:120px;">
+                  <option value="0">Day</option><option value="1">Week</option><option value="2">Month</option><option value="3">Year</option>
+                </select>
+              </div>
+            </fieldset>
+            <fieldset class="pref-box">
+              <legend>Database</legend>
+              <label class="pref-check"><input id="pref-oth-bak-start" type="checkbox" onchange="togglePrefOtherStates()"> Backup database on startup</label>
+              <label class="pref-check"><input id="pref-oth-bak-exit" type="checkbox" onchange="togglePrefOtherStates()"> Backup database on exit</label>
+              <div class="pref-grid" style="margin-top:6px;">
+                <label for="pref-oth-max-files">Max Files</label>
+                <input id="pref-oth-max-files" class="pref-input" type="number" min="1" max="999" style="width:85px;">
+                <label for="pref-oth-del-days">Days to retain deleted transactions</label>
+                <input id="pref-oth-del-days" class="pref-input" type="number" min="0" max="999" style="width:85px;">
+              </div>
+            </fieldset>
+            <fieldset class="pref-box">
+              <legend>CSV</legend>
+              <div class="pref-grid">
+                <label for="pref-oth-csv-delim">Delimiter</label>
+                <input id="pref-oth-csv-delim" class="pref-input" type="text" maxlength="1" style="width:65px;">
+              </div>
+            </fieldset>
+            <fieldset class="pref-box">
+              <legend>Filter</legend>
+              <label class="pref-check"><input id="pref-oth-per-acct-flt" type="checkbox"> Enable date range filter per account or report</label>
+            </fieldset>
+          </div>
+        </div>
+      </div>
+      <div class="mmex-modal-foot">
+        <button id="pref-ok-btn" type="button" class="btn-sm btn-open" onclick="saveSettingsModal(null)">OK</button>
+        <button id="pref-apply-btn" type="button" class="btn-sm" style="background:#e2e8f0;color:#1e293b;" onclick="saveSettingsModal(activePrefTab)">Apply</button>
+        <button type="button" class="btn-sm" style="background:#e2e8f0;color:#1e293b;" onclick="closeSettingsModal()">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Navigator & Account Types Sub-Modal -->
+  <div id="nav-edit-modal" class="mmex-modal-backdrop" onclick="if (event.target === this) closeNavigatorModal()">
+    <div class="mmex-modal" style="max-width:520px;">
+      <div class="mmex-modal-head">
+        <span>Navigator and account types</span>
+        <button class="trx-modal-close" type="button" onclick="closeNavigatorModal()">&times;</button>
+      </div>
+      <div class="mmex-modal-body" id="nav-edit-body" style="max-height:60vh;overflow-y:auto;"></div>
+      <div class="mmex-modal-foot">
+        <button id="nav-edit-save-btn" type="button" class="btn-sm btn-open" onclick="saveNavigatorModal()">OK</button>
+        <button type="button" class="btn-sm" style="background:#e2e8f0;color:#1e293b;" onclick="closeNavigatorModal()">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let prefState = {
+      activeTab: 'general',
+      editable: true,
+      baseCurrencyOld: -1,
+      defaultColors: ['#ff7675', '#fdcb6e', '#55efc4', '#74b9ff', '#a29bfe', '#fd79a8', '#b2bec3'],
+      navigator: [],
+    };
+    let activePrefTab = 'general';
+
+    const _PREF_TAB_TITLES = {
+      general: 'General', view: 'View', dashboard: 'Dashboard', transactions: 'Transactions',
+      attachments: 'Attachments', network: 'Network', pocketbase: 'PocketBase', other: 'Other',
+    };
+
+    function switchPrefTab(tab) {
+      activePrefTab = tab;
+      prefState.activeTab = tab;
+      document.querySelectorAll('#pref-nav .pref-nav-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
+      document.querySelectorAll('#pref-modal .pref-tab').forEach(p => p.classList.toggle('active', p.id === `pref-tab-${tab}`));
+    }
+
+    function updatePrefDateSample() {
+      const mask = document.getElementById('pref-gen-date-format').value || '%Y-%m-%d';
+      const now = new Date();
+      const pad = n => String(n).padStart(2, '0');
+      const months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+      const wkd = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
+      const txt = mask
+        .replace('%Y', now.getFullYear())
+        .replace('%y', pad(now.getFullYear() % 100))
+        .replace('%m', pad(now.getMonth() + 1))
+        .replace('%d', pad(now.getDate()))
+        .replace('%b', months[now.getMonth()])
+        .replace('%a', wkd[now.getDay()]);
+      document.getElementById('pref-gen-date-sample').textContent = txt;
+    }
+
+    function updatePrefLocaleSample() {
+      const loc = (document.getElementById('pref-gen-locale').value || '').trim();
+      const el = document.getElementById('pref-gen-locale-sample');
+      if (!loc) { el.textContent = ''; return; }
+      try {
+        const tag = loc.replace('_', '-');
+        const fmt = (1234567.89).toLocaleString(tag, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+        el.textContent = `Currency value sample: ${fmt}`;
+      } catch (e) {
+        el.textContent = '';
+      }
+    }
+
+    function togglePrefDashDays() {
+      const isLastN = document.getElementById('pref-dash-range').value === '16';
+      document.getElementById('pref-dash-days').style.display = isLastN ? 'inline-block' : 'none';
+    }
+
+    function togglePrefNetworkStates() {
+      const hasProxy = (document.getElementById('pref-net-proxy-ip').value || '').trim() !== '';
+      document.getElementById('pref-net-proxy-port').disabled = !hasProxy || !prefState.editable;
+      const chkUpd = document.getElementById('pref-net-upd-chk').checked;
+      document.getElementById('pref-net-upd-src').disabled = !chkUpd || !prefState.editable;
+    }
+
+    function togglePrefOtherStates() {
+      const bak = document.getElementById('pref-oth-bak-start').checked || document.getElementById('pref-oth-bak-exit').checked;
+      document.getElementById('pref-oth-max-files').disabled = !bak || !prefState.editable;
+    }
+
+    function resetPrefColors() {
+      prefState.defaultColors.forEach((hex, idx) => {
+        document.getElementById(`pref-trx-col${idx + 1}`).value = hex;
+      });
+    }
+
+    function populatePreferencesModal(data) {
+      prefState.editable = !!data.editable;
+      prefState.navigator = Array.isArray(data.navigator) ? data.navigator : [];
+      if (data.options && Array.isArray(data.options.default_user_colors)) {
+        prefState.defaultColors = data.options.default_user_colors;
+      }
+
+      const roBanner = document.getElementById('pref-ro-banner');
+      if (!prefState.editable) {
+        roBanner.textContent = data.read_only_reason || 'Settings are read-only.';
+        roBanner.style.display = 'block';
+      } else {
+        roBanner.style.display = 'none';
+      }
+      document.getElementById('pref-msg-banner').style.display = 'none';
+      document.getElementById('pref-err-banner').style.display = 'none';
+      document.getElementById('pref-ok-btn').disabled = !prefState.editable;
+      document.getElementById('pref-apply-btn').disabled = !prefState.editable;
+
+      const v = data.values || {};
+      const g = v.general || {};
+      document.getElementById('pref-gen-username').value = g.username || '';
+      document.getElementById('pref-gen-language').value = String(g.language ?? -1);
+
+      const dfSel = document.getElementById('pref-gen-date-format');
+      dfSel.innerHTML = '';
+      ((data.options && data.options.date_formats) || []).forEach(opt => {
+        const o = document.createElement('option');
+        o.value = opt.mask;
+        o.textContent = opt.label;
+        dfSel.appendChild(o);
+      });
+      dfSel.value = g.date_format || '%Y-%m-%d';
+      updatePrefDateSample();
+
+      const curSel = document.getElementById('pref-gen-base-currency');
+      curSel.innerHTML = '';
+      ((data.options && data.options.currencies) || []).forEach(c => {
+        const o = document.createElement('option');
+        o.value = String(c.id);
+        o.textContent = c.symbol ? `${c.name} (${c.symbol})` : c.name;
+        curSel.appendChild(o);
+      });
+      curSel.value = String(g.base_currency_id || '');
+      prefState.baseCurrencyOld = Number(g.base_currency_id || -1);
+      document.getElementById('pref-gen-locale').value = g.locale || '';
+      updatePrefLocaleSample();
+      document.getElementById('pref-gen-use-cur-hist').checked = !!g.use_currency_history;
+      document.getElementById('pref-gen-fy-day').value = String(g.financial_year_start_day ?? 1);
+      document.getElementById('pref-gen-fy-month').value = String(g.financial_year_start_month ?? 7);
+
+      const vw = v.view || {};
+      document.getElementById('pref-view-accounts').value = vw.view_accounts || 'ALL';
+      document.getElementById('pref-view-categ-delim').value = vw.categ_delimiter || ':';
+      document.getElementById('pref-view-cash-ledger').checked = !!vw.show_navigator_cash_ledger;
+      document.getElementById('pref-view-panel-resize').checked = !!vw.do_panel_resize;
+      document.getElementById('pref-view-no-color-future').checked = !!vw.do_not_color_future;
+      document.getElementById('pref-view-special-rec').checked = !!vw.do_special_color_reconciled;
+      document.getElementById('pref-view-tooltips').checked = !!vw.show_tooltips;
+      document.getElementById('pref-view-moneytips').checked = !!vw.show_moneytips;
+      document.getElementById('pref-view-theme-mode').value = String(vw.theme_mode ?? 0);
+      document.getElementById('pref-view-html-scale').value = String(vw.html_scale ?? 100);
+      document.getElementById('pref-view-font-size').value = String(vw.font_size ?? 0);
+      document.getElementById('pref-view-tb-icon').value = String(vw.toolbar_icon_size ?? 32);
+      document.getElementById('pref-view-nav-icon').value = String(vw.navigation_icon_size ?? 24);
+      document.getElementById('pref-view-oth-icon').value = String(vw.others_icon_size ?? 16);
+
+      const db = v.dashboard || {};
+      const drSel = document.getElementById('pref-dash-range');
+      drSel.innerHTML = '';
+      ((data.options && data.options.homepage_ranges) || []).forEach(r => {
+        const o = document.createElement('option');
+        o.value = String(r.id);
+        o.textContent = r.label;
+        drSel.appendChild(o);
+      });
+      drSel.value = String(db.homepage_incexp_range ?? 0);
+      document.getElementById('pref-dash-days').value = String(db.homepage_incexp_days ?? 14);
+      togglePrefDashDays();
+      document.getElementById('pref-dash-ignore-future').checked = !!db.ignore_future_transactions_homepage;
+      document.getElementById('pref-dash-show-rec').checked = !!db.show_reconciled_in_home_page;
+
+      const tr = v.transactions || {};
+      document.getElementById('pref-trx-date').value = String(tr.trans_date_default ?? 0);
+      document.getElementById('pref-trx-payee').value = String(tr.trans_payee_none ?? 0);
+      document.getElementById('pref-trx-cat').value = String(tr.trans_category_none ?? 1);
+      document.getElementById('pref-trx-tcat').value = String(tr.trans_category_transfer_none ?? 0);
+      document.getElementById('pref-trx-status').value = String(tr.trx_status ?? 0);
+      document.getElementById('pref-trx-org-cp').checked = !!tr.use_org_date_copy_paste;
+      document.getElementById('pref-trx-org-dup').checked = !!tr.use_org_date_duplicate;
+      document.getElementById('pref-trx-org-state').checked = !!tr.use_org_state_duplicate_paste;
+      document.getElementById('pref-trx-sound').value = String(tr.use_sound ?? 0);
+      document.getElementById('pref-trx-bdg-fy').checked = !!tr.budget_financial_years;
+      document.getElementById('pref-trx-bdg-tr').checked = !!tr.budget_include_transfers;
+      document.getElementById('pref-trx-bdg-sum').checked = !!tr.budget_summary_without_categories;
+      document.getElementById('pref-trx-bdg-ovr').checked = !!tr.budget_override;
+      document.getElementById('pref-trx-bdg-ded').checked = !!tr.budget_deduct_monthly;
+      document.getElementById('pref-trx-bdg-off').value = String(tr.budget_days_offset ?? 0);
+      document.getElementById('pref-trx-first-day').value = String(tr.reporting_first_day ?? 1);
+      document.getElementById('pref-trx-first-wd').value = String(tr.reporting_first_weekday ?? 1);
+      document.getElementById('pref-trx-ignore-fut').checked = !!tr.ignore_future_transactions;
+      document.getElementById('pref-trx-use-dt').checked = !!tr.use_trans_date_time;
+      document.getElementById('pref-trx-date-sn').checked = !!tr.treat_date_as_sn;
+      (tr.user_colors || prefState.defaultColors).forEach((hex, idx) => {
+        const el = document.getElementById(`pref-trx-col${idx + 1}`);
+        if (el) el.value = hex;
+      });
+
+      const att = v.attachments || {};
+      document.getElementById('pref-att-folder-uni').value = att.folder_uni || '';
+      document.getElementById('pref-att-real-path').textContent = att.folder_uni || '(not set)';
+      document.getElementById('pref-att-win').textContent = att.folder_win || 'Not set yet';
+      document.getElementById('pref-att-mac').textContent = att.folder_mac || 'Not set yet';
+      document.getElementById('pref-att-subfolder').checked = !!att.attachments_subfolder;
+      document.getElementById('pref-att-sub-name').textContent = `MMEX_${data.db_stem || 'database'}_Attachments`;
+      document.getElementById('pref-att-delete').checked = !!att.attachments_delete;
+      document.getElementById('pref-att-trash').checked = !!att.attachments_trash;
+      document.getElementById('pref-att-dup').checked = !!att.attachments_duplicate;
+
+      const net = v.network || {};
+      document.getElementById('pref-net-webapp-url').value = net.webapp_url || '';
+      document.getElementById('pref-net-webapp-guid').value = net.webapp_guid || '';
+      document.getElementById('pref-net-proxy-ip').value = net.proxy_ip || '';
+      document.getElementById('pref-net-proxy-port').value = String(net.proxy_port ?? 0);
+      document.getElementById('pref-net-usage').checked = !!net.send_usage_stats;
+      document.getElementById('pref-net-news').checked = !!net.check_news;
+      document.getElementById('pref-net-timeout').value = String(net.network_timeout ?? 10);
+      document.getElementById('pref-net-upd-chk').checked = !!net.update_check;
+      document.getElementById('pref-net-upd-src').value = String(net.update_source ?? 0);
+
+      const pb = v.pocketbase || {};
+      document.getElementById('pref-pb-url').value = pb.url || '';
+      document.getElementById('pref-pb-email').value = pb.email || '';
+      document.getElementById('pref-pb-status').value = pb.signed_in ? 'Saved session available' : 'Not signed in';
+
+      const oth = v.other || {};
+      document.getElementById('pref-oth-stock-url').value = oth.stock_url || '';
+      document.getElementById('pref-oth-share-prec').value = String(oth.share_precision ?? 4);
+      document.getElementById('pref-oth-refresh-quotes').checked = !!oth.refresh_stock_quotes_on_open;
+      document.getElementById('pref-oth-asset-comp').value = String(oth.asset_compounding ?? 0);
+      document.getElementById('pref-oth-bak-start').checked = !!oth.backup_db;
+      document.getElementById('pref-oth-bak-exit').checked = !!oth.backup_db_update;
+      document.getElementById('pref-oth-max-files').value = String(oth.max_backup_files ?? 4);
+      document.getElementById('pref-oth-del-days').value = String(oth.deleted_trans_retain_days ?? 30);
+      document.getElementById('pref-oth-csv-delim').value = oth.csv_delimiter || ',';
+      document.getElementById('pref-oth-per-acct-flt').checked = !!oth.use_per_account_filter;
+
+      document.querySelectorAll('#pref-modal .pref-pane-wrap input, #pref-modal .pref-pane-wrap select').forEach(el => {
+        if (el.id === 'pref-pb-pw' || el.id === 'pref-pb-status') return;
+        el.disabled = !prefState.editable;
+      });
+      togglePrefNetworkStates();
+      togglePrefOtherStates();
+    }
+
+    function collectPrefValues() {
+      return {
+        general: {
+          username: document.getElementById('pref-gen-username').value,
+          language: Number(document.getElementById('pref-gen-language').value),
+          date_format: document.getElementById('pref-gen-date-format').value,
+          base_currency_id: Number(document.getElementById('pref-gen-base-currency').value),
+          locale: document.getElementById('pref-gen-locale').value,
+          use_currency_history: document.getElementById('pref-gen-use-cur-hist').checked,
+          financial_year_start_day: Number(document.getElementById('pref-gen-fy-day').value),
+          financial_year_start_month: Number(document.getElementById('pref-gen-fy-month').value),
+        },
+        view: {
+          view_accounts: document.getElementById('pref-view-accounts').value,
+          categ_delimiter: document.getElementById('pref-view-categ-delim').value,
+          show_navigator_cash_ledger: document.getElementById('pref-view-cash-ledger').checked,
+          do_panel_resize: document.getElementById('pref-view-panel-resize').checked,
+          do_not_color_future: document.getElementById('pref-view-no-color-future').checked,
+          do_special_color_reconciled: document.getElementById('pref-view-special-rec').checked,
+          show_tooltips: document.getElementById('pref-view-tooltips').checked,
+          show_moneytips: document.getElementById('pref-view-moneytips').checked,
+          theme_mode: Number(document.getElementById('pref-view-theme-mode').value),
+          html_scale: Number(document.getElementById('pref-view-html-scale').value),
+          font_size: Number(document.getElementById('pref-view-font-size').value),
+          toolbar_icon_size: Number(document.getElementById('pref-view-tb-icon').value),
+          navigation_icon_size: Number(document.getElementById('pref-view-nav-icon').value),
+          others_icon_size: Number(document.getElementById('pref-view-oth-icon').value),
+        },
+        dashboard: {
+          homepage_incexp_range: Number(document.getElementById('pref-dash-range').value),
+          homepage_incexp_days: Number(document.getElementById('pref-dash-days').value),
+          ignore_future_transactions_homepage: document.getElementById('pref-dash-ignore-future').checked,
+          show_reconciled_in_home_page: document.getElementById('pref-dash-show-rec').checked,
+        },
+        transactions: {
+          trans_date_default: Number(document.getElementById('pref-trx-date').value),
+          trans_payee_none: Number(document.getElementById('pref-trx-payee').value),
+          trans_category_none: Number(document.getElementById('pref-trx-cat').value),
+          trans_category_transfer_none: Number(document.getElementById('pref-trx-tcat').value),
+          trx_status: Number(document.getElementById('pref-trx-status').value),
+          use_org_date_copy_paste: document.getElementById('pref-trx-org-cp').checked,
+          use_org_date_duplicate: document.getElementById('pref-trx-org-dup').checked,
+          use_org_state_duplicate_paste: document.getElementById('pref-trx-org-state').checked,
+          use_sound: Number(document.getElementById('pref-trx-sound').value),
+          budget_financial_years: document.getElementById('pref-trx-bdg-fy').checked,
+          budget_include_transfers: document.getElementById('pref-trx-bdg-tr').checked,
+          budget_summary_without_categories: document.getElementById('pref-trx-bdg-sum').checked,
+          budget_override: document.getElementById('pref-trx-bdg-ovr').checked,
+          budget_deduct_monthly: document.getElementById('pref-trx-bdg-ded').checked,
+          budget_days_offset: Number(document.getElementById('pref-trx-bdg-off').value),
+          reporting_first_day: Number(document.getElementById('pref-trx-first-day').value),
+          reporting_first_weekday: Number(document.getElementById('pref-trx-first-wd').value),
+          ignore_future_transactions: document.getElementById('pref-trx-ignore-fut').checked,
+          use_trans_date_time: document.getElementById('pref-trx-use-dt').checked,
+          treat_date_as_sn: document.getElementById('pref-trx-date-sn').checked,
+          user_colors: [1,2,3,4,5,6,7].map(i => document.getElementById(`pref-trx-col${i}`).value),
+        },
+        attachments: {
+          folder_uni: document.getElementById('pref-att-folder-uni').value,
+          attachments_subfolder: document.getElementById('pref-att-subfolder').checked,
+          attachments_delete: document.getElementById('pref-att-delete').checked,
+          attachments_trash: document.getElementById('pref-att-trash').checked,
+          attachments_duplicate: document.getElementById('pref-att-dup').checked,
+        },
+        network: {
+          webapp_url: document.getElementById('pref-net-webapp-url').value,
+          webapp_guid: document.getElementById('pref-net-webapp-guid').value,
+          proxy_ip: document.getElementById('pref-net-proxy-ip').value,
+          proxy_port: Number(document.getElementById('pref-net-proxy-port').value),
+          send_usage_stats: document.getElementById('pref-net-usage').checked,
+          check_news: document.getElementById('pref-net-news').checked,
+          network_timeout: Number(document.getElementById('pref-net-timeout').value),
+          update_check: document.getElementById('pref-net-upd-chk').checked,
+          update_source: Number(document.getElementById('pref-net-upd-src').value),
+        },
+        pocketbase: {
+          url: document.getElementById('pref-pb-url').value,
+          email: document.getElementById('pref-pb-email').value,
+        },
+        other: {
+          stock_url: document.getElementById('pref-oth-stock-url').value,
+          share_precision: Number(document.getElementById('pref-oth-share-prec').value),
+          refresh_stock_quotes_on_open: document.getElementById('pref-oth-refresh-quotes').checked,
+          asset_compounding: Number(document.getElementById('pref-oth-asset-comp').value),
+          backup_db: document.getElementById('pref-oth-bak-start').checked,
+          backup_db_update: document.getElementById('pref-oth-bak-exit').checked,
+          max_backup_files: Number(document.getElementById('pref-oth-max-files').value),
+          deleted_trans_retain_days: Number(document.getElementById('pref-oth-del-days').value),
+          csv_delimiter: document.getElementById('pref-oth-csv-delim').value,
+          use_per_account_filter: document.getElementById('pref-oth-per-acct-flt').checked,
+        },
+      };
+    }
+
+    async function openSettingsModal() {
+      const res = await fetch('/api/preferences');
+      if (!res.ok) return;
+      const data = await res.json();
+      populatePreferencesModal(data);
+      switchPrefTab(activePrefTab || 'general');
+      document.getElementById('pref-modal').classList.add('open');
+    }
+
+    function closeSettingsModal() {
+      document.getElementById('pref-modal').classList.remove('open');
+    }
+
+    async function saveSettingsModal(page) {
+      const msgEl = document.getElementById('pref-msg-banner');
+      const errEl = document.getElementById('pref-err-banner');
+      msgEl.style.display = 'none';
+      errEl.style.display = 'none';
+
+      const values = collectPrefValues();
+      let confirmPurge = false;
+      const savingGeneral = !page || page === 'general';
+      if (
+        savingGeneral &&
+        prefState.baseCurrencyOld > 0 &&
+        values.general.base_currency_id !== prefState.baseCurrencyOld &&
+        values.general.use_currency_history
+      ) {
+        if (!confirm('Changing base currency will delete all historical rates, proceed?')) return;
+        confirmPurge = true;
+      }
+
+      const res = await fetch('/api/preferences', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ page, values, confirm_purge_currency_history: confirmPurge }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        errEl.textContent = data.detail || 'Failed to save settings.';
+        errEl.style.display = 'block';
+        return;
+      }
+      if (data.preferences) {
+        populatePreferencesModal(data.preferences);
+      }
+      await loadApp();
+      if (page) {
+        msgEl.textContent = `${_PREF_TAB_TITLES[page] || page} page has been saved.`;
+        msgEl.style.display = 'block';
+      } else {
+        closeSettingsModal();
+      }
+    }
+
+    function renderNavigatorEditList() {
+      const body = document.getElementById('nav-edit-body');
+      body.innerHTML = '';
+      prefState.navigator.forEach((item, idx) => {
+        const row = document.createElement('div');
+        row.className = 'nav-edit-row';
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.checked = !!item.active;
+        cb.disabled = !prefState.editable;
+        cb.onchange = () => { item.active = cb.checked; };
+        const inp = document.createElement('input');
+        inp.type = 'text';
+        inp.className = 'pref-input';
+        inp.style.flex = '1';
+        inp.value = item.name || '';
+        inp.disabled = !prefState.editable;
+        inp.oninput = () => { item.name = inp.value; };
+        const up = document.createElement('button');
+        up.type = 'button';
+        up.className = 'pref-btn-sm';
+        up.textContent = '▲';
+        up.disabled = !prefState.editable || idx === 0;
+        up.onclick = () => {
+          const tmp = prefState.navigator[idx - 1];
+          prefState.navigator[idx - 1] = prefState.navigator[idx];
+          prefState.navigator[idx] = tmp;
+          renderNavigatorEditList();
+        };
+        const dn = document.createElement('button');
+        dn.type = 'button';
+        dn.className = 'pref-btn-sm';
+        dn.textContent = '▼';
+        dn.disabled = !prefState.editable || idx === prefState.navigator.length - 1;
+        dn.onclick = () => {
+          const tmp = prefState.navigator[idx + 1];
+          prefState.navigator[idx + 1] = prefState.navigator[idx];
+          prefState.navigator[idx] = tmp;
+          renderNavigatorEditList();
+        };
+        row.appendChild(cb);
+        row.appendChild(inp);
+        row.appendChild(up);
+        row.appendChild(dn);
+        body.appendChild(row);
+      });
+    }
+
+    function openNavigatorModal() {
+      renderNavigatorEditList();
+      document.getElementById('nav-edit-save-btn').disabled = !prefState.editable;
+      document.getElementById('nav-edit-modal').classList.add('open');
+    }
+
+    function closeNavigatorModal() {
+      document.getElementById('nav-edit-modal').classList.remove('open');
+    }
+
+    async function saveNavigatorModal() {
+      const res = await fetch('/api/preferences/navigator', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ items: prefState.navigator }),
+      });
+      if (!res.ok) return;
+      closeNavigatorModal();
+      await loadApp();
+    }
+  </script>
 </body>
 </html>

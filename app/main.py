@@ -62,6 +62,7 @@ from app.db import (
     validate_mmex_ini_file,
 )
 from app.native_reports import build_visible_native_tree, render_native_report, render_transaction_details
+from app.preferences import load_preferences_payload, save_navigator_settings, save_preferences
 from app.oidc import OIDCError, OIDCService, is_oidc_enabled
 from app.report_engine import render_grm_report
 from app.settings import extract_saved_report_defaults, load_db_settings
@@ -389,6 +390,26 @@ def _open_user_db(request: Request):
     password = _get_password(request)
     with open_mmb_readonly(password) as conn:
         yield conn
+
+
+def _get_user_db_context(request: Request) -> Tuple[str, Optional[str], Optional[Path]]:
+    """Return (password, mmb_path, storage_dir) for authenticated user requests."""
+    if is_oidc_enabled():
+        user = _require_oidc_user(request)
+        storage_dir, active_mmb = _get_user_active_mmb(user)
+        token = request.cookies.get("mmex_session")
+        if not token or token not in USER_SESSIONS:
+            raise HTTPException(status_code=401, detail="Not authenticated")
+        uid, mmb_path, password, expiry = USER_SESSIONS[token]
+        if uid != user.id:
+            raise HTTPException(status_code=401, detail="Not authenticated")
+        if time.time() > expiry:
+            del USER_SESSIONS[token]
+            raise HTTPException(status_code=401, detail="Session expired")
+        USER_SESSIONS[token] = (uid, mmb_path, password, time.time() + SESSION_TTL_SECONDS)
+        return password, (mmb_path or active_mmb), storage_dir
+
+    return _get_password(request), None, None
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -1021,6 +1042,62 @@ def list_bank_accounts(request: Request):
 def get_dashboard(request: Request):
     with _open_user_db(request) as conn:
         return HTMLResponse(content=render_dashboard_html(conn))
+
+
+@app.get("/api/preferences")
+def get_preferences(request: Request):
+    _password, mmb_path, storage_dir = _get_user_db_context(request)
+    with _open_user_db(request) as conn:
+        return load_preferences_payload(conn, mmb_path=mmb_path, storage_dir=storage_dir)
+
+
+class PreferencesSaveRequest(BaseModel):
+    page: Optional[str] = None
+    values: Dict[str, Any] = Field(default_factory=dict)
+    confirm_purge_currency_history: bool = False
+
+
+@app.put("/api/preferences")
+def put_preferences(payload: PreferencesSaveRequest, request: Request):
+    password, mmb_path, storage_dir = _get_user_db_context(request)
+    try:
+        save_preferences(
+            password=password,
+            values=payload.values,
+            page=payload.page,
+            confirm_purge_currency_history=payload.confirm_purge_currency_history,
+            mmb_path=mmb_path,
+            storage_dir=storage_dir,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    with _open_user_db(request) as conn:
+        updated = load_preferences_payload(conn, mmb_path=mmb_path, storage_dir=storage_dir)
+    return {"status": "ok", "saved_page": payload.page, "preferences": updated}
+
+
+class NavigatorSaveRequest(BaseModel):
+    items: list[Dict[str, Any]] = Field(default_factory=list)
+
+
+@app.put("/api/preferences/navigator")
+def put_navigator_preferences(payload: NavigatorSaveRequest, request: Request):
+    password, mmb_path, storage_dir = _get_user_db_context(request)
+    try:
+        res = save_navigator_settings(
+            password=password,
+            items=payload.items,
+            mmb_path=mmb_path,
+            storage_dir=storage_dir,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return res
 
 
 @app.get("/api/accounts/{account_target}/transactions")

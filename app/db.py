@@ -272,3 +272,112 @@ def open_mmex_ini_readonly():
     finally:
         if os.path.exists(tmp_path):
             os.remove(tmp_path)
+
+
+def resolve_mmex_ini_target(storage_dir: Optional[Path] = None) -> Path:
+    """Return the target path for mmexini.db3 (for reading or auto-creating on save)."""
+    scoped = storage_dir or _request_storage_dir.get()
+    if scoped is not None:
+        return scoped.resolve() / INI_FILENAME
+    env_ini = os.getenv("MMEX_INI_PATH", "").strip()
+    if env_ini:
+        return Path(env_ini).expanduser().resolve()
+    return get_mmb_storage_dir() / INI_FILENAME
+
+
+def is_settings_writable(
+    mmb_path: Optional[str] = None,
+    storage_dir: Optional[Path] = None,
+) -> Tuple[bool, str]:
+    """Return (writable, reason) checking SETTINGS_EDIT_ENABLE and filesystem permissions."""
+    if os.getenv("SETTINGS_EDIT_ENABLE", "true").strip().lower() not in ("1", "true", "yes"):
+        return False, "Read-only mode (SETTINGS_EDIT_ENABLE=false)."
+    resolved_mmb = mmb_path if mmb_path is not None else get_active_mmb_path()
+    if not resolved_mmb or not os.path.exists(resolved_mmb):
+        return False, "No active database found."
+    mmb_file = Path(resolved_mmb).resolve()
+    if not (os.access(mmb_file, os.W_OK) and os.access(mmb_file.parent, os.W_OK)):
+        return False, "Database folder or file is mounted read-only."
+    ini_target = resolve_mmex_ini_target(storage_dir=storage_dir)
+    if ini_target.exists():
+        if not (os.access(ini_target, os.W_OK) and os.access(ini_target.parent, os.W_OK)):
+            return False, "Settings database (mmexini.db3) is mounted read-only."
+    elif not os.access(ini_target.parent, os.W_OK):
+        return False, "Settings folder is mounted read-only."
+    return True, ""
+
+
+@contextmanager
+def open_mmb_readwrite(password: str, mmb_path: Optional[str] = None):
+    """Open the active .mmb/.emb file directly for transactional settings writes."""
+    resolved_mmb = mmb_path if mmb_path is not None else get_active_mmb_path()
+    if not resolved_mmb or not os.path.exists(resolved_mmb):
+        raise FileNotFoundError(f"Database not found at {resolved_mmb}")
+
+    conn = None
+    try:
+        if not is_mmb_encrypted(resolved_mmb):
+            if password:
+                raise ValueError("Database is not encrypted; leave password empty.")
+            conn = sqlite3.connect(resolved_mmb, timeout=10.0)
+            conn.row_factory = sqlite3.Row
+            conn.execute("SELECT count(*) FROM sqlite_master;").fetchone()
+        else:
+            if not password:
+                raise ValueError("Database password is required.")
+            escaped_pw = _escape_pragma(password)
+            for compat in (4, 3):
+                conn = sqlcipher.connect(resolved_mmb, timeout=10.0)
+                conn.row_factory = sqlcipher.Row
+                cur = conn.cursor()
+                cur.execute(f"PRAGMA key = '{escaped_pw}';")
+                if compat == 3:
+                    cur.execute("PRAGMA cipher_compatibility = 3;")
+                try:
+                    cur.execute("SELECT count(*) FROM sqlite_master;")
+                    cur.fetchone()
+                    break
+                except sqlcipher.DatabaseError:
+                    conn.close()
+                    conn = None
+            if conn is None:
+                raise ValueError("Invalid database password or unsupported SQLCipher format.")
+
+        conn.execute("BEGIN IMMEDIATE;")
+        try:
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+    finally:
+        if conn:
+            conn.close()
+
+
+@contextmanager
+def open_mmex_ini_readwrite(storage_dir: Optional[Path] = None):
+    """Open or auto-create mmexini.db3 with MMEX SETTING_V1 schema for transactional writes."""
+    ini_target = resolve_mmex_ini_target(storage_dir=storage_dir)
+    ini_target.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(ini_target), timeout=10.0)
+    conn.row_factory = sqlite3.Row
+    try:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS SETTING_V1 (
+                SETTINGID integer primary key,
+                SETTINGNAME TEXT COLLATE NOCASE NOT NULL UNIQUE,
+                SETTINGVALUE TEXT
+            );
+            """
+        )
+        conn.execute("BEGIN IMMEDIATE;")
+        try:
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+    finally:
+        conn.close()

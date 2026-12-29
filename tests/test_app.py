@@ -2971,5 +2971,153 @@ def test_encrypted_and_unencrypted_databases(tmp_path, monkeypatch):
                 proc.kill()
 
 
+def test_preferences_modal_read_write_and_formats(tmp_path, monkeypatch):
+    """Verify 8-tab MMEX Options API + UI write-back to INFOTABLE_V1 and auto-created mmexini.db3."""
+    import os
+    import shutil
+    import socket
+    import sqlite3
+    import subprocess
+    import sys
+    import urllib.request
+    from playwright.sync_api import sync_playwright
+    from sqlcipher3 import dbapi2 as sqlcipher
+    from app.db import set_active_mmb_path
+
+    # 1. Create encrypted DB without mmexini.db3 initially
+    enc_mmb = tmp_path / "prefs_enc.mmb"
+    create_sample_db(str(enc_mmb), "prefpass", compat=4, force=True)
+
+    # Also create an unencrypted DB to verify write-back on both
+    plain_mmb = tmp_path / "prefs_plain.mmb"
+    sc = sqlcipher.connect(str(enc_mmb))
+    sc.execute("PRAGMA key = 'prefpass';")
+    sc.execute(f"ATTACH DATABASE '{plain_mmb}' AS plaintext KEY '';")
+    sc.execute("SELECT sqlcipher_export('plaintext');")
+    sc.execute("DETACH DATABASE plaintext;")
+    sc.close()
+
+    monkeypatch.setenv("MMB_PATH", str(enc_mmb))
+    monkeypatch.delenv("MMEX_INI_PATH", raising=False)
+    set_active_mmb_path(str(enc_mmb))
+    client = TestClient(app)
+    assert client.get("/api/preferences").status_code == 401
+    assert client.post("/api/login", json={"password": "prefpass"}).status_code == 200
+
+    prefs = client.get("/api/preferences").json()
+    assert prefs["editable"] is True
+    assert prefs["ini_exists"] is False
+    assert "general" in prefs["values"] and "other" in prefs["values"]
+
+    # 2. [Apply] on Dashboard tab -> auto-creates mmexini.db3 with TRUE/FALSE strings
+    dash_vals = dict(prefs["values"]["dashboard"])
+    dash_vals["homepage_incexp_range"] = 16
+    dash_vals["homepage_incexp_days"] = 21
+    dash_vals["show_reconciled_in_home_page"] = False
+    r_apply = client.put("/api/preferences", json={"page": "dashboard", "values": {"dashboard": dash_vals}})
+    assert r_apply.status_code == 200
+    ini_path = tmp_path / "mmexini.db3"
+    assert ini_path.is_file()
+
+    ic = sqlite3.connect(str(ini_path))
+    row = ic.execute("SELECT SETTINGVALUE FROM SETTING_V1 WHERE SETTINGNAME = 'SHOW_RECONCILED_IN_HOME_PAGE'").fetchone()
+    assert row and row[0] == "FALSE"
+    ic.close()
+
+    # 3. [OK] all tabs with Transaction Colors ("R,G,B") & General username
+    all_vals = r_apply.json()["preferences"]["values"]
+    all_vals["general"]["username"] = "Updated Household"
+    all_vals["transactions"]["user_colors"][0] = "#112233"
+    r_ok = client.put("/api/preferences", json={"page": None, "values": all_vals})
+    assert r_ok.status_code == 200
+
+    sc2 = sqlcipher.connect(str(enc_mmb))
+    sc2.execute("PRAGMA key = 'prefpass';")
+    u_row = sc2.execute("SELECT INFOVALUE FROM INFOTABLE_V1 WHERE INFONAME = 'USERNAME'").fetchone()
+    c_row = sc2.execute("SELECT INFOVALUE FROM INFOTABLE_V1 WHERE INFONAME = 'USER_COLOR1'").fetchone()
+    sc2.close()
+    assert u_row[0] == "Updated Household"
+    assert c_row[0] == "17,34,51"
+
+    # 4. Navigator save endpoint
+    nav_items = prefs["navigator"]
+    nav_items[0]["name"] = "My Home"
+    r_nav = client.put("/api/preferences/navigator", json={"items": nav_items})
+    assert r_nav.status_code == 200
+    assert r_nav.json()["navigator"][0]["name"] == "My Home"
+
+    # 5. SETTINGS_EDIT_ENABLE=false forces read-only (403 on PUT)
+    monkeypatch.setenv("SETTINGS_EDIT_ENABLE", "false")
+    ro_prefs = client.get("/api/preferences").json()
+    assert ro_prefs["editable"] is False
+    assert client.put("/api/preferences", json={"page": "dashboard", "values": {"dashboard": dash_vals}}).status_code == 403
+    monkeypatch.setenv("SETTINGS_EDIT_ENABLE", "true")
+
+    # 6. Unencrypted DB preferences write-back
+    monkeypatch.setenv("MMB_PATH", str(plain_mmb))
+    set_active_mmb_path(str(plain_mmb))
+    p_client = TestClient(app)
+    assert p_client.post("/api/login", json={"password": ""}).status_code == 200
+    p_vals = p_client.get("/api/preferences").json()["values"]
+    p_vals["general"]["username"] = "Plain Household"
+    assert p_client.put("/api/preferences", json={"page": "general", "values": {"general": p_vals["general"]}}).status_code == 200
+    pc = sqlite3.connect(str(plain_mmb))
+    assert pc.execute("SELECT INFOVALUE FROM INFOTABLE_V1 WHERE INFONAME = 'USERNAME'").fetchone()[0] == "Plain Household"
+    pc.close()
+
+    # 7. Playwright UI test: open Gear modal, visit all 8 tabs, Apply & OK
+    exec_path = next(
+        (shutil.which(b) for b in ("google-chrome", "chromium", "chromium-browser") if shutil.which(b)),
+        None,
+    )
+    if exec_path:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.bind(("127.0.0.1", 0))
+            port = int(s.getsockname()[1])
+        env = os.environ.copy()
+        env["MMB_PATH"] = str(enc_mmb)
+        env["WEBDAV_ENABLE"] = "false"
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(port), "--log-level", "warning"],
+            cwd=str(Path(__file__).resolve().parent.parent),
+            env=env,
+        )
+        base_url = f"http://127.0.0.1:{port}"
+        try:
+            for _ in range(50):
+                try:
+                    if urllib.request.urlopen(f"{base_url}/api/status", timeout=1).status == 200:
+                        break
+                except Exception:
+                    import time as _time
+                    _time.sleep(0.15)
+            with sync_playwright() as pw:
+                browser = pw.chromium.launch(headless=True, executable_path=exec_path)
+                page = browser.new_page(viewport={"width": 1280, "height": 840})
+                page.goto(base_url, wait_until="networkidle")
+                page.fill("#db-password", "prefpass")
+                page.click("#unlock-submit-btn")
+                page.wait_for_selector("#settings-btn", state="visible")
+                page.click("#settings-btn")
+                page.wait_for_selector("#pref-modal.open", state="visible")
+                for tab in ("view", "dashboard", "transactions", "attachments", "network", "pocketbase", "other", "general"):
+                    page.click(f"#pref-nav .pref-nav-btn[data-tab='{tab}']")
+                    assert page.is_visible(f"#pref-tab-{tab}.active")
+                page.fill("#pref-gen-username", "Browser Household")
+                page.click("#pref-apply-btn")
+                page.wait_for_selector("#pref-msg-banner", state="visible")
+                assert "General page has been saved." in page.inner_text("#pref-msg-banner")
+                page.click("#pref-ok-btn")
+                page.wait_for_selector("#pref-modal.open", state="hidden")
+                assert "Browser Household" in page.inner_text("#db-username")
+                browser.close()
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+
+
 
 
