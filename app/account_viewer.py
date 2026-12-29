@@ -488,8 +488,11 @@ def get_bank_accounts_payload(conn) -> Dict[str, Any]:
         if sec["active"] and has_content:
             visible_sections.append(sec_obj)
 
-    # Resolve NAV_ENTRY_SCHEDULED_TRANSACTIONS (id=10 in mmNavigatorList.h)
+    # Resolve NAV_ENTRY_DASHBOARD (id=8) & NAV_ENTRY_SCHEDULED_TRANSACTIONS (id=10) in mmNavigatorList.h
     info_upper = {k.upper(): v for k, v in (infotable or {}).items()}
+    dash_name = "Dashboard"
+    dash_active = True
+    dash_seq_no = 0
     sched_name = "Scheduled Transactions"
     sched_active = True
     raw_nav = info_upper.get("NAVIGATOR_SETTINGS")
@@ -499,13 +502,23 @@ def get_bank_accounts_payload(conn) -> Dict[str, Any]:
             items = doc.get("data") if isinstance(doc, dict) else None
             if isinstance(items, list):
                 for entry in items:
-                    if isinstance(entry, dict) and entry.get("id") == 10:
+                    if not isinstance(entry, dict):
+                        continue
+                    eid = entry.get("id")
+                    if eid == 8:
+                        ov_name = str(entry.get("name") or "").strip()
+                        if ov_name:
+                            dash_name = ov_name
+                        if isinstance(entry.get("active"), bool):
+                            dash_active = entry["active"]
+                        if isinstance(entry.get("seq_no"), int):
+                            dash_seq_no = entry["seq_no"]
+                    elif eid == 10:
                         ov_name = str(entry.get("name") or "").strip()
                         if ov_name:
                             sched_name = ov_name
                         if isinstance(entry.get("active"), bool):
                             sched_active = entry["active"]
-                        break
         except (json.JSONDecodeError, TypeError):
             pass
 
@@ -515,6 +528,13 @@ def get_bank_accounts_payload(conn) -> Dict[str, Any]:
         sched_count = int(cur.fetchone()[0] or 0)
 
     return {
+        "dashboard": {
+            "id": "dashboard",
+            "name": dash_name,
+            "icon": "/static/icons/NAV_HOME.svg",
+            "active": dash_active,
+            "seq_no": dash_seq_no,
+        },
         "scheduled": {
             "id": "scheduled",
             "name": sched_name,

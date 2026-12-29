@@ -2685,4 +2685,104 @@ def test_desktop_audit_p0_fixes_and_modal_enhancements(auth_client):
     assert "2999-12-31" in auth_client.get("/").text
 
 
+def test_dashboard_endpoint_and_settings(auth_client, sample_mmb):
+    """Verify MMEX-aligned Dashboard rendering, navigator settings, and DB-driven options."""
+    # 1. Unauthenticated /api/dashboard must fail closed
+    unauth = TestClient(app)
+    assert unauth.get("/api/dashboard").status_code == 401
+
+    # 2. /api/bank-accounts includes Dashboard navigator metadata
+    bank_payload = auth_client.get("/api/bank-accounts").json()
+    dash_meta = bank_payload["dashboard"]
+    assert dash_meta["id"] == "dashboard"
+    assert dash_meta["name"] == "Dashboard"
+    assert dash_meta["icon"] == "/static/icons/NAV_HOME.svg"
+    assert dash_meta["active"] is True
+
+    # 3. Default Dashboard HTML contains all core widgets & MMEX layout
+    dash_resp = auth_client.get("/api/dashboard")
+    assert dash_resp.status_code == 200
+    dash_html = dash_resp.text
+    assert "Total Net Worth" in dash_html
+    assert "Reconciled:" in dash_html
+    assert "Stock:" in dash_html
+    assert "Balance:" in dash_html
+    assert "Bank Accounts" in dash_html
+    assert "acct:" in dash_html
+    assert "stock:" in dash_html
+    assert "Income vs. Expenses: Current Month" in dash_html
+    assert "ApexCharts" in dash_html
+    assert "Transaction Statistics" in dash_html
+    assert "Total Transactions:" in dash_html
+    # Only 1 currency used by open accounts in sample_mmb -> hidden per htmlWidgetCurrency
+    assert "Currency Exchange Rates" not in dash_html
+
+    # 4. Frontend wires Dashboard landing page & postMessage link routing
+    idx_html = auth_client.get("/").text
+    assert "selectDashboardView" in idx_html
+    assert "mmex-dashboard-nav" in idx_html
+    assert "NAV_HOME.svg" in idx_html
+
+    # 5. DB-driven Dashboard customization (range=16 Last N Days, show_reconciled=0, toggles, NAVIGATOR_SETTINGS)
+    from sqlcipher3 import dbapi2 as sqlcipher
+
+    c = sqlcipher.connect(str(sample_mmb))
+    c.execute("PRAGMA key = 'demo1234';")
+    c.execute(
+        "INSERT OR REPLACE INTO INFOTABLE_V1 (INFONAME, INFOVALUE) VALUES ('HOMEPAGE_INCEXP_RANGE', '16')"
+    )
+    c.execute(
+        "INSERT OR REPLACE INTO INFOTABLE_V1 (INFONAME, INFOVALUE) VALUES ('HOMEPAGE_INCEXP_DAYS', '7')"
+    )
+    c.execute(
+        "INSERT OR REPLACE INTO INFOTABLE_V1 (INFONAME, INFOVALUE) VALUES ('HOME_PAGE_STATUS', '{\"ACCOUNTS_INFO\": false}')"
+    )
+    c.execute(
+        "INSERT OR REPLACE INTO SETTING_V1 (SETTINGNAME, SETTINGVALUE) VALUES ('SHOW_RECONCILED_IN_HOME_PAGE', '0')"
+    )
+    c.execute(
+        "INSERT OR REPLACE INTO SETTING_V1 (SETTINGNAME, SETTINGVALUE) VALUES ('IGNORE_FUTURE_TRANSACTIONS_HOMEPAGE', '0')"
+    )
+    c.execute(
+        "INSERT OR REPLACE INTO INFOTABLE_V1 (INFONAME, INFOVALUE) VALUES ('NAVIGATOR_SETTINGS', '{\"data\":[{\"id\":8,\"name\":\"Home Overview\",\"seq_no\":0,\"active\":false}]}')"
+    )
+    c.commit()
+    c.close()
+
+    # Check updated /api/bank-accounts navigator override
+    bank_ov = auth_client.get("/api/bank-accounts").json()["dashboard"]
+    assert bank_ov["name"] == "Home Overview"
+    assert bank_ov["active"] is False
+
+    # Check updated /api/dashboard settings
+    dash_ov = auth_client.get("/api/dashboard").text
+    assert "Income vs. Expenses: Last 7 Days" in dash_ov
+    assert "Accounts: <span class='money'>" in dash_ov
+    assert "<th class='text-right'>Reconciled</th>" not in dash_ov
+    assert '{"ACCOUNTS_INFO": false}' in dash_ov
+
+    # 6. Upcoming Transactions: TRANSDATE -> pay_days (class='danger' + delay), NEXTOCCURRENCEDATE -> due_days (overdue)
+    from datetime import date, timedelta
+    past_3 = (date.today() - timedelta(days=3)).isoformat()
+    past_1 = (date.today() - timedelta(days=1)).isoformat()
+    future_5 = (date.today() + timedelta(days=5)).isoformat()
+    c2 = sqlcipher.connect(str(sample_mmb))
+    c2.execute("PRAGMA key = 'demo1234';")
+    c2.execute(
+        "UPDATE BILLSDEPOSITS_V1 SET TRANSDATE = ?, NEXTOCCURRENCEDATE = ? WHERE BDID = (SELECT MIN(BDID) FROM BILLSDEPOSITS_V1)",
+        (past_3, past_1),
+    )
+    c2.execute(
+        "UPDATE BILLSDEPOSITS_V1 SET TRANSDATE = ?, NEXTOCCURRENCEDATE = ? WHERE BDID = (SELECT MAX(BDID) FROM BILLSDEPOSITS_V1)",
+        (past_1, future_5),
+    )
+    c2.commit()
+    c2.close()
+    dash_sched = auth_client.get("/api/dashboard").text
+    assert "<tr class='danger'>" in dash_sched
+    assert "*1 day overdue" in dash_sched
+    assert "*1 day delay" in dash_sched
+
+
+
 

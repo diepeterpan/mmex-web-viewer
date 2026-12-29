@@ -25,6 +25,7 @@ from app.account_viewer import (
     get_stock_holdings,
     get_transaction_detail,
 )
+from app.dashboard import render_dashboard_html
 from app.auth_store import (
     AUTH_COOKIE_NAME,
     AuthUser,
@@ -1002,6 +1003,12 @@ def get_date_ranges(request: Request):
 def list_bank_accounts(request: Request):
     with _open_user_db(request) as conn:
         return get_bank_accounts_payload(conn)
+
+
+@app.get("/api/dashboard", response_class=HTMLResponse)
+def get_dashboard(request: Request):
+    with _open_user_db(request) as conn:
+        return HTMLResponse(content=render_dashboard_html(conn))
 
 
 @app.get("/api/accounts/{account_target}/transactions")

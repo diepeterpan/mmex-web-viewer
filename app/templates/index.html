@@ -1564,6 +1564,9 @@
 
     function showWelcomeFrame() {
       hideContentVeil();
+      activeReportBaseUrl = null;
+      activeReportParams = [];
+      showReportPane();
       const frame = document.getElementById('report-frame');
       frame.removeAttribute('src');
       frame.srcdoc = `<!DOCTYPE html><html><head><link rel="stylesheet" href="/static/master.css"></head>
@@ -1575,6 +1578,52 @@
           </div>
         </body></html>`;
     }
+
+    function selectDashboardView() {
+      activeReportBaseUrl = null;
+      activeReportKey = 'dashboard';
+      activeReportParams = [];
+      updateToolbarVisibility([]);
+      showReportPane();
+      const frame = document.getElementById('report-frame');
+      frame.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-popups');
+      frame.removeAttribute('srcdoc');
+      frame.onload = () => hideContentVeil();
+      frame.onerror = () => hideContentVeil();
+      showContentVeil('Loading dashboard...', 150);
+      frame.src = '/api/dashboard';
+      clearSidebarActive();
+      const dashBtn = document.getElementById('nav-dashboard-btn');
+      if (dashBtn) dashBtn.classList.add('active');
+    }
+
+    window.addEventListener('message', (ev) => {
+      if (!ev.data || ev.data.type !== 'mmex-dashboard-nav') return;
+      const href = String(ev.data.href || '');
+      if (href.startsWith('acct:')) {
+        const acctId = href.slice(5);
+        clearSidebarActive();
+        const btn = document.querySelector(`#sidebar .nav-item[data-acct-id="${CSS.escape(acctId)}"]`);
+        if (btn) btn.classList.add('active');
+        selectAccountView(acctId, {});
+      } else if (href.startsWith('stock:')) {
+        const stockId = href.slice(6);
+        clearSidebarActive();
+        const btn = document.querySelector(`#sidebar .nav-item[data-stock-id="${CSS.escape(stockId)}"]`);
+        if (btn) btn.classList.add('active');
+        selectStockView(Number(stockId) || null, btn ? btn.textContent : 'Stock Portfolios');
+      } else if (href.startsWith('assets:')) {
+        clearSidebarActive();
+        const btn = document.querySelector('#sidebar [data-panel="assets"]');
+        if (btn) btn.classList.add('active');
+        selectAssetView('Assets');
+      } else if (href.startsWith('billsdeposits:')) {
+        clearSidebarActive();
+        const btn = document.getElementById('nav-scheduled-btn');
+        if (btn) btn.classList.add('active');
+        selectScheduledView(btn ? btn.dataset.title || 'Scheduled Transactions' : 'Scheduled Transactions');
+      }
+    });
 
     async function loadApp() {
       const res = await fetch('/api/reports');
@@ -1622,17 +1671,39 @@
       controls.appendChild(toggleBtn);
       sidebar.appendChild(controls);
 
-      // 0. Scheduled Transactions + Account Viewer sections above Reports (mirrors MMEX Desktop)
+      let dashboardActive = false;
+      // 0. Dashboard + Scheduled Transactions + Account Viewer sections above Reports (mirrors MMEX Desktop)
       try {
         const bankRes = await fetch('/api/bank-accounts');
         if (bankRes.ok) {
           const bankData = await bankRes.json();
           initAccountLookups(bankData.lookups || {});
+          const dashMeta = bankData.dashboard;
+          if (dashMeta && dashMeta.active !== false) {
+            dashboardActive = true;
+            const dashBtn = document.createElement('button');
+            dashBtn.id = 'nav-dashboard-btn';
+            dashBtn.className = 'nav-item';
+            dashBtn.style.marginBottom = '4px';
+            dashBtn.dataset.search = (dashMeta.name || 'Dashboard').toLowerCase();
+            dashBtn.appendChild(createChevronSpacer());
+            dashBtn.appendChild(createIconImg(dashMeta.icon || '/static/icons/NAV_HOME.svg'));
+            const dashSpan = document.createElement('span');
+            dashSpan.textContent = dashMeta.name || 'Dashboard';
+            dashBtn.appendChild(dashSpan);
+            dashBtn.onclick = () => {
+              selectDashboardView();
+              document.getElementById('sidebar').classList.remove('open');
+            };
+            sidebar.appendChild(dashBtn);
+          }
           const schedMeta = bankData.scheduled;
           if (schedMeta && schedMeta.active !== false) {
             const schedBtn = document.createElement('button');
+            schedBtn.id = 'nav-scheduled-btn';
             schedBtn.className = 'nav-item';
             schedBtn.style.marginBottom = '4px';
+            schedBtn.dataset.title = schedMeta.name || 'Scheduled Transactions';
             schedBtn.dataset.search = (schedMeta.name || 'Scheduled Transactions').toLowerCase();
             schedBtn.appendChild(createChevronSpacer());
             schedBtn.appendChild(createIconImg(schedMeta.icon || '/static/icons/RECURRING.svg'));
@@ -1667,6 +1738,9 @@
             );
             const sum = secRoot.querySelector('summary');
             const labelSpan = sum.querySelectorAll('span')[1];
+            if (sec.panel === 'assets') {
+              sum.dataset.panel = 'assets';
+            }
             if (labelSpan) {
               labelSpan.className = 'summary-link';
               labelSpan.title = `View ${sec.name}`;
@@ -1728,6 +1802,11 @@
               } else {
                 const btn = document.createElement('button');
                 btn.className = 'nav-item';
+                if (acc.panel === 'stocks') {
+                  btn.dataset.stockId = String(acc.id);
+                } else {
+                  btn.dataset.acctId = String(acc.id);
+                }
                 btn.dataset.search = `${sec.name} ${acc.name}`.toLowerCase();
                 btn.appendChild(createChevronSpacer());
                 btn.appendChild(createIconImg(acc.icon));
@@ -1871,11 +1950,19 @@
       });
       sidebar.appendChild(grmRoot);
 
-      showWelcomeFrame();
+      if (dashboardActive) {
+        selectDashboardView();
+      } else {
+        showWelcomeFrame();
+      }
     }
 
     function filterSidebar(query) {
       const q = (query || '').trim().toLowerCase();
+      document.querySelectorAll('#sidebar > .nav-item').forEach(btn => {
+        const match = !q || (btn.dataset.search || '').includes(q);
+        btn.style.display = match ? 'flex' : 'none';
+      });
       document.querySelectorAll('#sidebar details.tree-root').forEach(rootDet => {
         let rootHasMatch = false;
 

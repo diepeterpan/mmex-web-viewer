@@ -240,7 +240,7 @@ def capture_web_compare(db_path: Path, password: str, ini_path: Path | None, out
 
             # Pre-compute total Web screenshots for 1/N progress feedback
             plan_file = out_dir / "desktop_plan.tsv"
-            web_total = 0
+            web_total = 1
             if plan_file.is_file():
                 for pln in plan_file.read_text(encoding="utf-8").splitlines():
                     p = pln.split("\t")
@@ -257,6 +257,10 @@ def capture_web_compare(db_path: Path, password: str, ini_path: Path | None, out
                 print(f"[Web {n}{total_part}] {label} ({web_name})", flush=True)
                 page.screenshot(path=str(out_dir / web_name))
                 captured.append((label, stem))
+
+            # 0. Dashboard landing view
+            page.wait_for_timeout(600)
+            snap("00-dashboard.png", "Dashboard")
 
             # 1. Scheduled Transactions + modal
             sched = page.locator("#sidebar .nav-item", has_text="Scheduled Transactions").first

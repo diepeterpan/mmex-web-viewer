@@ -47,6 +47,7 @@ def sync_assets(output_dir: Path, tag: Optional[str] = None) -> Dict[str, Any]:
 
     downloads = {
         "master.css": f"https://raw.githubusercontent.com/moneymanagerex/themes/{themes_sha}/system-themes/default/master.css",
+        "icons/NAV_HOME.svg": f"https://raw.githubusercontent.com/moneymanagerex/themes/{themes_sha}/system-themes/default/light/navigation/NAV_HOME.svg",
         "icons/PIE_CHART.svg": f"https://raw.githubusercontent.com/moneymanagerex/themes/{themes_sha}/system-themes/default/light/navigation/PIE_CHART.svg",
         "icons/NAV_GRM.svg": f"https://raw.githubusercontent.com/moneymanagerex/themes/{themes_sha}/system-themes/default/light/navigation/NAV_GRM.svg",
         "icons/SAVINGS_NORMAL.svg": f"https://raw.githubusercontent.com/moneymanagerex/themes/{themes_sha}/system-themes/default/light/navigation/SAVINGS_NORMAL.svg",
