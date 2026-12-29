@@ -6,6 +6,7 @@ import json
 import os
 import sqlite3
 import sys
+import zipfile
 from datetime import date, timedelta
 from pathlib import Path
 from sqlcipher3 import dbapi2 as sqlcipher
@@ -198,6 +199,13 @@ CREATE TABLE FIELDVALUE_V1 (
     CONTENT TEXT
 );
 
+CREATE TABLE CUSTOMFIELDDATA_V1 (
+    FIELDATADID integer not null primary key,
+    FIELDID integer not null,
+    REFID integer not null,
+    CONTENT TEXT
+);
+
 CREATE TABLE STOCK_V1 (
     STOCKID integer primary key,
     HELDAT integer,
@@ -251,6 +259,57 @@ CREATE TABLE ASSETS_V1 (
     ASSETTYPE TEXT
 );
 """
+
+
+def import_grm_file(conn, grm_path: Path, group_name: str = "") -> int:
+    """Import an MMEX-exported .grm/.zip report mirroring GeneralReportManager::importReport() & openZipFile()."""
+    sql_content = ""
+    lua_content = ""
+    htt_content = ""
+    txt_parts: list[str] = []
+
+    with zipfile.ZipFile(grm_path, "r") as zf:
+        for info in zf.infolist():
+            if info.is_dir():
+                continue
+            name_lower = info.filename.lower()
+            text = zf.read(info).decode("utf-8", errors="replace")
+            if name_lower.endswith(".sql"):
+                sql_content = text
+            elif name_lower.endswith(".lua"):
+                lua_content = text
+            elif name_lower.endswith((".txt", ".html")):
+                txt_parts.append(text)
+            elif name_lower.endswith(".htt"):
+                htt_content += text
+
+    report_name = Path(grm_path).stem
+    description = "".join(txt_parts).strip() or "New Report"
+    cur = conn.cursor()
+    cur.execute("SELECT REPORTID FROM REPORT_V1 WHERE REPORTNAME = ? LIMIT 1", (report_name,))
+    row = cur.fetchone()
+    if row is not None:
+        rid = int(row[0])
+        cur.execute(
+            """
+            UPDATE REPORT_V1
+            SET GROUPNAME = ?, ACTIVE = 1, SQLCONTENT = ?, LUACONTENT = ?,
+                TEMPLATECONTENT = ?, DESCRIPTION = ?
+            WHERE REPORTID = ?
+            """,
+            (group_name, sql_content, lua_content, htt_content, description, rid),
+        )
+        return rid
+
+    cur.execute(
+        """
+        INSERT INTO REPORT_V1 (
+            REPORTNAME, GROUPNAME, ACTIVE, SQLCONTENT, LUACONTENT, TEMPLATECONTENT, DESCRIPTION
+        ) VALUES (?, ?, 1, ?, ?, ?, ?)
+        """,
+        (report_name, group_name, sql_content, lua_content, htt_content, description),
+    )
+    return int(cur.lastrowid)
 
 
 def create_sample_db(output_path: str, password: str, compat: int = 4, force: bool = False) -> None:
@@ -323,6 +382,15 @@ def create_sample_db(output_path: str, password: str, compat: int = 4, force: bo
             (7, "Rent", 1, 6),
             (8, "Utilities", 1, 6),
             (9, "Transfer", 1, -1),
+            (16, "Fixed", 1, -1),
+            (17, "Variable", 1, -1),
+            (20, "Internet & Fibre", 1, 16),
+            (21, "Insurance", 1, 16),
+            (22, "Rates & Levies", 1, 16),
+            (23, "Electricity", 1, 17),
+            (24, "Fuel", 1, 17),
+            (25, "Dining Out", 1, 17),
+            (35, "Excluded Fixed", 1, 16),
         ]
         cur.executemany(
             "INSERT INTO CATEGORY_V1 (CATEGID, CATEGNAME, ACTIVE, PARENTID) VALUES (?, ?, ?, ?)",
@@ -455,6 +523,75 @@ def create_sample_db(output_path: str, password: str, compat: int = 4, force: bo
                 (2, 1, rent_tids[-1], "LEASE-1001"),
                 (3, 2, 2, "APT-2026-LEASE"),
             ],
+        )
+
+        # Sample Fixed (parentid=16) & Variable (parentid=17) transactions + CUSTOMFIELDDATA_V1
+        # for the exported "Fixed vs Variable Trends.grm" report (months 2..7 ago).
+        fv_tid = 5000
+        fv_cf_id = 1
+        fv_split_id = 100
+        fv_txns = []
+        fv_splits = []
+        fv_custom_fields = []
+        for m_off in range(7, 1, -1):
+            d_str = _months_ago(today, m_off, 15)
+            ym_label = d_str[:7]
+            fv_txns.append((fv_tid, 1, -1, 4, "Withdrawal", 79.00, "R", "Fibre internet", 20, d_str, 79.00, f"FX-{m_off}A", -1, ""))
+            fv_custom_fields.append((fv_cf_id, 1, fv_tid, ym_label))
+            fv_tid += 1
+            fv_cf_id += 1
+
+            fv_txns.append((fv_tid, 1, -1, 2, "Withdrawal", 145.00 + (m_off % 2) * 10.0, "R", "Home insurance", 21, d_str, 145.00 + (m_off % 2) * 10.0, f"FX-{m_off}B", -1, ""))
+            fv_custom_fields.append((fv_cf_id, 1, fv_tid, ym_label))
+            fv_tid += 1
+            fv_cf_id += 1
+
+            elec_amt = 110.00 + m_off * 12.0
+            fv_txns.append((fv_tid, 1, -1, 4, "Withdrawal", elec_amt, "R", "Monthly electricity", 23, d_str, elec_amt, f"VR-{m_off}A", -1, ""))
+            fv_custom_fields.append((fv_cf_id, 1, fv_tid, ym_label))
+            fv_tid += 1
+            fv_cf_id += 1
+
+            fuel_amt = 85.00 + (m_off % 3) * 15.0
+            fv_txns.append((fv_tid, 1, -1, 5, "Withdrawal", fuel_amt, "R", "Fuel fill-up", 24, d_str, fuel_amt, f"VR-{m_off}B", -1, ""))
+            fv_custom_fields.append((fv_cf_id, 1, fv_tid, ym_label))
+            fv_tid += 1
+            fv_cf_id += 1
+
+            fv_txns.append((fv_tid, 1, -1, 3, "Withdrawal", 130.00, "R", "Rates & dining split", -1, d_str, 130.00, f"SP-{m_off}", -1, ""))
+            fv_splits.append((fv_split_id, fv_tid, 22, 90.00, "Rates portion"))
+            fv_splits.append((fv_split_id + 1, fv_tid, 25, 40.00, "Dining portion"))
+            fv_custom_fields.append((fv_cf_id, 1, fv_tid, ym_label))
+            fv_tid += 1
+            fv_split_id += 2
+            fv_cf_id += 1
+
+        d_ref = _months_ago(today, 3, 20)
+        fv_txns.append((fv_tid, 1, -1, 2, "Deposit", 25.00, "R", "Insurance rebate", 21, d_ref, 25.00, "REB-01", -1, ""))
+        fv_custom_fields.append((fv_cf_id, 1, fv_tid, d_ref[:7]))
+        fv_tid += 1
+        fv_cf_id += 1
+
+        fv_txns.append((fv_tid, 1, -1, 4, "Withdrawal", 50.00, "R", "Excluded category item", 35, d_ref, 50.00, "EXC-01", -1, ""))
+        fv_custom_fields.append((fv_cf_id, 1, fv_tid, d_ref[:7]))
+
+        cur.executemany(
+            """
+            INSERT INTO CHECKINGACCOUNT_V1 (
+                TRANSID, ACCOUNTID, TOACCOUNTID, PAYEEID, TRANSCODE,
+                TRANSAMOUNT, STATUS, NOTES, CATEGID, TRANSDATE, TOTRANSAMOUNT,
+                TRANSACTIONNUMBER, COLOR, DELETEDTIME
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            fv_txns,
+        )
+        cur.executemany(
+            "INSERT INTO SPLITTRANSACTIONS_V1 (SPLITTRANSID, TRANSID, CATEGID, SPLITTRANSAMOUNT, NOTES) VALUES (?, ?, ?, ?, ?)",
+            fv_splits,
+        )
+        cur.executemany(
+            "INSERT INTO CUSTOMFIELDDATA_V1 (FIELDATADID, FIELDID, REFID, CONTENT) VALUES (?, ?, ?, ?)",
+            fv_custom_fields,
         )
 
         # Sample Loan, Investment (Stock + Cash Ledger + Trades), Shares, and Assets data
@@ -1034,6 +1171,11 @@ def create_sample_db(output_path: str, password: str, compat: int = 4, force: bo
             """,
             reports,
         )
+
+        # Import official MMEX-exported .grm package(s) mirroring GeneralReportManager::importReport()
+        grm_file = Path(__file__).resolve().parent / "sample_reports" / "Fixed vs Variable Trends.grm"
+        if grm_file.is_file():
+            import_grm_file(conn, grm_file, group_name="Spending Analysis")
 
         # INFOTABLE_V1: User-customizable MMEX database settings
         cur.executemany(

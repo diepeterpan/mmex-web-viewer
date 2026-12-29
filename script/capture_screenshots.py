@@ -201,6 +201,13 @@ def capture_screenshots(output_dir: Path) -> None:
                 frame.locator("table").first.wait_for(state="visible", timeout=15000)
                 page.wait_for_timeout(200)
                 page.screenshot(path=str(output_dir / "07-custom-grm-report.png"))
+
+                # 11. Exported Custom GRM Report with Google Charts (Fixed vs Variable Trends)
+                page.locator("#sidebar button.nav-item", has_text="Fixed vs Variable Trends").click()
+                _wait_for_veil_clear(page)
+                frame.locator("#chart0 svg").first.wait_for(state="visible", timeout=15000)
+                page.wait_for_timeout(300)
+                page.screenshot(path=str(output_dir / "11-custom-grm-charts.png"))
                 context.close()
 
                 # 8. iPad Portrait Responsive View (820x1180)
@@ -280,7 +287,7 @@ def capture_screenshots(output_dir: Path) -> None:
             except subprocess.TimeoutExpired:
                 proc.kill()
 
-    print(f"Captured 10 screenshots -> {output_dir}")
+    print(f"Captured 11 screenshots -> {output_dir}")
 
 
 def main() -> int:

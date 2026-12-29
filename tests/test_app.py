@@ -232,7 +232,7 @@ def test_native_tree_manifest_conditions_and_reports(auth_client, sample_mmb):
     assert cf_daily["saved_defaults"] == {"forward_months": 6, "chart": "show"}
 
     # Active REPORT_V1 only (7 seeded, 1 ACTIVE=0 -> 6); ungrouped keeps GROUPNAME == ""
-    assert len(reps["custom"]) == 6
+    assert len(reps["custom"]) == 7
     by_name = {r["REPORTNAME"]: r for r in reps["custom"]}
     assert "Archived Inactive Report" not in by_name
     assert by_name["Quick Account Snapshot"]["GROUPNAME"] == ""
@@ -1858,6 +1858,7 @@ def test_screenshot_capture_script_and_docs_screenshots():
         "08-ipad-responsive.png",
         "09-dashboard.png",
         "10-multiuser-admin.png",
+        "11-custom-grm-charts.png",
     ]
     for fname in expected:
         p = shots_dir / fname
@@ -3119,6 +3120,23 @@ def test_preferences_modal_read_write_and_formats(tmp_path, monkeypatch):
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 proc.kill()
+
+
+def test_imported_grm_fixed_vs_variable_trends(auth_client):
+    """Verify MMEX-exported .grm import (Fixed vs Variable Trends) and its SQL/chart dataset rendering."""
+    reports = auth_client.get("/api/reports").json()["custom"]
+    target = next((r for r in reports if r["REPORTNAME"] == "Fixed vs Variable Trends"), None)
+    assert target is not None
+    assert target["GROUPNAME"] == "Spending Analysis"
+
+    html_out = auth_client.get(f"/api/reports/custom/{target['REPORTID']}").text
+    assert "Fixed vs Variable Trends" in html_out
+    assert "#D5F7D6" in html_out  # Fixed categories
+    assert "#F7D6D5" in html_out  # Variable categories
+    assert "Internet & Fibre" in html_out
+    assert "Electricity" in html_out
+    assert "Rates & Levies" in html_out  # From split transaction
+    assert "Excluded Fixed" not in html_out  # categid 35 excluded by SQL
 
 
 

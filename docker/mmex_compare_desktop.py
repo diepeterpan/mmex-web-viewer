@@ -310,6 +310,8 @@ def main() -> int:
             time.sleep(0.3)
         elif action == "capture":
             wait_for_expected(app, expected)
+            if "fixed-vs-variable" in fname:
+                time.sleep(2.5)
             shot_idx += 1
             capture_png(fname, f"[Desktop {shot_idx}/{total_shots}] {fname}")
         elif action == "capture_modal":

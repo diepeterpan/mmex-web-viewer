@@ -360,6 +360,13 @@ def capture_web_compare(db_path: Path, password: str, ini_path: Path | None, out
                     rname = rit.inner_text().strip()
                     rit.click()
                     page.wait_for_timeout(900)
+                    try:
+                        rf = page.frame_locator("#report-frame")
+                        if rf.locator("#chart0").count() > 0:
+                            rf.locator("#chart0 svg").first.wait_for(state="visible", timeout=5000)
+                            page.wait_for_timeout(250)
+                    except Exception:
+                        pass
                     slug = "".join(c if c.isalnum() else "-" for c in rname.lower()).strip("-")
                     snap(f"{idx:02d}-report-{slug}.png", f"{root_label}: {rname}")
                     idx += 1

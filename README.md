@@ -26,6 +26,10 @@ A read-only, self-hosted web viewer for encrypted **Money Manager Ex (`.mmb`)** 
 |---|---|
 | ![Multi-User OIDC Admin](docs/screenshots/10-multiuser-admin.png) | ![iPad Responsive View](docs/screenshots/08-ipad-responsive.png) |
 
+| Exported Custom GRM Google Charts | |
+|---|---|
+| ![Fixed vs Variable Trends](docs/screenshots/11-custom-grm-charts.png) | |
+
 ---
 
 ## Key Features
@@ -261,7 +265,7 @@ When a new version of Money Manager Ex is released, refresh both the native repo
 # Optionally pass pytest flags (e.g. filter by test name)
 ./script/test.sh -k test_auth
 
-# Regenerate the 10 PNG screenshots in docs/screenshots/ (uses headless Chrome + Playwright)
+# Regenerate the 11 PNG screenshots in docs/screenshots/ (uses headless Chrome + Playwright)
 ./script/capture_screenshots.sh
 ```
 
