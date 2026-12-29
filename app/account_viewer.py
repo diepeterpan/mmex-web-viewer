@@ -363,8 +363,6 @@ def get_bank_accounts_payload(conn) -> Dict[str, Any]:
         )
         for r in cur.fetchall():
             atype = str(r["ACCOUNTTYPE"] or "")
-            if atype == "Shares" and hide_share_accounts:
-                continue
             sec_meta = _SECTION_BY_TYPE.get(atype)
             if not sec_meta:
                 continue
@@ -405,6 +403,8 @@ def get_bank_accounts_payload(conn) -> Dict[str, Any]:
             }
             if atype == "Shares" and aname:
                 share_accounts_by_name[aname.strip().lower()] = acct_entry
+                if hide_share_accounts:
+                    continue
             accounts_by_type[atype].append(acct_entry)
 
     # Attach Cash Ledger + legacy linked Share account children to Investment accounts

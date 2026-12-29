@@ -83,10 +83,7 @@ def build_desktop_plan(db_path: Path, password: str, ini_path: Optional[Path], o
         sec_slug = _slug(sec["name"])
         sec_atype = sec.get("account_type")
         sec_accts = sec.get("accounts", [])
-        # MMEX Desktop v1.9.5 mmFrame.cpp:986-1012 omits TYPE_ID_SHARES from Navigator sections,
-        # so reserve the same idx numbers for Web UI matching without stepping Desktop's Navigator.
         if sec_atype == "Shares":
-            idx += 1 + len(sec_accts)
             continue
         sec_modal = ""
         if sec_atype == "Asset" and has_assets:
@@ -251,23 +248,6 @@ def capture_web_compare(db_path: Path, password: str, ini_path: Path | None, out
                         web_total += 1
                     if p[0] in ("capture_modal", "expand_capture") and len(p) > 2 and p[2]:
                         web_total += 1
-                # Add Web-only Share Accounts (section + per-account + modal)
-                try:
-                    with open_mmb_readonly(db_path, password) as _conn:
-                        _cur = _conn.cursor()
-                        _cur.execute("SELECT ACCOUNTID FROM ACCOUNTLIST_V1 WHERE ACCOUNTTYPE = 'Shares'")
-                        _shares = [int(r[0]) for r in _cur.fetchall()]
-                        if _shares:
-                            web_total += 1 + len(_shares)
-                            for _sid in _shares:
-                                _cur.execute(
-                                    "SELECT COUNT(*) FROM CHECKINGACCOUNT_V1 WHERE IFNULL(DELETEDTIME, '') = '' AND (ACCOUNTID = ? OR TOACCOUNTID = ?)",
-                                    (_sid, _sid),
-                                )
-                                if int(_cur.fetchone()[0]) > 0:
-                                    web_total += 1
-                except Exception:
-                    pass
 
             def snap(filename: str, label: str) -> None:
                 stem = filename[:-4] if filename.endswith(".png") else filename

@@ -1542,7 +1542,6 @@ def test_credit_card_cash_term_account_sections_and_navigator_settings(auth_clie
         "loan-all",
         "term-all",
         "investment-all",
-        "shares-all",
         "assets-all",
     ]
     assert [s["name"] for s in sections] == [
@@ -1552,7 +1551,6 @@ def test_credit_card_cash_term_account_sections_and_navigator_settings(auth_clie
         "Loan Accounts",
         "Term Accounts",
         "Stock Portfolios",
-        "Share Accounts",
         "Assets",
     ]
     assert [s["icon"] for s in sections] == [
@@ -1562,10 +1560,9 @@ def test_credit_card_cash_term_account_sections_and_navigator_settings(auth_clie
         "/static/icons/LOAN_ACC_NORMAL.svg",
         "/static/icons/TERM_NORMAL.svg",
         "/static/icons/STOCKS_NORMAL.svg",
-        "/static/icons/STOCKS_NORMAL.svg",
         "/static/icons/ASSET_NORMAL.svg",
     ]
-    assert [s["group_id"] for s in sections] == [-5, -6, -4, -7, -8, -9, -11, -10]
+    assert [s["group_id"] for s in sections] == [-5, -6, -4, -7, -8, -9, -10]
 
     # Backward-compatible keys still present
     assert ba["section"]["id"] == "bank-all"
@@ -2351,17 +2348,16 @@ def test_remaining_account_types_api(tmp_path, monkeypatch):
         "Loan Accounts",
         "Term Accounts",
         "Stock Portfolios",
-        "Share Accounts",
         "Assets",
     ]
     by_id = {s["id"]: s for s in sections}
     assert by_id["loan-all"]["icon"] == "/static/icons/LOAN_ACC_NORMAL.svg"
     assert by_id["investment-all"]["icon"] == "/static/icons/STOCKS_NORMAL.svg"
-    assert by_id["shares-all"]["icon"] == "/static/icons/STOCKS_NORMAL.svg"
     assert by_id["assets-all"]["icon"] == "/static/icons/ASSET_NORMAL.svg"
     inv_acct = by_id["investment-all"]["accounts"][0]
     assert inv_acct["name"] == "Global Equity Portfolio"
     assert any(ch["name"] == "Cash Ledger" and ch["panel"] == "journal" for ch in inv_acct["children"])
+    assert any(ch["name"] == "Employee Share Plan" and ch["panel"] == "journal" for ch in inv_acct["children"])
 
     # 2. Loan & Shares reuse JournalPanel endpoints
     loan_tx = client.get("/api/accounts/loan-all/transactions")
@@ -2377,7 +2373,7 @@ def test_remaining_account_types_api(tmp_path, monkeypatch):
     assert st_all.status_code == 200
     st_data = st_all.json()
     assert st_data["title"] == "Global Equity Portfolio"
-    assert len(st_data["rows"]) == 3
+    assert len(st_data["rows"]) == 4
     aapl = next(r for r in st_data["rows"] if r["symbol"] == "AAPL")
     acme = next(r for r in st_data["rows"] if r["symbol"] == "ACME")
     assert aapl["icon_url"] == "/static/icons/PROFIT.svg"
@@ -2415,10 +2411,10 @@ def test_remaining_account_types_api(tmp_path, monkeypatch):
     assert len(as_det.json()["transactions"]) == 1
     assert client.get("/api/assets/99999").status_code == 404
 
-    # 5. HIDE_SHARE_ACCOUNTS=true hides Share Accounts; empty ASSETS_V1 hides Assets
+    # 5. HIDE_SHARE_ACCOUNTS=false reveals top-level Share Accounts; empty ASSETS_V1 hides Assets
     conn = sqlcipher.connect(str(db_file))
     conn.execute("PRAGMA key = 'demo1234';")
-    conn.execute("INSERT OR REPLACE INTO SETTING_V1 (SETTINGID, SETTINGNAME, SETTINGVALUE) VALUES (999, 'HIDE_SHARE_ACCOUNTS', '1')")
+    conn.execute("INSERT OR REPLACE INTO SETTING_V1 (SETTINGID, SETTINGNAME, SETTINGVALUE) VALUES (999, 'HIDE_SHARE_ACCOUNTS', 'FALSE')")
     conn.execute("DELETE FROM ASSETS_V1")
     conn.execute("DELETE FROM ACCOUNTLIST_V1 WHERE ACCOUNTTYPE = 'Asset'")
     conn.commit()
@@ -2426,7 +2422,7 @@ def test_remaining_account_types_api(tmp_path, monkeypatch):
 
     ba2 = client.get("/api/bank-accounts").json()
     sec_ids2 = [s["id"] for s in ba2["sections"]]
-    assert "shares-all" not in sec_ids2
+    assert "shares-all" in sec_ids2
     assert "assets-all" not in sec_ids2
 
 

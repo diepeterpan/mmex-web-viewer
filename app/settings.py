@@ -188,7 +188,7 @@ def load_db_settings(conn) -> Dict[str, Any]:
     )
     treat_date_as_sn = _read_bool_setting("TRANSACTION_TREAT_DATE_AS_SN", True)
     use_per_account_filter = _read_bool_setting("USE_PER_ACCOUNT_FILTER", True)
-    hide_share_accounts = _read_bool_setting("HIDE_SHARE_ACCOUNTS", False)
+    hide_share_accounts = _read_bool_setting("HIDE_SHARE_ACCOUNTS", True)
     show_navigator_cash_ledger = _read_bool_setting("SHOW_NAVIGATOR_CASH_LEDGER", True)
     stock_show_non_zero = _read_bool_setting("STOCKPANEL_SHOW_NON_ZERO", False)
 

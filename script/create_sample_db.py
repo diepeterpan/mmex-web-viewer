@@ -487,6 +487,7 @@ def create_sample_db(output_path: str, password: str, compat: int = 4, force: bo
                 (1, 10, (today - timedelta(days=60)).isoformat(), "Apple Inc.", "AAPL", 15.0, 150.0, "Core tech holding", 185.0, 2260.0, 10.0),
                 (2, 10, (today - timedelta(days=90)).isoformat(), "Acme Industrials", "ACME", 40.0, 52.0, "Cyclical value play", 44.5, 2095.0, 15.0),
                 (3, 10, (today - timedelta(days=180)).isoformat(), "Legacy Corp", "OLDCO", 0.0, 25.0, "Closed zero-share position", 28.0, 0.0, 5.0),
+                (4, 10, (today - timedelta(days=30)).isoformat(), "Employee Share Plan", "ESP", 0.0, 400.0, "Linked employee share plan account", 400.0, 0.0, 0.0),
             ],
         )
         cur.executemany(
