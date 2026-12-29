@@ -964,7 +964,7 @@ def test_mmex_v195_charts_headers_and_pivot_reports(auth_client):
     # 5. Summary of Accounts Monthly & Yearly: STACKEDBARLINE + view_mode
     sa_types = auth_client.get("/api/reports/native/summary-accounts-monthly?view_mode=account_types").text
     assert "Accounts Balance - Monthly Report" in sa_types
-    assert ">Checking</th>" in sa_types
+    assert ">Bank Accounts</th>" in sa_types
     assert '"stacked": true' in sa_types
 
     sa_accts = auth_client.get("/api/reports/native/summary-accounts-yearly?view_mode=accounts").text
@@ -1185,9 +1185,9 @@ def test_mmex_v195_sort_group_colors_balance_clamp_and_chart_sizing(tmp_path):
     assert f'"{today_d.year}"' in sa_yearly
     assert f'"{today_d.year + 1}"' not in sa_yearly
     assert f">{today_d.year}</td>" in sa_yearly
-    assert ">Term</th>" not in sa_yearly  # zero-only column hidden
-    assert ">Investment</th>" in sa_yearly
-    assert ">Asset</th>" in sa_yearly
+    assert ">Term Accounts</th>" not in sa_yearly  # zero-only column hidden
+    assert ">Stock Portfolios</th>" in sa_yearly
+    assert ">Assets</th>" in sa_yearly
     # Checking: 1000 + 200 + 100 - 50 = 1250; Investment: 500 + 10*30 = 800; Asset: 400 -> Total = 2 450.00
     assert "2 450.00" in sa_yearly
     assert '"width": "70%"' in sa_yearly
@@ -2660,5 +2660,33 @@ def test_desktop_audit_p0_fixes_and_modal_enhancements(auth_client):
     qs_id = next(r["REPORTID"] for r in custom_list if r["REPORTNAME"] == "Quick Account Snapshot")
     assert "Monthly Income vs. Expenses" in auth_client.get(f"/api/reports/custom/{mi_id}").text
     assert "<meta charset=\"utf-8\">" in auth_client.get(f"/api/reports/custom/{qs_id}").text
+
+    # Phase 7: Stocks/Assets plain numbers & per-type icons, Categories netting, Summary of Accounts legend & range
+    stocks_grp = auth_client.get("/api/stocks").json()
+    assert stocks_grp["header"]["has_cash"] is False
+    assert not stocks_grp["rows"][0]["value"].startswith("$")
+    assert not aapl_det["purchase_price"].startswith("$")
+    assert aapl_det["current_value"].startswith("$")
+
+    assets_data = auth_client.get("/api/assets").json()["rows"]
+    icons_by_type = {r["type"]: r["icon_url"] for r in assets_data}
+    assert icons_by_type["Property"] == "/static/icons/PROPERTY.svg"
+    assert icons_by_type["Automobile"] == "/static/icons/CAR.svg"
+    assert icons_by_type["Jewellery"] == "/static/icons/JEWELLERY.svg"
+    assert not asset_det["initial_value"].startswith("$")
+
+    goes_net = auth_client.get("/api/reports/native/categories-goes?chart=hide").text
+    assert "-2,115.00" in goes_net
+    comes_net = auth_client.get("/api/reports/native/categories-comes?chart=hide").text
+    assert "Transfer" not in comes_net
+
+    sa_yearly_lbls = auth_client.get("/api/reports/native/summary-accounts-yearly?chart=show").text
+    assert "Bank Accounts" in sa_yearly_lbls and "Loan Accounts" in sa_yearly_lbls and "Assets" in sa_yearly_lbls
+    sa_monthly = auth_client.get("/api/reports/native/summary-accounts-monthly?chart=hide").text
+    assert "2025 January" in sa_monthly
+    assert "$2,775.00" in stocks_sum and "$4,555.00" in stocks_sum
+    assert stocks_sum.index("Apple Inc.") < stocks_sum.index("Acme Industrials") < stocks_sum.index("Legacy Corp")
+    assert "2999-12-31" in auth_client.get("/").text
+
 
 

@@ -873,10 +873,6 @@ def _categories_report(
     direct_by_id: Dict[int, float] = defaultdict(float)
     for r in cur.fetchall():
         tcode = str(r["TRANSCODE"] or "")
-        if mode == "goes" and tcode != "Withdrawal":
-            continue
-        if mode == "comes" and tcode != "Deposit":
-            continue
         sign = 1.0 if tcode == "Deposit" else (-1.0 if tcode == "Withdrawal" else 0.0)
         if sign == 0.0:
             continue
@@ -920,11 +916,18 @@ def _categories_report(
     exp_items: List[Tuple[str, float]] = []
     inc_items: List[Tuple[str, float]] = []
     cat_fullnames = _load_category_fullnames(conn)
-    trans_code_filter = "Withdrawal" if mode == "goes" else ("Deposit" if mode == "comes" else None)
+    trans_code_filter = None
+
+    def _matches_mode(val: float) -> bool:
+        if mode == "goes":
+            return val < -1e-9
+        if mode == "comes":
+            return val > 1e-9
+        return abs(val) >= 1e-9
 
     def _has_visible_child(cid: int) -> bool:
         for ch_id in children_map.get(cid, []):
-            if abs(direct_by_id.get(ch_id, 0.0)) >= 1e-9 or abs(subtotals.get(ch_id, 0.0)) >= 1e-9:
+            if _matches_mode(direct_by_id.get(ch_id, 0.0)) or _matches_mode(subtotals.get(ch_id, 0.0)):
                 return True
         return False
 
@@ -934,7 +937,7 @@ def _categories_report(
         seen.add(cid)
         direct = direct_by_id.get(cid, 0.0)
         sub = subtotals.get(cid, 0.0)
-        if abs(direct) < 1e-9 and abs(sub) < 1e-9:
+        if not _matches_mode(direct) and not _matches_mode(sub):
             return
         name = cat_meta[cid][0]
         full = cat_fullnames.get(cid, name)
@@ -948,7 +951,7 @@ def _categories_report(
         has_children = _has_visible_child(cid)
         is_group = (level == 0) or has_children
 
-        if is_group:
+        if is_group and _matches_mode(sub):
             trs.append(
                 f"<tr class='toggle' data-row-id='{row_id}' data-row-pid='{row_pid}'>"
                 f"<td>{indent}<a>+&nbsp;{html.escape(name)}</a></td>"
@@ -956,7 +959,7 @@ def _categories_report(
                 f"{money_cell(sub, base_cur)}</tr>"
             )
 
-        if abs(direct) >= 1e-9:
+        if _matches_mode(direct):
             leaf_indent = f"{indent}&nbsp;&nbsp;&nbsp;&nbsp;" if is_group else indent
             leaf_pid = row_id if is_group else row_pid
             cls_attr = " class='xtoggle'" if (level > 0 or is_group) else ""
@@ -1589,7 +1592,7 @@ def _summary_of_accounts(
     else:
         e_date = min(date.fromisoformat(e_iso), today)
     if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", s_iso):
-        s_date = _add_months(e_date, -60 if period == "Yearly" else -12)
+        s_date = date(1970, 1, 1)
     else:
         s_date = date.fromisoformat(s_iso)
 
@@ -1673,14 +1676,31 @@ def _summary_of_accounts(
     include_assets = (account_filter or "all").strip().lower() in ("all", "open", "")
     has_assets_table = include_assets and _table_exists(cur, "ASSETS_V1")
 
+    type_label_map = {
+        "Checking": "Bank Accounts",
+        "Credit Card": "Credit Card Accounts",
+        "Cash": "Cash Accounts",
+        "Loan": "Loan Accounts",
+        "Term": "Term Accounts",
+        "Investment": "Stock Portfolios",
+        "Shares": "Share Accounts",
+        "Asset": "Assets",
+    }
+    nav_type_order = ["Checking", "Credit Card", "Cash", "Loan", "Term", "Investment", "Shares", "Asset"]
+
     if by_accounts:
         col_keys = [str(a["ACCOUNTNAME"]) for a in accts]
         if has_assets_table:
             col_keys.append("Assets")
     else:
-        col_keys = list(dict.fromkeys(str(a["ACCOUNTTYPE"]) for a in accts))
-        if has_assets_table and "Asset" not in col_keys:
-            col_keys.append("Asset")
+        present_types = {str(a["ACCOUNTTYPE"]) for a in accts}
+        col_keys = [type_label_map[t] for t in nav_type_order if t in present_types]
+        for t in dict.fromkeys(str(a["ACCOUNTTYPE"]) for a in accts):
+            lbl = type_label_map.get(t, t)
+            if lbl not in col_keys:
+                col_keys.append(lbl)
+        if has_assets_table and "Assets" not in col_keys:
+            col_keys.append("Assets")
 
     series_data: Dict[str, List[float]] = {k: [] for k in col_keys}
     bal_line: List[float] = []
@@ -1701,12 +1721,12 @@ def _summary_of_accounts(
             if str(a["ACCOUNTTYPE"]) == "Investment":
                 bal += _compute_stock_account_balance(conn, aid, str(a["STATUS"] or "") == "Open", cp_iso)
             rate = rate_resolver.get_rate(int(a["CURRENCYID"] or -1), cp_iso)
-            key = str(a["ACCOUNTNAME"]) if by_accounts else str(a["ACCOUNTTYPE"])
+            atype = str(a["ACCOUNTTYPE"])
+            key = str(a["ACCOUNTNAME"]) if by_accounts else type_label_map.get(atype, atype)
             row_vals[key] += bal * rate
 
         if has_assets_table:
-            asset_key = "Assets" if by_accounts else "Asset"
-            row_vals[asset_key] += _compute_assets_balance(conn, cp_iso, rate_resolver)
+            row_vals["Assets"] += _compute_assets_balance(conn, cp_iso, rate_resolver)
 
         tot = sum(row_vals.values())
         bal_line.append(round(tot, 2))
@@ -1800,11 +1820,11 @@ def _stocks_report(conn, title: str, settings: Dict[str, Any]) -> str:
             FROM STOCK_V1 s
             LEFT JOIN ACCOUNTLIST_V1 a ON a.ACCOUNTID = s.HELDAT
             LEFT JOIN CURRENCYFORMATS_V1 c ON c.CURRENCYID = a.CURRENCYID
-            ORDER BY COALESCE(a.ACCOUNTNAME, '') COLLATE NOCASE, s.STOCKNAME COLLATE NOCASE
+            ORDER BY COALESCE(a.ACCOUNTNAME, '') COLLATE NOCASE, s.STOCKID ASC
             """
         )
     else:
-        cur.execute("SELECT *, '' AS ACCOUNTNAME, -1 AS CURRENCYID, NULL AS SCALE FROM STOCK_V1 ORDER BY STOCKNAME COLLATE NOCASE")
+        cur.execute("SELECT *, '' AS ACCOUNTNAME, -1 AS CURRENCYID, NULL AS SCALE FROM STOCK_V1 ORDER BY STOCKID ASC")
     rows = cur.fetchall()
 
     # Precompute realized gain/loss from TRANSLINK_V1 + SHAREINFO_V1
@@ -1893,12 +1913,12 @@ def _stocks_report(conn, title: str, settings: Dict[str, Any]) -> str:
                 f"<td>{html.escape(str(r['SYMBOL'] or ''))}</td>"
                 f"<td sorttable_customkey='{html.escape(p_date)}'>{html.escape(format_mmex_date(p_date, date_fmt))}</td>"
                 f"<td class='money' sorttable_customkey='{shares:.6f}'>{html.escape(sh_disp)}</td>"
-                f"{money_cell(t_cost, row_cur_4)}"
-                f"{money_cell(c_price, row_cur_4)}"
-                f"{money_cell(comm, row_cur_4)}"
-                f"{money_cell(realized, row_cur)}"
-                f"{money_cell(unrealized, row_cur)}"
-                f"{money_cell(c_val, row_cur)}"
+                f"{money_cell(t_cost, row_cur_4, with_symbol=True)}"
+                f"{money_cell(c_price, row_cur_4, with_symbol=True)}"
+                f"{money_cell(comm, row_cur_4, with_symbol=True)}"
+                f"{money_cell(realized, row_cur, with_symbol=True)}"
+                f"{money_cell(unrealized, row_cur, with_symbol=True)}"
+                f"{money_cell(c_val, row_cur, with_symbol=True)}"
                 f"</tr>"
             )
         grand_realized += port_realized
@@ -1907,18 +1927,18 @@ def _stocks_report(conn, title: str, settings: Dict[str, Any]) -> str:
         trs.append(
             f"<tr class='success'>"
             f"<td><strong>Total:</strong></td><td colspan='6'></td>"
-            f"{money_cell(port_realized, base_cur, bold=True)}"
-            f"{money_cell(port_unrealized, base_cur, bold=True)}"
-            f"{money_cell(port_value, base_cur, bold=True)}"
+            f"{money_cell(port_realized, base_cur, bold=True, with_symbol=True)}"
+            f"{money_cell(port_unrealized, base_cur, bold=True, with_symbol=True)}"
+            f"{money_cell(port_value, base_cur, bold=True, with_symbol=True)}"
             f"</tr>"
         )
 
     tfoot = (
         f"<tfoot><tr class='success'>"
         f"<td><strong>Grand Total:</strong></td><td colspan='6'></td>"
-        f"{money_cell(grand_realized, base_cur, bold=True)}"
-        f"{money_cell(grand_unrealized, base_cur, bold=True)}"
-        f"{money_cell(grand_value, base_cur, bold=True)}"
+        f"{money_cell(grand_realized, base_cur, bold=True, with_symbol=True)}"
+        f"{money_cell(grand_unrealized, base_cur, bold=True, with_symbol=True)}"
+        f"{money_cell(grand_value, base_cur, bold=True, with_symbol=True)}"
         f"</tr></tfoot>"
     )
     headers = [

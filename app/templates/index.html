@@ -783,10 +783,12 @@
       const p = new Set(activeReportParams || []);
       const params = new URLSearchParams();
       if (p.has('date_range')) {
+        const activeR = activePresetId ? dateRangesById[activePresetId] : null;
+        const isUnbounded = !!(activeR && !activeR.start_date && !activeR.end_date);
         const beginDate = document.getElementById('begin-date').value;
         const endDate = document.getElementById('end-date').value;
-        if (beginDate) params.set('begin_date', beginDate);
-        if (endDate) params.set('end_date', endDate);
+        if (beginDate && !isUnbounded) params.set('begin_date', beginDate);
+        if (endDate && !isUnbounded) params.set('end_date', endDate);
       }
       if (p.has('account')) {
         const acct = document.getElementById('account-filter').value;
@@ -956,6 +958,12 @@
       } catch (err) {}
     }
 
+    function _setReportRangeInputs(r) {
+      const isUnbounded = !!(r && !r.start_date && !r.end_date);
+      document.getElementById('begin-date').value = isUnbounded ? '1970-01-01' : (r ? (r.start_date || '') : '');
+      document.getElementById('end-date').value = isUnbounded ? '2999-12-31' : (r ? (r.end_date || '') : '');
+    }
+
     function applyReportPrefs(prefs, isLocalOverride) {
       const defaults = prefs || {};
       document.getElementById('account-filter').value = defaults.account || 'all';
@@ -976,8 +984,7 @@
         const r = dateRangesById[defaults.preset_id];
         activePresetId = r.id;
         document.getElementById('date-preset-label').textContent = r.name;
-        document.getElementById('begin-date').value = r.start_date || '';
-        document.getElementById('end-date').value = r.end_date || '';
+        _setReportRangeInputs(r);
       } else if (defaults.filter_mode === 'picker') {
         activePresetId = '__custom__';
         document.getElementById('date-preset-label').textContent = 'Custom Dates';
@@ -987,14 +994,12 @@
         const r = dateRangesByName[defaults.filter_date.toLowerCase()];
         activePresetId = r.id;
         document.getElementById('date-preset-label').textContent = r.name;
-        document.getElementById('begin-date').value = r.start_date || '';
-        document.getElementById('end-date').value = r.end_date || '';
+        _setReportRangeInputs(r);
       } else if (firstRangeId && dateRangesById[firstRangeId]) {
         const r = dateRangesById[firstRangeId];
         activePresetId = r.id;
         document.getElementById('date-preset-label').textContent = r.name;
-        document.getElementById('begin-date').value = r.start_date || '';
-        document.getElementById('end-date').value = r.end_date || '';
+        _setReportRangeInputs(r);
       }
 
       document.querySelectorAll('.period-item').forEach(b => {
@@ -1032,8 +1037,7 @@
       if (!range) return;
       activePresetId = rangeId;
       document.getElementById('date-preset-label').textContent = range.name;
-      document.getElementById('begin-date').value = range.start_date || '';
-      document.getElementById('end-date').value = range.end_date || '';
+      _setReportRangeInputs(range);
       document.querySelectorAll('.period-item').forEach(b => {
         b.classList.toggle('active', b.dataset.rangeId === rangeId);
       });
@@ -2638,13 +2642,13 @@
         leftHtml += _trxFormRow('Company Name', _trxRoInput(sl.company_name || ''));
         leftHtml += _trxFormRow('Stock Symbol', _trxRoInput(sl.symbol || ''));
         leftHtml += _trxFormRow('Share Lot', _trxRoInput(sl.share_lot || ''));
-        leftHtml += _trxFormRow('Share Number', _trxRoInput(sl.share_number || '', false, true));
-        leftHtml += _trxFormRow('Share Price', _trxRoInput(sl.share_price || '', false, true));
-        leftHtml += _trxFormRow('Deductible Comm.', _trxRoInput(sl.commission || '', false, true));
+        leftHtml += _trxFormRow('Share Number', _trxRoInput(sl.share_number || '', true, false));
+        leftHtml += _trxFormRow('Share Price', _trxRoInput(sl.share_price || '', true, false));
+        leftHtml += _trxFormRow('Deductible Comm.', _trxRoInput(sl.commission || '', true, false));
         leftHtml += `<div class="trx-notes-colour-row"><span class="trx-form-label regular">Notes</span></div>`;
         leftHtml += `<textarea class="trx-notes-box" readonly tabindex="-1">${escapeHtml(sl.notes || '')}</textarea>`;
         leftHtml += `</div>`;
-        document.getElementById('trx-modal-body').innerHTML = `<div class="trx-sched-columns">${leftHtml}${buildTrxDetailsGroupHtml(d)}</div>`;
+        document.getElementById('trx-modal-body').innerHTML = `<div class="trx-sched-grid">${leftHtml}${buildTrxDetailsGroupHtml(d)}</div>`;
       } else {
         modalBox.classList.remove('trx-modal-sched');
         modalBox.classList.add('trx-modal-compact');
@@ -3041,13 +3045,13 @@
       leftHtml += _trxFormRow('Company Name', _trxRoInput(d.name || ''));
       leftHtml += _trxFormRow('Stock Symbol', _trxRoInput(d.symbol || ''));
       leftHtml += _trxFormRow('Purchase Date', _trxRoInput(d.purchase_date || '', false, false, 'trx-date-input'));
-      leftHtml += _trxFormRow('Share Total', _trxRoInput(d.shares || '', false, true));
-      leftHtml += _trxFormRow('Avg Price', _trxRoInput(d.purchase_price || '', false, true));
-      leftHtml += _trxFormRow('Deductible Comm.', _trxRoInput(d.commission || '', false, true));
-      leftHtml += _trxFormRow('Curr. Share Price', _trxRoInput(`${d.current_price || ''} (${d.price_date || ''})`));
-      leftHtml += _trxFormRow('Current Value', _trxRoInput(d.current_value || '', false, true));
-      leftHtml += _trxFormRow('Unrealized G/L', _trxRoInput(d.unrealized_gain || '', false, true));
-      leftHtml += _trxFormRow('Realized G/L', _trxRoInput(d.realized_gain || '', false, true));
+      leftHtml += _trxFormRow('Share Total', _trxRoInput(d.shares || '', true, false));
+      leftHtml += _trxFormRow('Avg Price', _trxRoInput(d.purchase_price || '', true, false));
+      leftHtml += _trxFormRow('Deductible Comm.', _trxRoInput(d.commission || '', true, false));
+      leftHtml += _trxFormRow('Curr. Share Price', _trxRoInput(`${d.current_price || ''}`, true, false));
+      leftHtml += _trxFormRow('Current Value', _trxRoInput(d.current_value || '', true, false));
+      leftHtml += _trxFormRow('Unrealized G/L', _trxRoInput(d.unrealized_gain || '', true, false));
+      leftHtml += _trxFormRow('Realized G/L', _trxRoInput(d.realized_gain || '', true, false));
       leftHtml += `<div class="trx-notes-colour-row"><span class="trx-form-label regular">Notes</span></div>`;
       leftHtml += `<textarea class="trx-notes-box" readonly tabindex="-1">${escapeHtml(d.notes || '')}</textarea>`;
       leftHtml += `</div>`;
@@ -3072,7 +3076,7 @@
       }
       rightHtml += `</div>`;
 
-      document.getElementById('trx-modal-body').innerHTML = `<div class="trx-sched-columns">${leftHtml}${rightHtml}</div>`;
+      document.getElementById('trx-modal-body').innerHTML = `<div class="trx-sched-grid">${leftHtml}${rightHtml}</div>`;
       document.getElementById('trx-view-modal').classList.add('open');
     }
 
@@ -3263,11 +3267,11 @@
       html += _trxFormRow('Start Date', _trxRoInput(d.start_date || '', false, false, 'trx-date-input'));
       html += _trxFormRow('Asset Type', _trxRoInput(d.asset_type || ''));
       html += _trxFormRow('Status', _trxRoInput(d.status || 'Open'));
-      html += _trxFormRow('Initial Value', _trxRoInput(d.initial_value || '', false, true));
-      html += _trxFormRow('Current Value', _trxRoInput(d.current_value || '', false, true));
-      html += _trxFormRow('Change in Value', _trxRoInput(d.value_change || 'None', true));
-      html += _trxFormRow('Compounding Period', _trxRoInput(d.compounding_period || 'Day', true));
-      html += _trxFormRow('% Rate', _trxRoInput(d.value_change_rate || '0.000', false, true));
+      html += _trxFormRow('Initial Value', _trxRoInput(d.initial_value || '', true, false));
+      html += _trxFormRow('Current Value', _trxRoInput(d.current_value || '', true, false));
+      html += _trxFormRow('Change in Value', _trxRoInput(d.value_change || 'None', false, true));
+      html += _trxFormRow('Compounding Period', _trxRoInput(d.compounding_period || 'Day', false, true));
+      html += _trxFormRow('% Rate', _trxRoInput(d.value_change_rate || '0.000', true, false));
       if (d.notes) {
         html += `<div class="trx-notes-colour-row"><span class="trx-form-label regular">Notes</span></div>`;
         html += `<textarea class="trx-notes-box" readonly tabindex="-1">${escapeHtml(d.notes)}</textarea>`;
