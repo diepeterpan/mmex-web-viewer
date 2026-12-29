@@ -6,21 +6,25 @@ A read-only, self-hosted web viewer for encrypted **Money Manager Ex (`.mmb`)** 
 
 ## Screenshots
 
-| Unlock & Database Browser | Bank Account Register |
+| Unlock & Database Browser | MMEX Dashboard Landing Page |
 |---|---|
-| ![Unlock and Database Browser](docs/screenshots/01-unlock-browser.png) | ![Bank Account Register](docs/screenshots/02-bank-transactions.png) |
+| ![Unlock and Database Browser](docs/screenshots/01-unlock-browser.png) | ![MMEX Dashboard Landing Page](docs/screenshots/09-dashboard.png) |
 
-| Credit Card & Usage Bar | Transaction Details Modal |
+| Bank Account Register | Credit Card & Usage Bar |
 |---|---|
-| ![Credit Card Register](docs/screenshots/03-credit-card-usage.png) | ![Transaction Details Modal](docs/screenshots/04-transaction-details-modal.png) |
+| ![Bank Account Register](docs/screenshots/02-bank-transactions.png) | ![Credit Card Register](docs/screenshots/03-credit-card-usage.png) |
 
-| Scheduled Transactions & Modal | Native MMEX Report & Chart |
+| Transaction Details Modal | Scheduled Transactions & Modal |
 |---|---|
-| ![Scheduled Transactions Modal](docs/screenshots/05-scheduled-transactions-modal.png) | ![Native Report with ApexCharts](docs/screenshots/06-native-report-chart.png) |
+| ![Transaction Details Modal](docs/screenshots/04-transaction-details-modal.png) | ![Scheduled Transactions Modal](docs/screenshots/05-scheduled-transactions-modal.png) |
 
-| Custom SQL + Lua Report (GRM) | iPad Responsive Layout |
+| Native MMEX Report & Chart | Custom SQL + Lua Report (GRM) |
 |---|---|
-| ![Custom GRM Report](docs/screenshots/07-custom-grm-report.png) | ![iPad Responsive View](docs/screenshots/08-ipad-responsive.png) |
+| ![Native Report with ApexCharts](docs/screenshots/06-native-report-chart.png) | ![Custom GRM Report](docs/screenshots/07-custom-grm-report.png) |
+
+| Multi-User OIDC Admin | iPad Responsive Layout |
+|---|---|
+| ![Multi-User OIDC Admin](docs/screenshots/10-multiuser-admin.png) | ![iPad Responsive View](docs/screenshots/08-ipad-responsive.png) |
 
 ---
 
@@ -73,7 +77,9 @@ services:
       # - MMEX_INI_PATH=/data/mmexini.db3
       # - MMB_MAX_UPLOAD_MB=100
       # Set to true if serving behind an HTTPS reverse proxy (Caddy, Nginx, Traefik)
-      - SECURE_COOKIES=false
+      # - SECURE_COOKIES=false
+      # - SESSION_TTL_HOURS=12
+      # - REPORT_SHOW_LUA_ERRORS=false
     volumes:
       # Writable for UI upload/delete; append :ro and set MMB_UPLOAD_ENABLE=false for strict read-only sync
       - /srv/mmex-data:/data
@@ -93,6 +99,30 @@ Open `http://<your-server-ip>:8085` on your computer, iPad, or phone and unlock 
 > - **Windows:** `%APPDATA%\MoneyManagerEx\mmexini.db3`
 > - **macOS:** `~/Library/Application Support/MoneyManagerEx/mmexini.db3`
 > - **Linux:** `~/.mmex/mmexini.db3`
+
+---
+
+## Option 2: Local Installation (Python `.venv`)
+
+### 1. Install Dependencies
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt -r requirements-dev.txt
+```
+
+### 2. Try It with the Sample Database (Optional)
+Generate a sample encrypted `database.mmb` (password: `demo1234`) with 12 months of transactions, splits, tags, custom fields, and custom `REPORT_V1` reports:
+```bash
+./script/reset_sample_db.sh
+```
+
+### 3. Start the Server
+```bash
+# Uses ./database.mmb by default, or pass your own .mmb / .emb path:
+./script/start.sh /path/to/your_database.emb
+```
+- Open `http://localhost:8000` (or `http://<this-machine-ip>:8000` from another device on your network).
+- Press `Ctrl+C` in the terminal anytime to stop the server cleanly.
 
 ---
 
@@ -157,27 +187,52 @@ Set `OIDC_ENABLED=true` to enable multi-user mode (when `false`, MMEX Web Viewer
 
 ---
 
-## Option 2: Local Installation (Python `.venv`)
+## Environment Variables Reference
 
-### 1. Install Dependencies
-```bash
-python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt -r requirements-dev.txt
-```
+### Core & Database
+| Variable | Default | Description |
+|---|---|---|
+| `MMB_PATH` | `/data/database.mmb` | Path to the default `.mmb` or `.emb` database file (its parent folder is browsable in single-user mode). |
+| `MMEX_INI_PATH` | *(auto-detect)* | Optional explicit path to desktop `mmexini.db3`. When unset, checks `mmexini.db3` in the active database folder. |
+| `MMB_UPLOAD_ENABLE` | `true` | Allow uploading/deleting `.mmb`, `.emb`, and `mmexini.db3` files in the UI (`false` for strict read-only sync). |
+| `MMB_MAX_UPLOAD_MB` | `100` | Maximum upload size in MiB for database/settings uploads. |
+| `DATA_DIR` | *(parent of `MMB_PATH`)* | Root data directory for multi-user `.mmex-auth/users.db` and `/users/<slug>/` folders. |
+| `NATIVE_MANIFEST_PATH` | `app/native_reports_manifest.json` | Optional override path for the MMEX native reports & date-range manifest JSON. |
 
-### 2. Try It with the Sample Database (Optional)
-Generate a sample encrypted `database.mmb` (password: `demo1234`) with 4 accounts, 6 months of transactions, a custom DB date range, and 6 custom `REPORT_V1` reports:
-```bash
-./script/reset_sample_db.sh
-```
+### Security, Sessions & Reports
+| Variable | Default | Description |
+|---|---|---|
+| `SECURE_COOKIES` | `false` | Set `true` behind an HTTPS reverse proxy to mark session cookies `Secure`. |
+| `SESSION_TTL_HOURS` | `12` | In-memory database unlock & OIDC auth session lifetime in hours. |
+| `REPORT_SHOW_LUA_ERRORS` | `false` | When `false`, mirrors MMEX Desktop by swallowing `handle_record`/`complete` Lua runtime errors; set `true` to show a top red alert box for debugging. |
 
-### 3. Start the Server
-```bash
-# Uses ./database.mmb by default, or pass your own .mmb / .emb path:
-./script/start.sh /path/to/your_database.emb
-```
-- Open `http://localhost:8000` (or `http://<this-machine-ip>:8000` from another device on your network).
-- Press `Ctrl+C` in the terminal anytime to stop the server cleanly.
+### WebDAV Sync
+| Variable | Default | Description |
+|---|---|---|
+| `WEBDAV_ENABLE` | `false` | Enable the hardened `WsgiDAV` push-sync endpoint (fail-closed if credentials are missing in single-user mode). |
+| `WEBDAV_PATH` | `/webdav` | Mount path for the WebDAV endpoint. |
+| `WEBDAV_USER` | *(empty)* | Single-user WebDAV username (ignored when `OIDC_ENABLED=true`). |
+| `WEBDAV_PASSWORD` | *(empty)* | Single-user WebDAV password (ignored when `OIDC_ENABLED=true`). |
+| `WEBDAV_PASSWORD_FILE` | *(empty)* | Optional file path (e.g. Docker secret) containing `WEBDAV_PASSWORD`. |
+| `WEBDAV_MAX_FAILED_ATTEMPTS` | `5` | Failed auth attempts per client IP before rate-limiting (`429`). |
+| `WEBDAV_LOCKOUT_SECONDS` | `60` | Lockout duration in seconds after exceeding `WEBDAV_MAX_FAILED_ATTEMPTS`. |
+
+### Multi-User OIDC & Admin
+| Variable | Default | Description |
+|---|---|---|
+| `OIDC_ENABLED` | `false` | Enable multi-user OIDC SSO, Admin user management, and per-user chrooted folders/WebDAV. |
+| `OIDC_ISSUER_URL` | *(empty)* | OIDC provider issuer URL (used for `.well-known/openid-configuration` discovery). |
+| `OIDC_CLIENT_ID` | *(empty)* | OIDC client ID. |
+| `OIDC_CLIENT_SECRET` | *(empty)* | OIDC client secret (optional for public PKCE clients). |
+| `OIDC_REDIRECT_URI` | *(empty)* | Full callback URL (`https://<your-host>/api/auth/oidc/callback`). |
+| `OIDC_DISPLAY_NAME` | `SSO / OIDC` | Button label on the SSO sign-in card. |
+| `OIDC_SCOPES` | `openid profile email` | Space-separated OIDC scopes requested during login. |
+| `OIDC_USERNAME_CLAIM` | `preferred_username` | ID token / userinfo claim mapped to pre-approved OIDC usernames. |
+| `OIDC_CA_CERT` | *(empty)* | Optional custom CA certificate bundle path for self-signed/internal OIDC issuers. |
+| `OIDC_TLS_SKIP_VERIFY` | `false` | Skip TLS verification for OIDC discovery/token/JWKS calls (dev/testing only). |
+| `ADMIN_USERNAME` | `admin` | Local Admin username for bootstrap & first-run setup. |
+| `ADMIN_PASSWORD` | *(empty)* | Optional non-interactive Admin bootstrap password (min 8 chars). |
+| `ADMIN_RESET_PASSWORD` | *(empty)* | Emergency Admin password reset on startup (revokes old Admin sessions; remove after use). |
 
 ---
 
@@ -201,7 +256,7 @@ When a new version of Money Manager Ex is released, refresh both the native repo
 # Optionally pass pytest flags (e.g. filter by test name)
 ./script/test.sh -k test_auth
 
-# Regenerate the 8 PNG screenshots in docs/screenshots/ (uses headless Chrome + Playwright)
+# Regenerate the 10 PNG screenshots in docs/screenshots/ (uses headless Chrome + Playwright)
 ./script/capture_screenshots.sh
 ```
 

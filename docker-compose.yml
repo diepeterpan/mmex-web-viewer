@@ -10,6 +10,8 @@ services:
       - MMB_UPLOAD_ENABLE=true
       # - MMEX_INI_PATH=/data/mmexini.db3
       # - MMB_MAX_UPLOAD_MB=100
+      # - SECURE_COOKIES=false
+      # - SESSION_TTL_HOURS=12
       # - REPORT_SHOW_LUA_ERRORS=false
       # Optional WebDAV push sync (e.g. FreeFileSync + RealTimeSync); requires writable /data mount below
       # - WEBDAV_ENABLE=true

@@ -1856,6 +1856,8 @@ def test_screenshot_capture_script_and_docs_screenshots():
         "06-native-report-chart.png",
         "07-custom-grm-report.png",
         "08-ipad-responsive.png",
+        "09-dashboard.png",
+        "10-multiuser-admin.png",
     ]
     for fname in expected:
         p = shots_dir / fname

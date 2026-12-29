@@ -117,11 +117,15 @@ def capture_screenshots(output_dir: Path) -> None:
                 page.wait_for_selector("#db-browser", state="visible")
                 page.screenshot(path=str(output_dir / "01-unlock-browser.png"))
 
-                # Login & wait for home screen
+                # Login & wait for Dashboard landing page
                 page.fill("#db-password", "demo1234")
                 page.click("#unlock-form button[type='submit']")
                 page.wait_for_selector("#app-view", state="visible")
                 _wait_for_veil_clear(page)
+                frame = page.frame_locator("#report-frame")
+                frame.locator(".apexcharts-canvas").first.wait_for(state="visible", timeout=15000)
+                page.wait_for_timeout(300)
+                page.screenshot(path=str(output_dir / "09-dashboard.png"))
 
                 # 2. Bank Account Register (Main Checking)
                 _expand_sidebar_root(page, "Bank Accounts")
@@ -217,6 +221,57 @@ def capture_screenshots(output_dir: Path) -> None:
                 ipad_page.screenshot(path=str(output_dir / "08-ipad-responsive.png"))
                 ipad_ctx.close()
 
+                # 10. Multi-User OIDC Admin View (1440x900)
+                oidc_port = _find_free_port()
+                oidc_url = f"http://127.0.0.1:{oidc_port}"
+                oidc_data = tmp_path / "oidc_data"
+                oidc_data.mkdir(parents=True, exist_ok=True)
+                oidc_env = os.environ.copy()
+                oidc_env["MMB_PATH"] = str(oidc_data / "database.mmb")
+                oidc_env["DATA_DIR"] = str(oidc_data)
+                oidc_env["OIDC_ENABLED"] = "true"
+                oidc_env["OIDC_ISSUER_URL"] = "https://auth.example.com"
+                oidc_env["OIDC_CLIENT_ID"] = "mmex-web-viewer"
+                oidc_env["OIDC_REDIRECT_URI"] = f"{oidc_url}/api/auth/oidc/callback"
+                oidc_env["WEBDAV_ENABLE"] = "true"
+                oidc_env["ADMIN_USERNAME"] = "admin"
+                oidc_env["ADMIN_PASSWORD"] = "adminpass123"
+                oidc_cmd = [
+                    str(uvicorn_bin if uvicorn_bin.is_file() else sys.executable),
+                    *([] if uvicorn_bin.is_file() else ["-m", "uvicorn"]),
+                    "app.main:app",
+                    "--host",
+                    "127.0.0.1",
+                    "--port",
+                    str(oidc_port),
+                    "--log-level",
+                    "warning",
+                ]
+                oidc_proc = subprocess.Popen(oidc_cmd, cwd=str(ROOT_DIR), env=oidc_env)
+                try:
+                    _wait_for_server(oidc_url)
+                    admin_ctx = browser.new_context(viewport={"width": 1440, "height": 900}, device_scale_factor=2)
+                    admin_page = admin_ctx.new_page()
+                    admin_page.goto(oidc_url, wait_until="networkidle")
+                    admin_page.wait_for_selector("#sso-login-view", state="visible")
+                    admin_page.locator("#sso-login-view summary").click()
+                    admin_page.fill("#admin-login-user", "admin")
+                    admin_page.fill("#admin-login-pass", "adminpass123")
+                    admin_page.click("#sso-login-view button:has-text('Sign In as Admin')")
+                    admin_page.wait_for_selector("#admin-view", state="visible")
+                    admin_page.fill("#new-oidc-username", "alice")
+                    admin_page.click("#admin-view button:has-text('Add OIDC User')")
+                    admin_page.wait_for_selector("#admin-view table tbody tr", state="visible")
+                    admin_page.wait_for_timeout(150)
+                    admin_page.screenshot(path=str(output_dir / "10-multiuser-admin.png"))
+                    admin_ctx.close()
+                finally:
+                    oidc_proc.terminate()
+                    try:
+                        oidc_proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        oidc_proc.kill()
+
                 browser.close()
         finally:
             proc.terminate()
@@ -225,7 +280,7 @@ def capture_screenshots(output_dir: Path) -> None:
             except subprocess.TimeoutExpired:
                 proc.kill()
 
-    print(f"Captured 8 screenshots -> {output_dir}")
+    print(f"Captured 10 screenshots -> {output_dir}")
 
 
 def main() -> int:
