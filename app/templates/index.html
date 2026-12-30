@@ -800,10 +800,12 @@
       return pattern
         .replace(/%Y/g, String(y))
         .replace(/%y/g, String(y).slice(-2))
+        .replace(/%Mon/g, SHORT_MONTHS[m - 1] || '')
         .replace(/%m/g, pad(m))
         .replace(/%d/g, pad(d))
         .replace(/%b/g, SHORT_MONTHS[m - 1] || '')
         .replace(/%B/g, FULL_MONTHS[m - 1] || '')
+        .replace(/%w/g, SHORT_DAYS[dt.getUTCDay()] || '')
         .replace(/%a/g, SHORT_DAYS[dt.getUTCDay()] || '')
         .replace(/%A/g, FULL_DAYS[dt.getUTCDay()] || '');
     }
@@ -4294,12 +4296,14 @@
       const months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
       const wkd = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
       const txt = mask
-        .replace('%Y', now.getFullYear())
-        .replace('%y', pad(now.getFullYear() % 100))
-        .replace('%m', pad(now.getMonth() + 1))
-        .replace('%d', pad(now.getDate()))
-        .replace('%b', months[now.getMonth()])
-        .replace('%a', wkd[now.getDay()]);
+        .replace(/%Y/g, now.getFullYear())
+        .replace(/%y/g, pad(now.getFullYear() % 100))
+        .replace(/%Mon/g, months[now.getMonth()])
+        .replace(/%m/g, pad(now.getMonth() + 1))
+        .replace(/%d/g, pad(now.getDate()))
+        .replace(/%b/g, months[now.getMonth()])
+        .replace(/%w/g, wkd[now.getDay()])
+        .replace(/%a/g, wkd[now.getDay()]);
       document.getElementById('pref-gen-date-sample').textContent = txt;
     }
 

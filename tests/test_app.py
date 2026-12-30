@@ -137,6 +137,12 @@ def test_db_settings_loading_and_fallbacks(sample_mmb):
 
     assert format_mmex_date("2026-12-27", "%d/%m/%Y") == "27/12/2026"
     assert format_mmex_date("2026-12-27", "%b %d, %Y") == "Dec 27, 2026"
+    # MMEX Desktop native %Mon and %w tokens (must NOT become 28-00on-2026)
+    assert format_mmex_date("2026-12-28", "%d-%Mon-%Y") == "28-Dec-2026"
+    assert format_mmex_date("2026-12-28", "%d %Mon %Y") == "28 Dec 2026"
+    assert format_mmex_date("2026-12-28", "%d-%Mon-%y") == "28-Dec-26"
+    assert format_mmex_date("2026-12-28", "%d %Mon'%y") == "28 Dec'26"
+    assert format_mmex_date("2026-12-28", "%w %d %Mon'%y") == "Mon 28 Dec'26"
     assert format_mmex_date("not-a-date", "%d/%m/%Y") == "not-a-date"
     assert format_mmex_date("", "%d/%m/%Y") == ""
 

@@ -50,10 +50,18 @@ def _parse_weekday(value: Optional[str]) -> int:
 
 
 def format_mmex_date(iso_str: str, date_format: str = "%Y-%m-%d") -> str:
-    """Format an ISO YYYY-MM-DD date string using an MMEX INFOTABLE_V1 DATEFORMAT."""
+    """Format an ISO YYYY-MM-DD date string using an MMEX INFOTABLE_V1 DATEFORMAT.
+
+    Mirrors MMEX Desktop's mmGetDateForDisplay() (src/util/_util.cpp) by translating
+    MMEX-specific %Mon (short month) and %w (short weekday) tokens before strftime,
+    while remaining compatible with standard POSIX %b / %a masks.
+    """
     if not iso_str or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", iso_str.strip()):
         return iso_str or ""
     fmt = (date_format or "%Y-%m-%d").strip()
+    # Translate MMEX custom tokens (%Mon -> %b, %w -> %a) so strftime never
+    # misinterprets %Mon as %M (minute '00') + 'on' (e.g. '28-00on-2026').
+    fmt = fmt.replace("%Mon", "%b").replace("%w", "%a")
     try:
         d = date.fromisoformat(iso_str.strip())
         return d.strftime(fmt)

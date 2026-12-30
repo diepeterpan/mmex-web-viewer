@@ -17,11 +17,11 @@ from app.settings import _safe_int, _table_exists, load_db_settings
 
 # Exact MMEX v1.9.5 g_date_formats_map() masks (src/util/_util.cpp:1703-1739)
 MMEX_DATE_FORMATS: List[Tuple[str, str]] = [
-    ("%d %b %Y", "DD Mon YYYY"),
-    ("%d %b %y", "DD Mon YY"),
-    ("%d-%b-%Y", "DD-Mon-YYYY"),
-    ("%d-%b-%y", "DD-Mon-YY"),
-    ("%d %b'%y", "DD Mon'YY"),
+    ("%d %Mon %Y", "DD Mon YYYY"),
+    ("%d %Mon %y", "DD Mon YY"),
+    ("%d-%Mon-%Y", "DD-Mon-YYYY"),
+    ("%d-%Mon-%y", "DD-Mon-YY"),
+    ("%d %Mon'%y", "DD Mon'YY"),
     ("%d %m %y", "DD MM YY"),
     ("%d %m %Y", "DD MM YYYY"),
     ("%d,%m,%y", "DD,MM,YY"),
@@ -36,7 +36,7 @@ MMEX_DATE_FORMATS: List[Tuple[str, str]] = [
     ("%d/%m'%Y", "DD/MM'YYYY"),
     ("%d-%m-%y", "DD-MM-YY"),
     ("%d-%m-%Y", "DD-MM-YYYY"),
-    ("%a %d %b'%y", "Wkd DD Mon'YY"),
+    ("%w %d %Mon'%y", "Day DD Mon'YY"),
     ("%m.%d.%y", "MM.DD.YY"),
     ("%m.%d.%Y", "MM.DD.YYYY"),
     ("%m/%d/%y", "MM/DD/YY"),
@@ -51,14 +51,14 @@ MMEX_DATE_FORMATS: List[Tuple[str, str]] = [
     ("%Y.%m.%d", "YYYY.MM.DD"),
 ]
 
-# Maps MMEX %Mon / %w tokens when stored in INFOTABLE_V1.DATEFORMAT
-_MMEX_MASK_TO_STRFTIME = {
-    "%d %Mon %Y": "%d %b %Y",
-    "%d %Mon %y": "%d %b %y",
-    "%d-%Mon-%Y": "%d-%b-%Y",
-    "%d-%Mon-%y": "%d-%b-%y",
-    "%d %Mon'%y": "%d %b'%y",
-    "%w %d %Mon'%y": "%a %d %b'%y",
+# Maps POSIX %b / %a masks back to native MMEX %Mon / %w tokens for Desktop compatibility
+_STRFTIME_TO_MMEX_MASK = {
+    "%d %b %Y": "%d %Mon %Y",
+    "%d %b %y": "%d %Mon %y",
+    "%d-%b-%Y": "%d-%Mon-%Y",
+    "%d-%b-%y": "%d-%Mon-%y",
+    "%d %b'%y": "%d %Mon'%y",
+    "%a %d %b'%y": "%w %d %Mon'%y",
 }
 
 _HOMEPAGE_RANGE_LABELS: List[str] = [
@@ -268,7 +268,7 @@ def load_preferences_payload(
 
     writable, ro_reason = is_settings_writable(mmb_path=mmb_path, storage_dir=storage_dir)
     raw_df = info_upper.get("DATEFORMAT") or "%Y-%m-%d"
-    norm_df = _MMEX_MASK_TO_STRFTIME.get(raw_df, raw_df)
+    norm_df = _STRFTIME_TO_MMEX_MASK.get(raw_df, raw_df)
     if norm_df not in {m for m, _ in MMEX_DATE_FORMATS}:
         MMEX_DATE_FORMATS_OUT = [(norm_df, norm_df)] + MMEX_DATE_FORMATS
     else:
@@ -412,6 +412,7 @@ def _apply_general(mmb_conn, ini_conn, data: Dict[str, Any], confirm_purge: bool
         _upsert_setting(ini_conn, "LANGUAGE", str(_safe_int(data["language"], -1, -1, 10000)))
     if "date_format" in data:
         df = str(data["date_format"] or "%Y-%m-%d").strip() or "%Y-%m-%d"
+        df = _STRFTIME_TO_MMEX_MASK.get(df, df)
         _upsert_infotable(mmb_conn, "DATEFORMAT", df)
     if "locale" in data:
         _upsert_infotable(mmb_conn, "LOCALE", str(data["locale"] or "").strip())
