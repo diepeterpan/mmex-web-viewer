@@ -3670,6 +3670,208 @@ def test_dashboard_and_asset_valuation_mmex_parity(tmp_path, monkeypatch):
     assert f"{3880.0 + comp_inv_asset:,.2f}" in dash2
 
 
+def test_account_detail_api_and_ui_playwright(tmp_path, monkeypatch):
+    """Verify AccountDialog read-only replica API, sidebar context menu, header info button, and modal UI."""
+    import os
+    import shutil
+    import socket
+    import subprocess
+    import sys
+    import urllib.request
+    from playwright.sync_api import sync_playwright
+    from sqlcipher3 import dbapi2 as sqlcipher
+    from app.db import set_active_mmb_path
+    from script.create_sample_db import create_sample_db
+
+    db_file = tmp_path / "acct_dlg.mmb"
+    create_sample_db(str(db_file), "demo1234", force=True)
+
+    sc = sqlcipher.connect(str(db_file))
+    sc.execute("PRAGMA key = 'demo1234';")
+    sc.execute(
+        """
+        UPDATE ACCOUNTLIST_V1
+        SET NOTES = 'Primary household checking',
+            HELDAT = 'First National Bank',
+            WEBSITE = 'https://bank.example.com',
+            CONTACTINFO = 'support@bank.example.com',
+            ACCESSINFO = 'user-secret-pin',
+            STATEMENTLOCKED = 1,
+            STATEMENTDATE = '2026-12-15',
+            MINIMUMBALANCE = 500.00
+        WHERE ACCOUNTID = 1
+        """
+    )
+    sc.execute(
+        """
+        UPDATE ACCOUNTLIST_V1
+        SET INTERESTRATE = 18.75,
+            PAYMENTDUEDATE = '2026-12-28',
+            MINIMUMPAYMENT = 125.50
+        WHERE ACCOUNTID = 3
+        """
+    )
+    sc.execute(
+        """
+        CREATE TABLE IF NOT EXISTS ATTACHMENT_V1 (
+            ATTACHMENTID integer primary key,
+            REFTYPE TEXT NOT NULL,
+            REFID integer NOT NULL,
+            DESCRIPTION TEXT,
+            FILENAME TEXT NOT NULL
+        )
+        """
+    )
+    sc.execute(
+        "INSERT INTO ATTACHMENT_V1 (ATTACHMENTID, REFTYPE, REFID, DESCRIPTION, FILENAME) "
+        "VALUES (1, 'BankAccount', 1, 'Welcome Letter', 'bank_welcome.pdf')"
+    )
+    sc.commit()
+    sc.close()
+
+    monkeypatch.setenv("MMB_PATH", str(db_file))
+    set_active_mmb_path(str(db_file))
+
+    unauth = TestClient(app)
+    assert unauth.get("/api/accounts/1/detail").status_code == 401
+
+    client = TestClient(app)
+    assert client.post("/api/login", json={"password": "demo1234"}).status_code == 200
+    assert client.get("/api/accounts/999999/detail").status_code == 404
+
+    ba = client.get("/api/bank-accounts").json()
+    bank_sec = next(s for s in ba["sections"] if s["id"] == "bank-all")
+    chk_entry = next(a for a in bank_sec["accounts"] if a["id"] == 1)
+    assert chk_entry["website"] == "https://bank.example.com"
+
+    chk_det = client.get("/api/accounts/1/detail").json()
+    assert chk_det["name"] == "Main Checking"
+    assert chk_det["account_type"] == "Checking"
+    assert chk_det["number_label"] == "Account Number:"
+    assert chk_det["account_num"] == "CHK-1001"
+    assert chk_det["opening_date"] == "01/01/2024"
+    assert chk_det["statement_locked"] is True
+    assert chk_det["statement_date"] == "15/12/2026"
+    assert chk_det["minimum_balance"] == "$500.00"
+    assert chk_det["has_access_info"] is True
+    assert chk_det["access_info"] == "user-secret-pin"
+    assert chk_det["attachments"] == [{"filename": "bank_welcome.pdf", "description": "Welcome Letter"}]
+
+    cc_det = client.get("/api/accounts/3/detail").json()
+    assert cc_det["account_type"] == "Credit Card"
+    assert cc_det["number_label"] == "Card Number:"
+    assert cc_det["credit_limit"] == "$5,000.00"
+    assert cc_det["interest_rate"] == "18.75"
+    assert cc_det["payment_due_date"] == "28/12/2026"
+    assert cc_det["minimum_payment"] == "$125.50"
+
+    exec_path = next(
+        (shutil.which(b) for b in ("google-chrome", "chromium", "chromium-browser") if shutil.which(b)),
+        None,
+    )
+    if not exec_path:
+        return
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        port = int(s.getsockname()[1])
+
+    env = os.environ.copy()
+    env["MMB_PATH"] = str(db_file)
+    env["WEBDAV_ENABLE"] = "false"
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(port), "--log-level", "warning"],
+        cwd=str(Path(__file__).resolve().parent.parent),
+        env=env,
+    )
+    base_url = f"http://127.0.0.1:{port}"
+
+    try:
+        for _ in range(50):
+            try:
+                if urllib.request.urlopen(f"{base_url}/api/status", timeout=1).status == 200:
+                    break
+            except Exception:
+                import time as _time
+                _time.sleep(0.15)
+
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(headless=True, executable_path=exec_path)
+            page = browser.new_page(viewport={"width": 1440, "height": 900})
+            page.goto(base_url, wait_until="networkidle")
+
+            page.fill("#db-password", "demo1234")
+            page.click("#unlock-submit-btn")
+            page.wait_for_selector("button.nav-item", state="attached")
+            page.evaluate("() => { document.querySelectorAll('details').forEach(d => d.open = true); }")
+
+            # 1. Right-click Main Checking -> Context menu -> View Account…
+            page.locator('#sidebar button.nav-item[data-acct-id="1"]').click(button="right")
+            page.wait_for_selector("#acct-context-menu.open", state="visible")
+            assert not page.is_disabled("#acct-ctx-web-btn")
+            page.click("#acct-ctx-view-btn")
+            page.wait_for_selector("#acct-detail-modal.open", state="visible")
+
+            assert "View Account — Main Checking" in page.inner_text("#acct-detail-title")
+            assert page.locator("#acct-detail-modal .acct-dlg-tab-btn").count() == 4
+            assert "Primary household checking" in page.locator("#acct-detail-modal textarea").input_value()
+
+            # Switch to Other tab: Account Number:, masked Access Info -> Show/Hide
+            page.locator('#acct-detail-modal .acct-dlg-tab-btn[data-tab="other"]').click()
+            assert "Account Number:" in page.inner_text('#acct-detail-modal .acct-dlg-tab-pane[data-tab="other"]')
+            assert page.locator("#acct-dlg-access-val").input_value() == "********************"
+            page.click("#acct-dlg-access-btn")
+            assert page.locator("#acct-dlg-access-val").input_value() == "user-secret-pin"
+            page.click("#acct-dlg-access-btn")
+            assert page.locator("#acct-dlg-access-val").input_value() == "********************"
+
+            # Attachments badge & list toggle
+            assert page.inner_text("#acct-detail-att-count").strip() == "1"
+            page.click("#acct-detail-att-btn")
+            assert "bank_welcome.pdf" in page.inner_text("#acct-dlg-att-list")
+            page.click("#acct-detail-modal button:has-text('Close')")
+            page.wait_for_selector("#acct-detail-modal.open", state="hidden")
+
+            # 2. Right-click Credit Card (no website) -> Launch Website disabled -> Card Number: & Credit tab
+            page.locator('#sidebar button.nav-item[data-acct-id="3"]').click(button="right")
+            page.wait_for_selector("#acct-context-menu.open", state="visible")
+            assert page.is_disabled("#acct-ctx-web-btn")
+            page.click("#acct-ctx-view-btn")
+            page.wait_for_selector("#acct-detail-modal.open", state="visible")
+            page.locator('#acct-detail-modal .acct-dlg-tab-btn[data-tab="other"]').click()
+            assert "Card Number:" in page.inner_text('#acct-detail-modal .acct-dlg-tab-pane[data-tab="other"]')
+            page.locator('#acct-detail-modal .acct-dlg-tab-btn[data-tab="credit"]').click()
+            assert page.locator('#acct-detail-modal .acct-dlg-tab-pane[data-tab="credit"] input').first.input_value() == "$5,000.00"
+            page.keyboard.press("Escape")
+            page.wait_for_selector("#acct-detail-modal.open", state="hidden")
+
+            # 3. Header info button (ⓘ): hidden on group view, visible on single account & stock portfolio
+            page.locator("#sidebar .summary-link", has_text="Bank Accounts").click()
+            page.wait_for_selector("#account-view", state="visible")
+            assert not page.is_visible("#acct-info-btn")
+
+            page.locator('#sidebar button.nav-item[data-acct-id="1"]').click()
+            page.wait_for_selector("#acct-info-btn", state="visible")
+            page.click("#acct-info-btn")
+            page.wait_for_selector("#acct-detail-modal.open", state="visible")
+            page.click("#acct-detail-modal button:has-text('Close')")
+
+            page.locator("#sidebar .summary-link", has_text="Global Equity Portfolio").click()
+            page.wait_for_selector("#stock-info-btn", state="visible")
+            page.click("#stock-info-btn")
+            page.wait_for_selector("#acct-detail-modal.open", state="visible")
+            assert "Global Equity Portfolio" in page.inner_text("#acct-detail-title")
+            page.click("#acct-detail-modal button:has-text('Close')")
+
+            browser.close()
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+
+
 
 
 

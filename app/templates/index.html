@@ -170,7 +170,69 @@
     /* Read-Only Account Transactions Viewer */
     #account-view { display: none; flex: 1; flex-direction: column; min-height: 0; background: #fff; }
     .acct-header { padding: 10px 14px 6px; border-bottom: 1px solid #e2e8f0; background: #fff; }
-    .acct-header h3 { font-size: 16px; color: #0f172a; margin-bottom: 3px; }
+    .acct-header-title-row { display: flex; align-items: center; gap: 6px; margin-bottom: 3px; }
+    .acct-header-title-row h3 { font-size: 16px; color: #0f172a; margin-bottom: 0; }
+    .acct-info-btn {
+      display: none; align-items: center; justify-content: center;
+      width: 22px; height: 22px; padding: 0; border-radius: 50%;
+      background: #f1f5f9; color: #475569; border: 1px solid #cbd5e1;
+      font-size: 12px; font-weight: 700; line-height: 1; flex-shrink: 0;
+    }
+    .acct-info-btn:hover { background: #e2e8f0; color: #0f172a; }
+    .acct-ctx-menu {
+      display: none; position: fixed; z-index: 120; min-width: 196px;
+      background: #fff; border: 1px solid #cbd5e1; border-radius: 8px;
+      box-shadow: 0 8px 24px rgba(15,23,42,0.16); padding: 4px;
+    }
+    .acct-ctx-menu.open { display: block; }
+    .acct-ctx-item {
+      display: flex; align-items: center; gap: 8px; width: 100%; text-align: left;
+      background: transparent; color: #1e293b; padding: 7px 10px; border-radius: 5px;
+      font-size: 13px; white-space: nowrap;
+    }
+    .acct-ctx-item:hover:not(:disabled) { background: #ecfdf5; color: var(--mmex-green-dark); }
+    .acct-ctx-item:disabled { color: #94a3b8; cursor: not-allowed; }
+    .mmex-modal.acct-dlg-modal { max-width: 560px; }
+    .acct-dlg-tabs { display: flex; gap: 4px; border-bottom: 1px solid #cbd5e1; margin: 12px 0 10px; }
+    .acct-dlg-tab-btn {
+      padding: 6px 12px; font-size: 13px; font-weight: 600; color: #475569;
+      background: #f8fafc; border: 1px solid transparent; border-bottom: none;
+      border-radius: 6px 6px 0 0; margin-bottom: -1px;
+    }
+    .acct-dlg-tab-btn:hover { color: #0f172a; background: #f1f5f9; }
+    .acct-dlg-tab-btn.active { color: var(--mmex-green-dark); background: #fff; border-color: #cbd5e1; border-bottom-color: #fff; }
+    .acct-dlg-tab-pane { display: none; min-height: 158px; }
+    .acct-dlg-tab-pane.active { display: block; }
+    .acct-dlg-row { display: grid; grid-template-columns: 126px 1fr; align-items: center; gap: 6px 12px; margin-bottom: 8px; }
+    .acct-dlg-row:last-child { margin-bottom: 0; }
+    .acct-dlg-label { font-size: 13px; color: #1e293b; font-weight: 600; }
+    .acct-dlg-val {
+      width: 100%; padding: 5px 9px; border: 1px solid #cbd5e1; border-radius: 6px;
+      background: #fff; color: #0f172a; font-size: 13px; font-family: inherit;
+    }
+    .acct-dlg-val.right { text-align: right; font-variant-numeric: tabular-nums; }
+    .acct-dlg-check { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; color: #1e293b; }
+    .acct-dlg-notes {
+      width: 100%; min-height: 146px; padding: 7px 9px; border: 1px solid #cbd5e1; border-radius: 6px;
+      background: #fff; color: #0f172a; font-size: 13px; font-family: inherit; resize: vertical; line-height: 1.4;
+    }
+    .acct-dlg-inline { display: flex; align-items: center; gap: 6px; }
+    .acct-dlg-inline .acct-dlg-val { flex: 1; min-width: 0; }
+    .acct-dlg-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 16px; background: #f8fafc; border-top: 1px solid #e2e8f0; }
+    .acct-dlg-foot-left { display: flex; align-items: center; gap: 8px; }
+    .acct-dlg-icon-box { width: 26px; height: 26px; padding: 3px; border: 1px solid #cbd5e1; border-radius: 6px; background: #fff; display: inline-flex; align-items: center; justify-content: center; }
+    .acct-dlg-icon-box img { width: 18px; height: 18px; object-fit: contain; }
+    .acct-dlg-att-btn {
+      display: inline-flex; align-items: center; gap: 5px; padding: 4px 9px;
+      border: 1px solid #cbd5e1; border-radius: 6px; background: #fff; color: #334155; font-size: 12px; font-weight: 600;
+    }
+    .acct-dlg-att-btn:hover:not(:disabled) { background: #f1f5f9; color: #0f172a; }
+    .acct-dlg-att-btn:disabled { opacity: 0.55; cursor: default; }
+    .acct-dlg-att-btn img { width: 15px; height: 15px; }
+    .acct-dlg-att-list { display: none; margin-top: 10px; border: 1px solid #e2e8f0; border-radius: 6px; background: #f8fafc; padding: 8px 10px; font-size: 12px; }
+    .acct-dlg-att-list.open { display: block; }
+    .acct-dlg-att-list ul { margin: 4px 0 0 16px; }
+    .acct-dlg-att-list li { margin-bottom: 3px; word-break: break-word; }
     .acct-balances { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; font-size: 12px; color: #475569; }
     .acct-balances strong { color: #0f172a; font-variant-numeric: tabular-nums; }
     .acct-credit-meter { display: inline-flex; align-items: center; gap: 6px; }
@@ -566,7 +628,10 @@
       <iframe id="report-frame" sandbox="allow-scripts"></iframe>
       <div id="account-view">
         <div class="acct-header">
-          <h3 id="acct-view-title">Bank Accounts</h3>
+          <div class="acct-header-title-row">
+            <h3 id="acct-view-title">Bank Accounts</h3>
+            <button type="button" id="acct-info-btn" class="acct-info-btn" title="View Account Details" aria-label="View Account Details" onclick="openAccountDetailModal(acctState.target)">ⓘ</button>
+          </div>
           <div class="acct-balances" id="acct-view-balances"></div>
         </div>
         <div class="acct-toolbar">
@@ -627,7 +692,10 @@
 
       <div id="stock-view">
         <div class="acct-header">
-          <h3 id="stock-view-title">Stock Portfolios</h3>
+          <div class="acct-header-title-row">
+            <h3 id="stock-view-title">Stock Portfolios</h3>
+            <button type="button" id="stock-info-btn" class="acct-info-btn" title="View Account Details" aria-label="View Account Details" onclick="openAccountDetailModal(stockState.accountId)">ⓘ</button>
+          </div>
           <div class="acct-balances" id="stock-view-summary"></div>
         </div>
         <div class="acct-toolbar">
@@ -774,6 +842,12 @@
     </div>
   </div>
 
+  <!-- Sidebar Account Context Menu -->
+  <div id="acct-context-menu" class="acct-ctx-menu" role="menu">
+    <button type="button" id="acct-ctx-view-btn" class="acct-ctx-item" role="menuitem" onclick="onCtxViewAccount()">View Account…</button>
+    <button type="button" id="acct-ctx-web-btn" class="acct-ctx-item" role="menuitem" onclick="onCtxLaunchWebsite()">Launch Account Website</button>
+  </div>
+
   <!-- Read-Only View Transaction Modal -->
   <div id="trx-view-modal" class="mmex-modal-backdrop" onclick="if (event.target === this) closeTrxModal()">
     <div class="mmex-modal trx-modal-compact">
@@ -784,6 +858,27 @@
       <div class="mmex-modal-body" id="trx-modal-body"></div>
       <div class="mmex-modal-foot trx-modal-foot-center">
         <button type="button" class="btn-tree-toggle" onclick="closeTrxModal()">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Read-Only View Account Modal (AccountDialog Replica) -->
+  <div id="acct-detail-modal" class="mmex-modal-backdrop" onclick="if (event.target === this) closeAccountDetailModal()">
+    <div class="mmex-modal acct-dlg-modal">
+      <div class="mmex-modal-head">
+        <h3 id="acct-detail-title">View Account</h3>
+        <button type="button" class="btn-ghost btn-sm" onclick="closeAccountDetailModal()">✕</button>
+      </div>
+      <div class="mmex-modal-body" id="acct-detail-body"></div>
+      <div class="acct-dlg-foot">
+        <div class="acct-dlg-foot-left">
+          <span class="acct-dlg-icon-box"><img id="acct-detail-icon" src="/static/icons/SAVINGS_NORMAL.svg" alt=""></span>
+          <button type="button" id="acct-detail-att-btn" class="acct-dlg-att-btn" onclick="toggleAcctAttachments()">
+            <img src="/static/icons/ATTACHMENTS.svg" alt="">
+            <span id="acct-detail-att-count">0</span>
+          </button>
+        </div>
+        <button type="button" class="btn-tree-toggle" onclick="closeAccountDetailModal()">Close</button>
       </div>
     </div>
   </div>
@@ -1218,13 +1313,19 @@
       if (dd && !dd.contains(e.target)) closePeriodMenu();
       const add = document.getElementById('acct-period-dropdown');
       if (add && !add.contains(e.target)) closeAcctPeriodMenu();
+      const ctx = document.getElementById('acct-context-menu');
+      if (ctx && !ctx.contains(e.target)) closeAccountContextMenu();
     });
+    window.addEventListener('blur', () => closeAccountContextMenu());
+    window.addEventListener('scroll', () => closeAccountContextMenu(), true);
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
         closePeriodMenu();
         closeAcctPeriodMenu();
         closeAccountFilterModal();
         closeTrxModal();
+        closeAccountContextMenu();
+        closeAccountDetailModal();
       }
     });
 
@@ -2097,6 +2198,7 @@
                 if (accLabel) {
                   accLabel.className = 'summary-link';
                   accLabel.title = `View ${acc.name}`;
+                  attachAccountContextMenu(accLabel, acc.id, acc.website || '');
                   accLabel.onclick = (e) => {
                     e.preventDefault();
                     e.stopPropagation();
@@ -2119,6 +2221,7 @@
                   const chSp = document.createElement('span');
                   chSp.textContent = ch.name;
                   chBtn.appendChild(chSp);
+                  attachAccountContextMenu(chBtn, ch.target || ch.id, ch.website || '');
                   chBtn.onclick = () => {
                     clearSidebarActive();
                     chBtn.classList.add('active');
@@ -2142,6 +2245,7 @@
                 const sp = document.createElement('span');
                 sp.textContent = acc.name;
                 btn.appendChild(sp);
+                attachAccountContextMenu(btn, acc.id, acc.website || '');
                 btn.onclick = () => {
                   clearSidebarActive();
                   btn.classList.add('active');
@@ -2780,6 +2884,10 @@
       acctState.allRows = data.rows || [];
 
       document.getElementById('acct-view-title').textContent = acct.name || 'Account';
+      const acctInfoBtn = document.getElementById('acct-info-btn');
+      if (acctInfoBtn) {
+        acctInfoBtn.style.display = (acct.is_account && acct.id) ? 'inline-flex' : 'none';
+      }
       const balBox = document.getElementById('acct-view-balances');
       if (acct.show_summary === false) {
         balBox.innerHTML = '';
@@ -3245,6 +3353,160 @@
       document.getElementById('trx-view-modal').classList.remove('open');
     }
 
+    let acctCtxState = { accountId: null, website: '' };
+    let acctDetailAccessInfo = '';
+    let acctDetailAccessVisible = false;
+
+    function _isSafeHttpUrl(url) {
+      return /^https?:\/\/\S+$/i.test(String(url || '').trim());
+    }
+
+    function attachAccountContextMenu(el, accountId, website) {
+      if (!el || accountId == null) return;
+      el.addEventListener('contextmenu', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        openAccountContextMenu(ev, accountId, website);
+      });
+    }
+
+    function openAccountContextMenu(ev, accountId, website) {
+      const menu = document.getElementById('acct-context-menu');
+      if (!menu) return;
+      acctCtxState.accountId = Number(accountId);
+      acctCtxState.website = String(website || '').trim();
+      const webBtn = document.getElementById('acct-ctx-web-btn');
+      if (webBtn) {
+        webBtn.disabled = !_isSafeHttpUrl(acctCtxState.website);
+      }
+      menu.style.left = '0px';
+      menu.style.top = '0px';
+      menu.classList.add('open');
+      const rect = menu.getBoundingClientRect();
+      const left = Math.min(ev.clientX, Math.max(4, window.innerWidth - rect.width - 8));
+      const top = Math.min(ev.clientY, Math.max(4, window.innerHeight - rect.height - 8));
+      menu.style.left = `${left}px`;
+      menu.style.top = `${top}px`;
+    }
+
+    function closeAccountContextMenu() {
+      const menu = document.getElementById('acct-context-menu');
+      if (menu) menu.classList.remove('open');
+    }
+
+    function onCtxViewAccount() {
+      const id = acctCtxState.accountId;
+      closeAccountContextMenu();
+      if (id != null) openAccountDetailModal(id);
+    }
+
+    function onCtxLaunchWebsite() {
+      const url = acctCtxState.website;
+      closeAccountContextMenu();
+      if (_isSafeHttpUrl(url)) {
+        window.open(url, '_blank', 'noopener,noreferrer');
+      }
+    }
+
+    function switchAcctDetailTab(tabName) {
+      document.querySelectorAll('#acct-detail-modal .acct-dlg-tab-btn').forEach(b => {
+        b.classList.toggle('active', b.dataset.tab === tabName);
+      });
+      document.querySelectorAll('#acct-detail-modal .acct-dlg-tab-pane').forEach(p => {
+        p.classList.toggle('active', p.dataset.tab === tabName);
+      });
+    }
+
+    function toggleAcctAccessInfo() {
+      const input = document.getElementById('acct-dlg-access-val');
+      const btn = document.getElementById('acct-dlg-access-btn');
+      if (!input || !btn) return;
+      acctDetailAccessVisible = !acctDetailAccessVisible;
+      input.value = acctDetailAccessVisible ? acctDetailAccessInfo : '********************';
+      btn.textContent = acctDetailAccessVisible ? 'Hide' : 'Show';
+    }
+
+    function toggleAcctAttachments() {
+      const box = document.getElementById('acct-dlg-att-list');
+      if (box) box.classList.toggle('open');
+    }
+
+    async function openAccountDetailModal(accountId) {
+      if (accountId == null) return;
+      const aid = Number(accountId);
+      if (!Number.isFinite(aid) || aid <= 0) return;
+
+      const res = await fetch(`/api/accounts/${aid}/detail`);
+      if (!res.ok) return;
+      const d = await res.json();
+
+      acctDetailAccessInfo = d.access_info || '';
+      acctDetailAccessVisible = false;
+
+      document.getElementById('acct-detail-title').textContent = `View Account — ${d.name || ''}`;
+      document.getElementById('acct-detail-icon').src = d.icon || '/static/icons/SAVINGS_NORMAL.svg';
+
+      const atts = Array.isArray(d.attachments) ? d.attachments : [];
+      document.getElementById('acct-detail-att-count').textContent = String(atts.length);
+      document.getElementById('acct-detail-att-btn').disabled = atts.length === 0;
+
+      const safeWeb = _isSafeHttpUrl(d.website) ? d.website : '';
+      const webLinkHtml = safeWeb
+        ? `<a class="btn-tree-toggle" style="text-decoration:none;" href="${escapeHtml(safeWeb)}" target="_blank" rel="noopener noreferrer" title="Launch Account Website">↗</a>`
+        : '';
+
+      const accessHtml = d.has_access_info
+        ? `<div class="acct-dlg-inline"><input id="acct-dlg-access-val" class="acct-dlg-val" type="text" readonly value="********************"><button type="button" id="acct-dlg-access-btn" class="btn-tree-toggle" onclick="toggleAcctAccessInfo()">Show</button></div>`
+        : `<input class="acct-dlg-val" type="text" readonly value="">`;
+
+      const attItemsHtml = atts.length
+        ? `<ul>${atts.map(a => `<li><strong>${escapeHtml(a.filename)}</strong>${a.description ? ` — ${escapeHtml(a.description)}` : ''}</li>`).join('')}</ul>`
+        : '';
+
+      document.getElementById('acct-detail-body').innerHTML =
+        `<div class="acct-dlg-row"><span class="acct-dlg-label">Account Name:</span><input class="acct-dlg-val" type="text" readonly value="${escapeHtml(d.name)}"></div>` +
+        `<div class="acct-dlg-row"><span class="acct-dlg-label">Account Type:</span><input class="acct-dlg-val" type="text" readonly value="${escapeHtml(d.account_type)}"></div>` +
+        `<div class="acct-dlg-row"><span class="acct-dlg-label">Account Status:</span><input class="acct-dlg-val" type="text" readonly value="${escapeHtml(d.status)}"></div>` +
+        `<div class="acct-dlg-row"><span class="acct-dlg-label">Initial Balance:</span><input class="acct-dlg-val right" type="text" readonly value="${escapeHtml(d.initial_balance)}"></div>` +
+        `<div class="acct-dlg-row"><span class="acct-dlg-label">Opening Date:</span><input class="acct-dlg-val" type="text" readonly value="${escapeHtml(d.opening_date)}"></div>` +
+        `<div class="acct-dlg-row"><span class="acct-dlg-label">Currency:</span><input class="acct-dlg-val" type="text" readonly value="${escapeHtml(d.currency_name)}"></div>` +
+        `<div class="acct-dlg-row"><span></span><label class="acct-dlg-check"><input type="checkbox" disabled${d.favorite ? ' checked' : ''}> Favorite Account</label></div>` +
+        `<div class="acct-dlg-tabs">` +
+          `<button type="button" class="acct-dlg-tab-btn active" data-tab="notes" onclick="switchAcctDetailTab('notes')">Notes</button>` +
+          `<button type="button" class="acct-dlg-tab-btn" data-tab="other" onclick="switchAcctDetailTab('other')">Other</button>` +
+          `<button type="button" class="acct-dlg-tab-btn" data-tab="statement" onclick="switchAcctDetailTab('statement')">Statement</button>` +
+          `<button type="button" class="acct-dlg-tab-btn" data-tab="credit" onclick="switchAcctDetailTab('credit')">Credit</button>` +
+        `</div>` +
+        `<div class="acct-dlg-tab-pane active" data-tab="notes">` +
+          `<textarea class="acct-dlg-notes" readonly>${escapeHtml(d.notes)}</textarea>` +
+        `</div>` +
+        `<div class="acct-dlg-tab-pane" data-tab="other">` +
+          `<div class="acct-dlg-row"><span class="acct-dlg-label">${escapeHtml(d.number_label || 'Account Number:')}</span><input class="acct-dlg-val" type="text" readonly value="${escapeHtml(d.account_num)}"></div>` +
+          `<div class="acct-dlg-row"><span class="acct-dlg-label">Held At:</span><input class="acct-dlg-val" type="text" readonly value="${escapeHtml(d.held_at)}"></div>` +
+          `<div class="acct-dlg-row"><span class="acct-dlg-label">Website:</span><div class="acct-dlg-inline"><input class="acct-dlg-val" type="text" readonly value="${escapeHtml(d.website)}">${webLinkHtml}</div></div>` +
+          `<div class="acct-dlg-row"><span class="acct-dlg-label">Contact:</span><input class="acct-dlg-val" type="text" readonly value="${escapeHtml(d.contact_info)}"></div>` +
+          `<div class="acct-dlg-row"><span class="acct-dlg-label">Access Info:</span>${accessHtml}</div>` +
+        `</div>` +
+        `<div class="acct-dlg-tab-pane" data-tab="statement">` +
+          `<div class="acct-dlg-row"><span class="acct-dlg-label">Statement:</span><label class="acct-dlg-check"><input type="checkbox" disabled${d.statement_locked ? ' checked' : ''}> Locked</label></div>` +
+          `<div class="acct-dlg-row"><span class="acct-dlg-label">Reconciled Date:</span><input class="acct-dlg-val" type="text" readonly value="${escapeHtml(d.statement_date)}"></div>` +
+          `<div class="acct-dlg-row"><span class="acct-dlg-label">Minimum Bal:</span><input class="acct-dlg-val right" type="text" readonly value="${escapeHtml(d.minimum_balance)}"></div>` +
+        `</div>` +
+        `<div class="acct-dlg-tab-pane" data-tab="credit">` +
+          `<div class="acct-dlg-row"><span class="acct-dlg-label">Credit Limit:</span><input class="acct-dlg-val right" type="text" readonly value="${escapeHtml(d.credit_limit)}"></div>` +
+          `<div class="acct-dlg-row"><span class="acct-dlg-label">Interest Rate:</span><input class="acct-dlg-val right" type="text" readonly value="${escapeHtml(d.interest_rate)}"></div>` +
+          `<div class="acct-dlg-row"><span class="acct-dlg-label">Payment Due Date:</span><input class="acct-dlg-val" type="text" readonly value="${escapeHtml(d.payment_due_date)}"></div>` +
+          `<div class="acct-dlg-row"><span class="acct-dlg-label">Minimum Payment:</span><input class="acct-dlg-val right" type="text" readonly value="${escapeHtml(d.minimum_payment)}"></div>` +
+        `</div>` +
+        `<div id="acct-dlg-att-list" class="acct-dlg-att-list"><strong>Attachments (${atts.length})</strong>${attItemsHtml}</div>`;
+
+      document.getElementById('acct-detail-modal').classList.add('open');
+    }
+
+    function closeAccountDetailModal() {
+      document.getElementById('acct-detail-modal').classList.remove('open');
+    }
+
     async function logout() {
       await fetch('/api/logout', { method: 'POST' });
       location.reload();
@@ -3355,6 +3617,10 @@
       stockState.sortAsc = data.sort_asc;
 
       document.getElementById('stock-view-title').textContent = data.title || stockState.title;
+      const stockInfoBtn = document.getElementById('stock-info-btn');
+      if (stockInfoBtn) {
+        stockInfoBtn.style.display = (stockState.accountId !== null && stockState.accountId !== undefined) ? 'inline-flex' : 'none';
+      }
       const h = data.header || {};
       const parts = [];
       if (h.has_cash) {

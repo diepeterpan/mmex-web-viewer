@@ -355,7 +355,7 @@ def get_bank_accounts_payload(conn) -> Dict[str, Any]:
         ph = ",".join("?" for _ in supported_types)
         cur.execute(
             f"""
-            SELECT ACCOUNTID, ACCOUNTNAME, ACCOUNTTYPE, STATUS, CURRENCYID, CREDITLIMIT, FAVORITEACCT, STATEMENTDATE
+            SELECT ACCOUNTID, ACCOUNTNAME, ACCOUNTTYPE, STATUS, CURRENCYID, CREDITLIMIT, FAVORITEACCT, STATEMENTDATE, WEBSITE
             FROM ACCOUNTLIST_V1
             WHERE ACCOUNTTYPE IN ({ph})
             ORDER BY ACCOUNTNAME COLLATE NOCASE
@@ -399,6 +399,7 @@ def get_bank_accounts_payload(conn) -> Dict[str, Any]:
                 "credit_limit": float(r["CREDITLIMIT"] or 0),
                 "favorite": fav,
                 "statement_date": stmt_date,
+                "website": str(r["WEBSITE"] or "").strip(),
                 "saved_defaults": acct_defaults,
                 "children": [],
             }
@@ -424,6 +425,7 @@ def get_bank_accounts_payload(conn) -> Dict[str, Any]:
                     "name": "Cash Ledger",
                     "panel": "journal",
                     "icon": inv_acct["icon"],
+                    "website": inv_acct["website"],
                     "saved_defaults": inv_acct["saved_defaults"],
                 }
             ]
@@ -442,6 +444,7 @@ def get_bank_accounts_payload(conn) -> Dict[str, Any]:
                             "name": sname,
                             "panel": "journal",
                             "icon": inv_acct["icon"],
+                            "website": sh_acct["website"],
                             "saved_defaults": sh_acct["saved_defaults"],
                         }
                     )
@@ -2484,4 +2487,98 @@ def get_asset_detail(conn, asset_id: int) -> Optional[Dict[str, Any]]:
         "current_value": format_currency(curr_v, base_cur, with_symbol=False),
         "notes": str(r["NOTES"] or ""),
         "transactions": transactions,
+    }
+
+
+def get_account_detail(conn, account_id: int) -> Optional[Dict[str, Any]]:
+    """Return read-only AccountDialog fields & attachments for ACCOUNTLIST_V1.ACCOUNTID."""
+    cur = conn.cursor()
+    if not _table_exists(cur, "ACCOUNTLIST_V1"):
+        return None
+    cur.execute(
+        """
+        SELECT a.*, c.CURRENCYNAME, c.PFX_SYMBOL, c.SFX_SYMBOL, c.DECIMAL_POINT,
+               c.GROUP_SEPARATOR, c.SCALE, c.CURRENCY_SYMBOL
+        FROM ACCOUNTLIST_V1 a
+        LEFT JOIN CURRENCYFORMATS_V1 c ON a.CURRENCYID = c.CURRENCYID
+        WHERE a.ACCOUNTID = ?
+        LIMIT 1
+        """,
+        (account_id,),
+    )
+    r = cur.fetchone()
+    if not r:
+        return None
+
+    settings = load_db_settings(conn)
+    date_fmt = settings["date_format"]
+    base_cur = settings.get("base_currency") or {}
+    acct_cur = (
+        {
+            "PFX_SYMBOL": r["PFX_SYMBOL"],
+            "SFX_SYMBOL": r["SFX_SYMBOL"],
+            "DECIMAL_POINT": r["DECIMAL_POINT"],
+            "GROUP_SEPARATOR": r["GROUP_SEPARATOR"],
+            "SCALE": r["SCALE"],
+            "CURRENCY_SYMBOL": r["CURRENCY_SYMBOL"],
+        }
+        if r["DECIMAL_POINT"] is not None or r["SCALE"] is not None
+        else base_cur
+    )
+
+    atype = str(r["ACCOUNTTYPE"] or "")
+    status = str(r["STATUS"] or "Open")
+    sec_meta = _SECTION_BY_TYPE.get(atype) or {}
+    icon = "/static/icons/ACCOUNT_CLOSED.svg" if status == "Closed" else sec_meta.get("icon", "/static/icons/SAVINGS_NORMAL.svg")
+    access_info = str(r["ACCESSINFO"] or "")
+    stmt_date_raw = str(r["STATEMENTDATE"] or "")[:10]
+    due_date_raw = str(r["PAYMENTDUEDATE"] or "")[:10]
+    init_date_raw = str(r["INITIALDATE"] or "")[:10]
+
+    attachments: List[Dict[str, str]] = []
+    if _table_exists(cur, "ATTACHMENT_V1"):
+        cur.execute(
+            """
+            SELECT FILENAME, DESCRIPTION
+            FROM ATTACHMENT_V1
+            WHERE REFTYPE = 'BankAccount' AND REFID = ?
+            ORDER BY ATTACHMENTID ASC
+            """,
+            (account_id,),
+        )
+        for ar in cur.fetchall():
+            attachments.append(
+                {
+                    "filename": str(ar["FILENAME"] or ""),
+                    "description": str(ar["DESCRIPTION"] or ""),
+                }
+            )
+
+    return {
+        "id": int(r["ACCOUNTID"]),
+        "name": str(r["ACCOUNTNAME"] or ""),
+        "account_type": atype,
+        "status": status,
+        "icon": icon,
+        "initial_balance": format_currency(float(r["INITIALBAL"] or 0.0), acct_cur, with_symbol=True),
+        "opening_date": format_mmex_date(init_date_raw, date_fmt) if init_date_raw else "",
+        "currency_name": str(r["CURRENCYNAME"] or base_cur.get("CURRENCYNAME") or ""),
+        "currency_symbol": str(r["CURRENCY_SYMBOL"] or base_cur.get("CURRENCY_SYMBOL") or ""),
+        "favorite": str(r["FAVORITEACCT"] or "").strip().upper() == "TRUE",
+        "notes": str(r["NOTES"] or ""),
+        "number_label": "Card Number:" if atype == "Credit Card" else "Account Number:",
+        "account_num": str(r["ACCOUNTNUM"] or ""),
+        "held_at": str(r["HELDAT"] or ""),
+        "website": str(r["WEBSITE"] or "").strip(),
+        "contact_info": str(r["CONTACTINFO"] or ""),
+        "access_info": access_info,
+        "has_access_info": bool(access_info),
+        "statement_locked": bool(r["STATEMENTLOCKED"] or 0),
+        "statement_date": format_mmex_date(stmt_date_raw, date_fmt) if stmt_date_raw else "",
+        "minimum_balance": format_currency(float(r["MINIMUMBALANCE"] or 0.0), acct_cur, with_symbol=True),
+        "credit_limit": format_currency(float(r["CREDITLIMIT"] or 0.0), acct_cur, with_symbol=True),
+        "interest_rate": f"{float(r['INTERESTRATE'] or 0.0):.2f}",
+        "payment_due_date": format_mmex_date(due_date_raw, date_fmt) if due_date_raw else "",
+        "minimum_payment": format_currency(float(r["MINIMUMPAYMENT"] or 0.0), acct_cur, with_symbol=True),
+        "attachments": attachments,
     }

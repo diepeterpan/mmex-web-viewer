@@ -15,6 +15,7 @@ from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field
 
 from app.account_viewer import (
+    get_account_detail,
     get_account_transactions,
     get_asset_detail,
     get_assets,
@@ -1098,6 +1099,15 @@ def put_navigator_preferences(payload: NavigatorSaveRequest, request: Request):
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return res
+
+
+@app.get("/api/accounts/{account_id}/detail")
+def read_account_detail(account_id: int, request: Request):
+    with _open_user_db(request) as conn:
+        detail = get_account_detail(conn, account_id)
+        if detail is None:
+            raise HTTPException(status_code=404, detail="Account not found")
+        return detail
 
 
 @app.get("/api/accounts/{account_target}/transactions")
