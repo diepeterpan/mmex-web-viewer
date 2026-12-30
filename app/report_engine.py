@@ -168,6 +168,7 @@ def _inject_mobile_viewport(
     rendered_html: str,
     html_scale: int = 100,
     banner_errors: Optional[List[Dict[str, str]]] = None,
+    table_nowrap: bool = True,
 ) -> str:
     # Rewrite desktop wxWebView virtual memory: assets to locally served /static/ files
     for asset in ("ChartNew.js", "sorttable.js", "master.css", "apexcharts.min.js", "jquery.min.js"):
@@ -179,11 +180,11 @@ def _inject_mobile_viewport(
         )
 
     scale_style = f"body {{ zoom: {html_scale}%; }} " if html_scale != 100 else ""
+    table_nowrap_style = " table th, table td { white-space: nowrap; }" if table_nowrap else ""
     report_layout_style = (
         f"    <style>{scale_style}"
-        "html, body { overflow-x: auto; -webkit-overflow-scrolling: touch; } "
-        ".container, .container-fluid { min-width: 100%; width: max-content; max-width: none; } "
-        "table th, table td { white-space: nowrap; }"
+        "html, body { overflow-x: auto; -webkit-overflow-scrolling: touch; }"
+        f"{table_nowrap_style}"
         "</style>\n"
     )
     mobile_shim = (
@@ -243,6 +244,7 @@ def render_grm_report(
     begin_date: Optional[str] = None,
     end_date: Optional[str] = None,
     report_name: str = "",
+    table_nowrap: bool = True,
 ) -> str:
     """Execute a REPORT_V1 SQL query, process rows via sandboxed Lua, and render the HTML template."""
     sql_to_run, disp_begin, disp_end, single_date = _substitute_grm_params(sql_content, begin_date, end_date)
@@ -360,4 +362,5 @@ def render_grm_report(
         rendered_html,
         html_scale=db_settings["html_scale"],
         banner_errors=banner_errors,
+        table_nowrap=table_nowrap,
     )

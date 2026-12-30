@@ -1293,6 +1293,7 @@ def run_custom_report(
     request: Request,
     begin_date: Optional[str] = None,
     end_date: Optional[str] = None,
+    table_nowrap: bool = True,
 ):
     with _open_user_db(request) as conn:
         cur = conn.cursor()
@@ -1313,6 +1314,7 @@ def run_custom_report(
                 begin_date=begin_date,
                 end_date=end_date,
                 report_name=row["REPORTNAME"] or "",
+                table_nowrap=table_nowrap,
             )
             return HTMLResponse(content=rendered)
         except Exception as exc:

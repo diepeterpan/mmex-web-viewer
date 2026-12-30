@@ -183,10 +183,19 @@ def capture_screenshots(output_dir: Path) -> None:
                 frame.locator(".apexcharts-canvas").first.wait_for(state="visible", timeout=15000)
                 page.wait_for_timeout(350)
                 page.screenshot(path=str(output_dir / "06-native-report-chart.png"))
+                context.close()
 
-                # 7. Custom GRM Report
-                _expand_sidebar_root(page, "General Report Manager")
-                page.evaluate(
+                # 7 & 11. Custom GRM Reports (device_scale_factor=1 avoids Chromium headless
+                # OOPIF clipping on sandbox="allow-scripts" iframes; 1540x900 shows 2-column chart wrap)
+                grm_ctx = browser.new_context(viewport={"width": 1540, "height": 900}, device_scale_factor=1)
+                grm_page = grm_ctx.new_page()
+                grm_page.goto(base_url, wait_until="networkidle")
+                grm_page.fill("#db-password", "demo1234")
+                grm_page.click("#unlock-form button[type='submit']")
+                grm_page.wait_for_selector("#app-view", state="visible")
+                _wait_for_veil_clear(grm_page)
+                _expand_sidebar_root(grm_page, "General Report Manager")
+                grm_page.evaluate(
                     """() => {
                         document.querySelectorAll('details.tree-root').forEach(det => {
                             const sum = det.querySelector('summary');
@@ -196,19 +205,21 @@ def capture_screenshots(output_dir: Path) -> None:
                         });
                     }"""
                 )
-                page.locator("#sidebar button.nav-item", has_text="Detailed Ledger & Section Subtotals").click()
-                _wait_for_veil_clear(page)
-                frame.locator("table").first.wait_for(state="visible", timeout=15000)
-                page.wait_for_timeout(200)
-                page.screenshot(path=str(output_dir / "07-custom-grm-report.png"))
+                grm_frame = grm_page.frame_locator("#report-frame")
+                grm_page.locator("#sidebar button.nav-item", has_text="Detailed Ledger & Section Subtotals").click()
+                _wait_for_veil_clear(grm_page)
+                grm_frame.get_by_text("Detailed Ledger & Section Subtotals").first.wait_for(state="visible", timeout=15000)
+                grm_frame.locator("table").first.wait_for(state="visible", timeout=15000)
+                grm_page.wait_for_timeout(350)
+                grm_page.screenshot(path=str(output_dir / "07-custom-grm-report.png"))
 
                 # 11. Exported Custom GRM Report with Google Charts (Fixed vs Variable Trends)
-                page.locator("#sidebar button.nav-item", has_text="Fixed vs Variable Trends").click()
-                _wait_for_veil_clear(page)
-                frame.locator("#chart0 svg").first.wait_for(state="visible", timeout=15000)
-                page.wait_for_timeout(300)
-                page.screenshot(path=str(output_dir / "11-custom-grm-charts.png"))
-                context.close()
+                grm_page.locator("#sidebar button.nav-item", has_text="Fixed vs Variable Trends").click()
+                _wait_for_veil_clear(grm_page)
+                grm_frame.locator("#chart5 svg").first.wait_for(state="visible", timeout=15000)
+                grm_page.wait_for_timeout(400)
+                grm_page.screenshot(path=str(output_dir / "11-custom-grm-charts.png"))
+                grm_ctx.close()
 
                 # 8. iPad Portrait Responsive View (820x1180)
                 ipad_ctx = browser.new_context(viewport={"width": 820, "height": 1180}, device_scale_factor=2)

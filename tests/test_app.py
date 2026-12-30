@@ -2240,7 +2240,7 @@ def test_oidc_user_sees_unlock_screen_in_browser(tmp_path, monkeypatch):
     import sys
     import time
     import urllib.request
-    from playwright.sync_api import sync_playwright
+    from playwright.sync_api import TimeoutError as PlaywrightTimeoutError, sync_playwright
     from app.auth_store import create_auth_session, create_oidc_user, get_user_storage_dir, init_auth_db
 
     # Static check that refreshLoginStatus restores #login-view
@@ -2442,7 +2442,7 @@ def test_remaining_account_types_ui_playwright(tmp_path):
     import sys
     import time
     import urllib.request
-    from playwright.sync_api import sync_playwright
+    from playwright.sync_api import TimeoutError as PlaywrightTimeoutError, sync_playwright
     from script.create_sample_db import create_sample_db
 
     db_file = tmp_path / "ui_types.mmb"
@@ -2913,7 +2913,7 @@ def test_encrypted_and_unencrypted_databases(tmp_path, monkeypatch):
     import sys
     import time
     import urllib.request
-    from playwright.sync_api import sync_playwright
+    from playwright.sync_api import TimeoutError as PlaywrightTimeoutError, sync_playwright
 
     exec_path = next(
         (shutil.which(b) for b in ("google-chrome", "chromium", "chromium-browser") if shutil.which(b)),
@@ -2981,7 +2981,7 @@ def test_preferences_modal_read_write_and_formats(tmp_path, monkeypatch):
     import subprocess
     import sys
     import urllib.request
-    from playwright.sync_api import sync_playwright
+    from playwright.sync_api import TimeoutError as PlaywrightTimeoutError, sync_playwright
     from sqlcipher3 import dbapi2 as sqlcipher
     from app.db import set_active_mmb_path
 
@@ -3137,6 +3137,140 @@ def test_imported_grm_fixed_vs_variable_trends(auth_client):
     assert "Electricity" in html_out
     assert "Rates & Levies" in html_out  # From split transaction
     assert "Excluded Fixed" not in html_out  # categid 35 excluded by SQL
+
+
+def test_custom_report_container_wrapping_and_table_nowrap_toggle(auth_client, tmp_path):
+    """Verify .container no longer forces width: max-content (charts wrap like Desktop) and test toggle switches table_nowrap."""
+    home = auth_client.get("/").text
+    assert 'id="grm-table-wrap-toggle"' in home
+    assert "[TEST ONLY]" in home
+
+    reports = auth_client.get("/api/reports").json()["custom"]
+    target = next((r for r in reports if r["REPORTNAME"] == "Fixed vs Variable Trends"), None)
+    assert target is not None
+
+    # Default (Option 1): no container width: max-content, keeps table white-space: nowrap
+    opt1_html = auth_client.get(f"/api/reports/custom/{target['REPORTID']}").text
+    assert "width: max-content" not in opt1_html
+    assert "html, body { overflow-x: auto; -webkit-overflow-scrolling: touch; }" in opt1_html
+    assert "table th, table td { white-space: nowrap; }" in opt1_html
+
+    # Option 2 (?table_nowrap=false): no container width: max-content AND no table white-space: nowrap
+    opt2_html = auth_client.get(f"/api/reports/custom/{target['REPORTID']}?table_nowrap=false").text
+    assert "width: max-content" not in opt2_html
+    assert "html, body { overflow-x: auto; -webkit-overflow-scrolling: touch; }" in opt2_html
+    assert "table th, table td { white-space: nowrap; }" not in opt2_html
+
+    # Ring-fence check: native reports remain completely untouched
+    native_html = auth_client.get("/api/reports/native/categories-summary").text
+    assert ".container-fluid { width: 100%; }" in native_html
+    assert "table th, table td { white-space: nowrap; }" in native_html
+
+    # Playwright visual/geometry verification: charts wrap into rows & toggle appends table_nowrap=false
+    import os
+    import shutil
+    import socket
+    import subprocess
+    import sys
+    import urllib.request
+    from playwright.sync_api import TimeoutError as PlaywrightTimeoutError, sync_playwright
+    from script.create_sample_db import create_sample_db
+
+    exec_path = next(
+        (shutil.which(b) for b in ("google-chrome", "chromium", "chromium-browser") if shutil.which(b)),
+        None,
+    )
+    if exec_path:
+        test_mmb = tmp_path / "wrap_test.mmb"
+        create_sample_db(test_mmb, "demo1234")
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.bind(("127.0.0.1", 0))
+            port = int(s.getsockname()[1])
+        env = os.environ.copy()
+        env["MMB_PATH"] = str(test_mmb)
+        env["WEBDAV_ENABLE"] = "false"
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(port), "--log-level", "warning"],
+            cwd=str(Path(__file__).resolve().parent.parent),
+            env=env,
+        )
+        base_url = f"http://127.0.0.1:{port}"
+        try:
+            for _ in range(50):
+                try:
+                    if urllib.request.urlopen(f"{base_url}/api/status", timeout=1).status == 200:
+                        break
+                except Exception:
+                    import time as _time
+                    _time.sleep(0.15)
+            with sync_playwright() as pw:
+                browser = pw.chromium.launch(headless=True, executable_path=exec_path)
+                page = browser.new_page(viewport={"width": 1440, "height": 900})
+                page.goto(base_url, wait_until="networkidle")
+                assert page.is_visible("#grm-table-wrap-toggle")
+                assert not page.is_checked("#grm-table-wrap-toggle")
+
+                # Unlock in Option 1 mode (unchecked) and open Fixed vs Variable Trends
+                page.fill("#db-password", "demo1234")
+                page.click("#unlock-submit-btn")
+                page.wait_for_selector("button.nav-item", state="attached")
+                page.evaluate("""() => {
+                  document.querySelectorAll('details').forEach(d => d.open = true);
+                }""")
+                page.locator("button.nav-item", has_text="Fixed vs Variable Trends").click()
+                page.wait_for_function("() => document.getElementById('report-frame').src.includes('/api/reports/custom/')")
+                assert "table_nowrap=false" not in page.locator("#report-frame").get_attribute("src")
+
+                # Wait for Google Charts to style #chart0..#chart2 (or verify container width directly)
+                fl = page.frame_locator("#report-frame")
+                fl.locator("#chart0").wait_for(state="attached", timeout=10000)
+                container_box = fl.locator(".container").bounding_box()
+                assert container_box is not None
+                # Must stay constrained to iframe width (~1140px), NOT expand to max-content (~3360px)
+                assert container_box["width"] < 1400, f"Container blew out horizontally: {container_box}"
+                charts_drawn = False
+                try:
+                    fl.locator("#chart2 svg").first.wait_for(state="visible", timeout=8000)
+                    charts_drawn = True
+                except PlaywrightTimeoutError:
+                    # Fallback if external gstatic.com is unreachable in offline environments
+                    charts_drawn = False
+                if charts_drawn:
+                    # At 1440px with 300px sidebar (iframe ~1140px < 2*560px+padding), chart1 wraps vertically
+                    b0 = fl.locator("#chart0").bounding_box()
+                    b1 = fl.locator("#chart1").bounding_box()
+                    assert b0 and b1
+                    assert b1["y"] > b0["y"] + 250, f"Expected chart1 to wrap at 1440px: {b0} vs {b1}"
+
+                    # At 1540px (iframe ~1240px > 2*560px+padding, like Desktop), 2 charts fit per row and chart2 wraps
+                    page.set_viewport_size({"width": 1540, "height": 900})
+                    b0_w = fl.locator("#chart0").bounding_box()
+                    b1_w = fl.locator("#chart1").bounding_box()
+                    b2_w = fl.locator("#chart2").bounding_box()
+                    assert b0_w and b1_w and b2_w
+                    assert abs(b0_w["y"] - b1_w["y"]) < 20, f"Expected chart0 & chart1 on row 1 at 1540px: {b0_w} vs {b1_w}"
+                    assert b2_w["y"] > b0_w["y"] + 250, f"Expected chart2 to wrap to row 2 at 1540px: {b0_w} vs {b2_w}"
+
+                # Lock, check the [TEST ONLY] toggle (Option 2), unlock, and verify table_nowrap=false is sent
+                page.click("#logout-btn")
+                page.wait_for_selector("#grm-table-wrap-toggle", state="visible")
+                page.check("#grm-table-wrap-toggle")
+                page.fill("#db-password", "demo1234")
+                page.click("#unlock-submit-btn")
+                page.wait_for_selector("button.nav-item", state="attached")
+                page.evaluate("""() => {
+                  document.querySelectorAll('details').forEach(d => d.open = true);
+                }""")
+                page.locator("button.nav-item", has_text="Fixed vs Variable Trends").click()
+                page.wait_for_function("() => document.getElementById('report-frame').src.includes('table_nowrap=false')")
+                browser.close()
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+
 
 
 
