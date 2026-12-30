@@ -3509,6 +3509,168 @@ def test_static_snapshot_playwright_end_to_end(tmp_path):
             proc.kill()
 
 
+def test_dashboard_and_asset_valuation_mmex_parity(tmp_path, monkeypatch):
+    """Verify MMEX v1.9.5 AssetModel, AssetDialog rate conversion, and Dashboard parity fixes."""
+    from datetime import date, timedelta
+    from sqlcipher3 import dbapi2 as sqlcipher
+    from app.assets import compute_all_assets_balance, compute_asset_value_at_date, convert_asset_rate
+    from app.db import set_active_mmb_path
+    from app.native_reports import _CurrencyRateResolver
+    from app.settings import load_db_settings
+    from script.create_sample_db import create_sample_db
+
+    # 1. Exact reproduction of reported Dashboard figures (Automobile 5719d @ -7.5%, Property 4520d @ +4.5%)
+    db_file = tmp_path / "asset_parity.mmb"
+    create_sample_db(str(db_file), "demo1234", force=True)
+
+    today = date.today()
+    auto_start = (today - timedelta(days=5719)).isoformat()
+    prop_start = (today - timedelta(days=4520)).isoformat()
+    future_date = (today + timedelta(days=10)).isoformat()
+    past_date = (today - timedelta(days=30)).isoformat()
+
+    sc = sqlcipher.connect(str(db_file))
+    sc.execute("PRAGMA key = 'demo1234';")
+    sc.execute("DELETE FROM ASSETS_V1")
+    sc.execute("DELETE FROM TRANSLINK_V1 WHERE LINKTYPE = 'Asset'")
+    sc.execute("DELETE FROM ACCOUNTLIST_V1 WHERE ACCOUNTTYPE IN ('Asset', 'Shares')")
+    sc.execute(
+        """
+        INSERT INTO CURRENCYFORMATS_V1 (
+            CURRENCYID, CURRENCYNAME, PFX_SYMBOL, SFX_SYMBOL, DECIMAL_POINT,
+            GROUP_SEPARATOR, UNIT_NAME, CENT_NAME, SCALE, BASECONVRATE,
+            CURRENCY_SYMBOL, CURRENCY_TYPE
+        ) VALUES (2, 'Euro', '€', '', '.', ',', 'Euro', 'Cent', 100, 2.0, 'EUR', 'Fiat')
+        """
+    )
+    sc.execute("INSERT INTO ACCOUNTLIST_V1 (ACCOUNTID, ACCOUNTNAME, ACCOUNTTYPE, STATUS, INITIALBAL, INITIALDATE, FAVORITEACCT, CURRENCYID, CREDITLIMIT) VALUES (20, 'Automobile', 'Asset', 'Open', 0.0, '2010-01-01', 'FALSE', 1, 0.0)")
+    sc.execute("INSERT INTO ACCOUNTLIST_V1 (ACCOUNTID, ACCOUNTNAME, ACCOUNTTYPE, STATUS, INITIALBAL, INITIALDATE, FAVORITEACCT, CURRENCYID, CREDITLIMIT) VALUES (21, 'Property', 'Asset', 'Open', 0.0, '2010-01-01', 'FALSE', 1, 0.0)")
+    # Unlinked assets (CURRENCYID=2 on Property must NOT be multiplied per AssetModel.cpp)
+    sc.execute(
+        "INSERT INTO ASSETS_V1 (ASSETID, STARTDATE, ASSETNAME, ASSETSTATUS, CURRENCYID, VALUECHANGEMODE, VALUE, VALUECHANGE, NOTES, VALUECHANGERATE, ASSETTYPE) "
+        "VALUES (1, ?, 'My Car', 'Open', 1, 'Linear', 149995.0, 'Depreciates', '', 7.5, 'Automobile')",
+        (auto_start,),
+    )
+    sc.execute(
+        "INSERT INTO ASSETS_V1 (ASSETID, STARTDATE, ASSETNAME, ASSETSTATUS, CURRENCYID, VALUECHANGEMODE, VALUE, VALUECHANGE, NOTES, VALUECHANGERATE, ASSETTYPE) "
+        "VALUES (2, ?, 'My House', 'Open', 2, 'Percentage', 750000.0, 'Appreciates', '', 4.5, 'Property')",
+        (prop_start,),
+    )
+    sc.commit()
+    sc.close()
+
+    monkeypatch.setenv("MMB_PATH", str(db_file))
+    set_active_mmb_path(str(db_file))
+    client = TestClient(app)
+    assert client.post("/api/login", json={"password": "demo1234"}).status_code == 200
+
+    dash_html = client.get("/api/dashboard").text
+    assert "$46,314.96" in dash_html
+    assert "$1,309,412.03" in dash_html
+    assert "$1,355,726.98" in dash_html
+
+    assets_api = client.get("/api/assets").json()
+    assert assets_api["header"]["total_str"] == "$1,355,726.98"
+
+    summary_html = client.get("/api/reports/native/summary-accounts-yearly").text
+    assert "1,355,878.91" in summary_html
+
+    # 2. Check convert_asset_rate() & Asset Details display rate conversion for Week/Month/Year
+    daily_rate = 7.5
+    yearly_rate = convert_asset_rate("Appreciates", daily_rate, from_period="Day", to_period="Year")
+    roundtrip = convert_asset_rate("Appreciates", yearly_rate, from_period="Year", to_period="Day")
+    assert abs(roundtrip - daily_rate) < 1e-6
+
+    sc = sqlcipher.connect(str(db_file))
+    sc.execute("PRAGMA key = 'demo1234';")
+    sc.execute("INSERT OR REPLACE INTO INFOTABLE_V1 (INFOID, INFONAME, INFOVALUE) VALUES (900, 'ASSET_COMPOUNDING', 'Year')")
+    sc.commit()
+    sc.close()
+
+    det = client.get("/api/assets/2").json()
+    assert det["compounding_period"] == "Year"
+    expected_yr = convert_asset_rate("Appreciates", 4.5, from_period="Day", to_period="Year")
+    assert det["value_change_rate"] == f"{expected_yr:.3f}"
+
+    # 3. Test edge cases directly: target_date < STARTDATE, future-only TRANSLINK_V1, Void linked txns, self-transfer revaluation,
+    #    Stocks widget matched ASSETS_V1 compounding, Asset cash balance ignoring ignore_future, Reconciled totals, and Status='D' count
+    sc = sqlcipher.connect(str(db_file))
+    sc.execute("PRAGMA key = 'demo1234';")
+    # Asset 3: linked to future-only transaction -> must return (0, 0) today, not VALUE
+    sc.execute(
+        "INSERT INTO ASSETS_V1 (ASSETID, STARTDATE, ASSETNAME, ASSETSTATUS, CURRENCYID, VALUECHANGEMODE, VALUE, VALUECHANGE, NOTES, VALUECHANGERATE, ASSETTYPE) "
+        "VALUES (3, ?, 'Future Linked', 'Open', 1, 'Percentage', 9999.0, 'None', '', 0.0, 'Other')",
+        (past_date,),
+    )
+    sc.execute(
+        "INSERT INTO CHECKINGACCOUNT_V1 (TRANSID, ACCOUNTID, TOACCOUNTID, PAYEEID, TRANSCODE, TRANSAMOUNT, STATUS, NOTES, CATEGID, TRANSDATE, TOTRANSAMOUNT, COLOR) "
+        "VALUES (9501, 1, -1, 1, 'Withdrawal', 500.0, 'R', '', 1, ?, 500.0, -1)",
+        (future_date,),
+    )
+    sc.execute("INSERT INTO TRANSLINK_V1 (TRANSLINKID, CHECKINGACCOUNTID, LINKTYPE, LINKRECORDID) VALUES (901, 9501, 'Asset', 3)")
+
+    # Asset 4: Void linked transaction (included per Desktop AssetModel.cpp) + Self-transfer revaluation
+    sc.execute(
+        "INSERT INTO ASSETS_V1 (ASSETID, STARTDATE, ASSETNAME, ASSETSTATUS, CURRENCYID, VALUECHANGEMODE, VALUE, VALUECHANGE, NOTES, VALUECHANGERATE, ASSETTYPE) "
+        "VALUES (4, ?, 'Void & Reval', 'Open', 1, 'Percentage', 0.0, 'None', '', 0.0, 'Other')",
+        (past_date,),
+    )
+    sc.execute(
+        "INSERT INTO CHECKINGACCOUNT_V1 (TRANSID, ACCOUNTID, TOACCOUNTID, PAYEEID, TRANSCODE, TRANSAMOUNT, STATUS, NOTES, CATEGID, TRANSDATE, TOTRANSAMOUNT, COLOR) "
+        "VALUES (9502, 1, -1, 1, 'Withdrawal', 1000.0, 'V', '', 1, ?, 1000.0, -1)",
+        (past_date,),
+    )
+    sc.execute("INSERT INTO TRANSLINK_V1 (TRANSLINKID, CHECKINGACCOUNTID, LINKTYPE, LINKRECORDID) VALUES (902, 9502, 'Asset', 4)")
+
+    # Future reconciled transaction on Asset account 20 (Automobile): Cash Balance must include it, Reconciled Net Worth uses ignore_future_homepage
+    sc.execute(
+        "INSERT INTO CHECKINGACCOUNT_V1 (TRANSID, ACCOUNTID, TOACCOUNTID, PAYEEID, TRANSCODE, TRANSAMOUNT, STATUS, NOTES, CATEGID, TRANSDATE, TOTRANSAMOUNT, COLOR) "
+        "VALUES (9503, 20, -1, 1, 'Deposit', 250.0, 'R', '', 1, ?, 250.0, -1)",
+        (future_date,),
+    )
+    # Reconciled past transaction on Asset account 20: included in Total Net Worth Reconciled
+    sc.execute(
+        "INSERT INTO CHECKINGACCOUNT_V1 (TRANSID, ACCOUNTID, TOACCOUNTID, PAYEEID, TRANSCODE, TRANSAMOUNT, STATUS, NOTES, CATEGID, TRANSDATE, TOTRANSAMOUNT, COLOR) "
+        "VALUES (9504, 20, -1, 1, 'Deposit', 100.0, 'R', '', 1, ?, 100.0, -1)",
+        (past_date,),
+    )
+
+    # Investment account matched to appreciating asset (Global Equity Portfolio)
+    sc.execute(
+        "INSERT INTO ASSETS_V1 (ASSETID, STARTDATE, ASSETNAME, ASSETSTATUS, CURRENCYID, VALUECHANGEMODE, VALUE, VALUECHANGE, NOTES, VALUECHANGERATE, ASSETTYPE) "
+        "VALUES (5, ?, 'Global Equity Portfolio', 'Open', 1, 'Percentage', 1000.0, 'Appreciates', '', 10.0, 'Other')",
+        ((today - timedelta(days=365)).isoformat(),),
+    )
+
+    # Count total non-deleted rows (including STATUS = 'D')
+    total_non_deleted = sc.execute("SELECT COUNT(*) FROM CHECKINGACCOUNT_V1 WHERE IFNULL(DELETEDTIME, '') = '' AND substr(TRANSDATE, 1, 10) <= ?", (today.isoformat(),)).fetchone()[0]
+    sc.row_factory = None
+    sc.commit()
+
+    # Check direct helper edge cases
+    sc.row_factory = sqlcipher.Row
+    settings = load_db_settings(sc)
+    resolver = _CurrencyRateResolver(sc, settings)
+    ar1 = sc.execute("SELECT * FROM ASSETS_V1 WHERE ASSETID = 1").fetchone()
+    assert compute_asset_value_at_date(sc, ar1, date.fromisoformat(auto_start) - timedelta(days=1), resolver) == (0.0, 0.0)
+    ar3 = sc.execute("SELECT * FROM ASSETS_V1 WHERE ASSETID = 3").fetchone()
+    assert compute_asset_value_at_date(sc, ar3, today, resolver) == (0.0, 0.0)
+    ar4 = sc.execute("SELECT * FROM ASSETS_V1 WHERE ASSETID = 4").fetchone()
+    assert compute_asset_value_at_date(sc, ar4, today, resolver) == (1000.0, 1000.0)
+    sc.close()
+
+    dash2 = client.get("/api/dashboard").text
+    # Asset 20 Cash Balance includes future +250 + past +100 = $350.00
+    assert "$350.00" in dash2
+    # Total Transactions includes STATUS='D'
+    assert f'"Total Transactions: ": {total_non_deleted}' in dash2
+    # Stocks widget uses compounded value of Global Equity Portfolio (+1105.17 -> $4,985.17 total, not $4,880.00)
+    import math as _m
+    comp_inv_asset = 1000.0 * _m.exp(10.0 / 100.0)
+    assert f"{3880.0 + comp_inv_asset:,.2f}" in dash2
+
+
+
 
 
 

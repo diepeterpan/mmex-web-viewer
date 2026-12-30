@@ -5,6 +5,7 @@ from collections import defaultdict
 from datetime import date
 from typing import Any, Dict, List, Optional, Tuple
 
+from app.assets import compute_asset_value_at_date, convert_asset_rate
 from app.date_ranges import load_checking_date_ranges
 from app.html_builder import format_currency
 from app.native_reports import _CurrencyRateResolver, _collect_category_subtree, _load_category_fullnames
@@ -2309,89 +2310,6 @@ def get_stock_detail(conn, stock_id: int) -> Optional[Dict[str, Any]]:
     }
 
 
-def _compute_asset_pair(conn, asset_row, rate_resolver: _CurrencyRateResolver) -> Tuple[float, float]:
-    """Compute (initial_value, current_value) matching AssetModel::get_data_value."""
-    cur = conn.cursor()
-    today_d = date.today()
-    today_iso = today_d.isoformat()
-    change_type = str(asset_row["VALUECHANGE"] or "None")
-    change_mode = str(asset_row["VALUECHANGEMODE"] or "Percentage")
-    rate_val = float(asset_row["VALUECHANGERATE"] or 0.0)
-    sdate_str = str(asset_row["STARTDATE"] or "")[:10]
-    try:
-        start_d = date.fromisoformat(sdate_str)
-    except ValueError:
-        start_d = today_d
-
-    def _apply_change(val: float, from_d: date, to_d: date) -> float:
-        days = (to_d - from_d).days
-        if days <= 0 or change_type == "None" or abs(rate_val) < 1e-12:
-            return val
-        if change_mode == "Linear":
-            delta = rate_val * (days / 365.0)
-            return val + delta if change_type == "Appreciates" else max(0.0, val - delta)
-        daily_rate = rate_val / 36500.0
-        if change_type == "Appreciates":
-            return val * math.exp(daily_rate * days)
-        if change_type == "Depreciates":
-            return val * math.exp(-daily_rate * days)
-        return val
-
-    linked_rows = []
-    if _table_exists(cur, "TRANSLINK_V1") and _table_exists(cur, "CHECKINGACCOUNT_V1"):
-        del_clause = "AND IFNULL(t.DELETEDTIME, '') = ''" if _has_deleted_col(cur) else ""
-        cur.execute(
-            f"""
-            SELECT t.TRANSID, t.ACCOUNTID, t.TOACCOUNTID, t.TRANSCODE, t.TRANSAMOUNT, t.TOTRANSAMOUNT,
-                   substr(t.TRANSDATE, 1, 10) AS TDATE, a.CURRENCYID AS ACUR
-            FROM TRANSLINK_V1 tl
-            JOIN CHECKINGACCOUNT_V1 t ON t.TRANSID = tl.CHECKINGACCOUNTID
-            LEFT JOIN ACCOUNTLIST_V1 a ON a.ACCOUNTID = t.ACCOUNTID
-            WHERE tl.LINKTYPE = 'Asset' AND tl.LINKRECORDID = ?
-              AND IFNULL(t.STATUS, '') != 'V' {del_clause}
-              AND substr(t.TRANSDATE, 1, 10) <= ?
-            ORDER BY substr(t.TRANSDATE, 1, 10) ASC, t.TRANSID ASC
-            """,
-            (int(asset_row["ASSETID"]), today_iso),
-        )
-        linked_rows = cur.fetchall()
-
-    if not linked_rows:
-        init_v = float(asset_row["VALUE"] or 0.0)
-        return init_v, _apply_change(init_v, start_d, today_d)
-
-    init_v = 0.0
-    curr_v = 0.0
-    last_d: Optional[date] = None
-    for lr in linked_rows:
-        td_str = str(lr["TDATE"] or "")[:10]
-        try:
-            td = date.fromisoformat(td_str)
-        except ValueError:
-            td = today_d
-        tcode = str(lr["TRANSCODE"] or "")
-        amt = float(lr["TRANSAMOUNT"] or 0.0)
-        acct_flow = amt if tcode == "Deposit" else (-amt if tcode in ("Withdrawal", "Transfer") else 0.0)
-        c_rate = rate_resolver.get_rate(int(lr["ACUR"] or -1), td_str)
-        base_amt = -(acct_flow * c_rate)
-        if last_d is None:
-            last_d = td
-        elif last_d < td:
-            curr_v = _apply_change(curr_v, last_d, td)
-            last_d = td
-        if base_amt >= 0:
-            init_v += base_amt
-        else:
-            unrealized = curr_v - init_v
-            init_v += min(unrealized + base_amt, 0.0)
-        curr_v += base_amt
-        if tcode == "Transfer" and lr["TOACCOUNTID"] is not None and int(lr["ACCOUNTID"]) == int(lr["TOACCOUNTID"]):
-            curr_v = float(lr["TOTRANSAMOUNT"] or amt)
-    if last_d is not None:
-        curr_v = _apply_change(curr_v, last_d, today_d)
-    return init_v, curr_v
-
-
 def get_assets(
     conn,
     asset_type: str = "All",
@@ -2406,6 +2324,8 @@ def get_assets(
     base_cur = settings.get("base_currency") or {}
     prefs = load_asset_list_prefs(conn)
     rate_resolver = _CurrencyRateResolver(conn, settings)
+    today_d = date.today()
+    use_dt = bool(settings.get("use_trans_datetime", False))
 
     asset_types: List[str] = ["All"]
     rows: List[Dict[str, Any]] = []
@@ -2430,7 +2350,9 @@ def get_assets(
                 continue
             aid = int(r["ASSETID"])
             sdate = str(r["STARTDATE"] or "")[:10]
-            init_v, curr_v = _compute_asset_pair(conn, r, rate_resolver)
+            init_v, curr_v = compute_asset_value_at_date(
+                conn, r, today_d, rate_resolver, use_trans_datetime=use_dt
+            )
             total_init += init_v
             total_curr += curr_v
 
@@ -2501,7 +2423,13 @@ def get_asset_detail(conn, asset_id: int) -> Optional[Dict[str, Any]]:
     date_fmt = settings["date_format"]
     base_cur = settings.get("base_currency") or {}
     rate_resolver = _CurrencyRateResolver(conn, settings)
-    init_v, curr_v = _compute_asset_pair(conn, r, rate_resolver)
+    init_v, curr_v = compute_asset_value_at_date(
+        conn,
+        r,
+        date.today(),
+        rate_resolver,
+        use_trans_datetime=bool(settings.get("use_trans_datetime", False)),
+    )
     sdate = str(r["STARTDATE"] or "")[:10]
 
     transactions: List[Dict[str, Any]] = []
@@ -2534,6 +2462,13 @@ def get_asset_detail(conn, asset_id: int) -> Optional[Dict[str, Any]]:
 
     infotable = settings.get("infotable") or {}
     compounding = str(infotable.get("ASSET_COMPOUNDING") or "Day").strip() or "Day"
+    val_change = str(r["VALUECHANGE"] or "None")
+    raw_rate = float(r["VALUECHANGERATE"] or 0.0)
+    disp_rate = (
+        convert_asset_rate(val_change, raw_rate, from_period="Day", to_period=compounding)
+        if val_change != "None" and compounding != "Day"
+        else raw_rate
+    )
 
     return {
         "id": asset_id,
@@ -2541,10 +2476,10 @@ def get_asset_detail(conn, asset_id: int) -> Optional[Dict[str, Any]]:
         "start_date": format_mmex_date(sdate, date_fmt),
         "asset_type": str(r["ASSETTYPE"] or ""),
         "status": str(r["ASSETSTATUS"] or "Open"),
-        "value_change": str(r["VALUECHANGE"] or "None"),
+        "value_change": val_change,
         "value_change_mode": str(r["VALUECHANGEMODE"] or "Percentage"),
         "compounding_period": compounding,
-        "value_change_rate": f"{float(r['VALUECHANGERATE'] or 0.0):.3f}",
+        "value_change_rate": f"{disp_rate:.3f}",
         "initial_value": format_currency(init_v, base_cur, with_symbol=False),
         "current_value": format_currency(curr_v, base_cur, with_symbol=False),
         "notes": str(r["NOTES"] or ""),

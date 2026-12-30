@@ -2,11 +2,11 @@
 
 import html
 import json
-import math
 from datetime import date, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.account_viewer import _resolve_navigator_sections
+from app.assets import compute_all_assets_balance, compute_asset_value_at_date
 from app.date_ranges import _add_months
 from app.html_builder import (
     COLOR_CREDIT,
@@ -359,6 +359,8 @@ def _render_stocks_widget(
     currencies: Dict[int, Dict[str, Any]],
     base_currency: Dict[str, Any],
     rate_resolver: _CurrencyRateResolver,
+    today: date,
+    use_trans_datetime: bool = False,
 ) -> Tuple[str, float]:
     """Render htmlWidgetStocks matching DashboardWidget.cpp."""
     cur = conn.cursor()
@@ -393,7 +395,7 @@ def _render_stocks_widget(
 
     assets_all: List[Any] = []
     if _table_exists(cur, "ASSETS_V1"):
-        cur.execute("SELECT ASSETNAME, ASSETTYPE, VALUE, VALUECHANGE, VALUECHANGERATE, STARTDATE FROM ASSETS_V1")
+        cur.execute("SELECT * FROM ASSETS_V1")
         assets_all = cur.fetchall()
 
     grand_gain_loss = 0.0
@@ -414,9 +416,11 @@ def _render_stocks_widget(
         mkt_val, cost_val = stock_by_acct.get(aid, (0.0, 0.0))
         for a in assets_all:
             if str(a["ASSETNAME"] or "") == name or str(a["ASSETTYPE"] or "") == name:
-                val = float(a["VALUE"] or 0.0)
-                mkt_val += val
-                cost_val += val
+                iv, cv = compute_asset_value_at_date(
+                    conn, a, today, rate_resolver, use_trans_datetime=use_trans_datetime
+                )
+                mkt_val += cv
+                cost_val += iv
 
         cash_bal = float(acc["INITIALBAL"] or 0.0) + flows.get(aid, (0.0, 0.0))[1]
         gain_loss = mkt_val - cost_val
@@ -471,46 +475,13 @@ def _render_stocks_widget(
     return out, total_all
 
 
-def _asset_current_value(asset_row, today: date) -> Tuple[float, float]:
-    """Return (initial_value, current_value) matching AssetModel::get_data_value."""
-    init_val = float(asset_row["VALUE"] or 0.0)
-    change_type = str(asset_row["VALUECHANGE"] or "None").strip()
-    rate = float(asset_row["VALUECHANGERATE"] or 0.0)
-    if change_type == "None" or rate == 0.0:
-        return init_val, init_val
-
-    start_raw = str(asset_row["STARTDATE"] or "")[:10]
-    try:
-        start_d = date.fromisoformat(start_raw)
-    except ValueError:
-        return init_val, init_val
-
-    years = (today - start_d).days / 365.25
-    if years <= 0:
-        return init_val, init_val
-    factor = (1.0 + rate / 100.0) if change_type == "Appreciates" else max(0.0, 1.0 - rate / 100.0)
-    return init_val, init_val * (factor ** years)
-
-
-def _compute_total_assets_value(conn, rate_resolver: _CurrencyRateResolver, today: date) -> float:
-    cur = conn.cursor()
-    if not _table_exists(cur, "ASSETS_V1"):
-        return 0.0
-    cur.execute("SELECT VALUE, VALUECHANGE, VALUECHANGERATE, STARTDATE, CURRENCYID FROM ASSETS_V1")
-    total = 0.0
-    for r in cur.fetchall():
-        _, curr_val = _asset_current_value(r, today)
-        cid = int(r["CURRENCYID"] or -1) if "CURRENCYID" in r.keys() and r["CURRENCYID"] is not None else -1
-        total += curr_val * rate_resolver.get_rate(cid)
-    return total
-
-
 def _render_assets_widget(
     conn,
-    flows: Dict[int, Tuple[float, float]],
+    all_flows: Dict[int, Tuple[float, float]],
     base_currency: Dict[str, Any],
     rate_resolver: _CurrencyRateResolver,
     today: date,
+    use_trans_datetime: bool = False,
 ) -> str:
     """Render htmlWidgetAssets matching DashboardWidget.cpp."""
     cur = conn.cursor()
@@ -531,7 +502,7 @@ def _render_assets_widget(
 
     assets_all: List[Any] = []
     if _table_exists(cur, "ASSETS_V1"):
-        cur.execute("SELECT ASSETNAME, ASSETTYPE, VALUE, VALUECHANGE, VALUECHANGERATE, STARTDATE FROM ASSETS_V1")
+        cur.execute("SELECT * FROM ASSETS_V1")
         assets_all = cur.fetchall()
 
     max_assets = 10
@@ -563,14 +534,16 @@ def _render_assets_widget(
         name = str(acc["ACCOUNTNAME"] or "")
         cid = int(acc["CURRENCYID"] or -1)
         rate = rate_resolver.get_rate(cid)
-        cash = (float(acc["INITIALBAL"] or 0.0) + flows.get(aid, (0.0, 0.0))[1]) * rate
+        cash = (float(acc["INITIALBAL"] or 0.0) + all_flows.get(aid, (0.0, 0.0))[1]) * rate
 
         initial = current = 0.0
         for a in assets_all:
             if str(a["ASSETNAME"] or "") == name or str(a["ASSETTYPE"] or "") == name:
-                iv, cv = _asset_current_value(a, today)
-                initial += iv * rate
-                current += cv * rate
+                iv, cv = compute_asset_value_at_date(
+                    conn, a, today, rate_resolver, use_trans_datetime=use_trans_datetime
+                )
+                initial += iv
+                current += cv
 
         init_tot += initial
         cur_tot += current
@@ -912,6 +885,7 @@ def render_dashboard_html(conn) -> str:
     view_mode = (settings.get("view_accounts") or "All").strip().lower()
     ignore_future = bool(settings.get("ignore_future_transactions_homepage", True))
     show_reconciled = bool(settings.get("show_reconciled_in_home_page", True))
+    use_trans_datetime = bool(settings.get("use_trans_datetime", False))
     toggles = settings.get("home_page_status") or {}
 
     cur = conn.cursor()
@@ -933,6 +907,7 @@ def render_dashboard_html(conn) -> str:
                 acct_rows_by_type.setdefault(atype, []).append(r)
 
     flows, valid_trx_rows = _compute_account_flows(conn, ignore_future, today_iso)
+    all_flows = flows if not ignore_future else _compute_account_flows(conn, False, today_iso)[0]
     nav_sections = _resolve_navigator_sections(settings.get("infotable") or {})
 
     # Build left-column blocks in NAVIGATOR_SETTINGS order (DashboardPanel.cpp:150-196)
@@ -979,13 +954,19 @@ def render_dashboard_html(conn) -> str:
         elif panel == "stocks":
             _flush_account_shadow()
             stocks_html, stocks_total = _render_stocks_widget(
-                conn, flows, currencies, base_currency, rate_resolver
+                conn,
+                flows,
+                currencies,
+                base_currency,
+                rate_resolver,
+                today,
+                use_trans_datetime=use_trans_datetime,
             )
             if stocks_html:
                 left_blocks.append(stocks_html)
             t_balance += stocks_total
-            # Share accounts cash balance is added to tBalance in DashboardPanel.cpp:175
-            _, sh_bal, _ = _render_account_table(
+            # Share accounts cash & reconciled balance added in DashboardPanel.cpp:175
+            _, sh_bal, sh_rec = _render_account_table(
                 acct_rows_by_type.get("Shares", []),
                 flows,
                 currencies,
@@ -997,16 +978,24 @@ def render_dashboard_html(conn) -> str:
                 show_reconciled,
             )
             t_balance += sh_bal
+            t_reconciled += sh_rec
         elif panel == "assets":
             _flush_account_shadow()
             asset_active = True
             assets_html = _render_assets_widget(
-                conn, flows, base_currency, rate_resolver, today
+                conn,
+                all_flows,
+                base_currency,
+                rate_resolver,
+                today,
+                use_trans_datetime=use_trans_datetime,
             )
             if assets_html:
                 left_blocks.append(assets_html)
-            t_balance += _compute_total_assets_value(conn, rate_resolver, today)
-            _, as_bal, _ = _render_account_table(
+            t_balance += compute_all_assets_balance(
+                conn, today, rate_resolver, use_trans_datetime=use_trans_datetime
+            )
+            _, as_bal, as_rec = _render_account_table(
                 acct_rows_by_type.get("Asset", []),
                 flows,
                 currencies,
@@ -1018,6 +1007,7 @@ def render_dashboard_html(conn) -> str:
                 show_reconciled,
             )
             t_balance += as_bal
+            t_reconciled += as_rec
 
     _flush_account_shadow()
 
@@ -1026,7 +1016,9 @@ def render_dashboard_html(conn) -> str:
         left_blocks.append(currency_html)
 
     # Grand Total bar (htmlWidgetGrandTotals)
-    total_assets_val = _compute_total_assets_value(conn, rate_resolver, today)
+    total_assets_val = compute_all_assets_balance(
+        conn, today, rate_resolver, use_trans_datetime=use_trans_datetime
+    )
     grand_rec_val = t_reconciled if show_reconciled else t_account_balance
     grand_rec_label = "Reconciled" if show_reconciled else "Accounts"
     grand_total_parts = [
@@ -1099,17 +1091,14 @@ def render_dashboard_html(conn) -> str:
         "11": f"{t_expenses:.2f}",
     }
 
-    # Transaction Statistics (htmlWidgetStatistics)
+    # Transaction Statistics (htmlWidgetStatistics: DashboardWidget.cpp:524)
     follow_up_count = 0
     total_tx_count = 0
     for r in valid_trx_rows:
-        st = str(r["STATUS"] or "").strip().upper()
-        if st == "D":
-            continue
         total_tx_count += 1
         if _is_foreign_as_transfer(r, foreign_links):
             continue
-        if st == "F":
+        if str(r["STATUS"] or "").strip().upper() == "F":
             follow_up_count += 1
 
     stats_payload: Dict[str, Any] = {"NAME": "Transaction Statistics"}

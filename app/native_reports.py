@@ -9,6 +9,7 @@ from datetime import date, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlencode
 
+from app.assets import compute_all_assets_balance
 from app.db import open_mmex_ini_readonly
 from app.html_builder import (
     COLOR_CREDIT,
@@ -1480,89 +1481,19 @@ def _compute_stock_account_balance(conn, account_id: int, is_open: bool, cp_iso:
     return total
 
 
-def _compute_assets_balance(conn, cp_iso: str, rate_resolver: _CurrencyRateResolver) -> float:
+def _compute_assets_balance(
+    conn,
+    cp_iso: str,
+    rate_resolver: _CurrencyRateResolver,
+    use_trans_datetime: bool = False,
+) -> float:
     """Compute total ASSETS_V1 value at cp_iso matching AssetModel::get_data_value_date."""
-    cur = conn.cursor()
-    if not _table_exists(cur, "ASSETS_V1"):
-        return 0.0
-    cur.execute(
-        "SELECT ASSETID, STARTDATE, VALUE, VALUECHANGE, VALUECHANGERATE, CURRENCYID FROM ASSETS_V1"
+    return compute_all_assets_balance(
+        conn,
+        date.fromisoformat(cp_iso),
+        rate_resolver,
+        use_trans_datetime=use_trans_datetime,
     )
-    assets = cur.fetchall()
-    if not assets:
-        return 0.0
-    has_links = _table_exists(cur, "TRANSLINK_V1")
-    cp_d = date.fromisoformat(cp_iso)
-    total = 0.0
-    for ar in assets:
-        sdate_str = str(ar["STARTDATE"] or "")[:10]
-        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", sdate_str) and cp_iso < sdate_str:
-            continue
-        change_type = str(ar["VALUECHANGE"] or "None")
-        daily_rate = float(ar["VALUECHANGERATE"] or 0) / 36500.0
-        cid = int(ar["CURRENCYID"] or -1) if "CURRENCYID" in ar.keys() and ar["CURRENCYID"] is not None else -1
-        rate = rate_resolver.get_rate(cid, cp_iso)
-
-        def _apply_change(val: float, from_d: date, to_d: date) -> float:
-            days = (to_d - from_d).days
-            if change_type == "Appreciates":
-                return val * math.exp(daily_rate * days)
-            if change_type == "Depreciates":
-                return val * math.exp(-daily_rate * days)
-            return val
-
-        has_any_link = False
-        linked_rows = []
-        if has_links:
-            cur.execute(
-                "SELECT 1 FROM TRANSLINK_V1 WHERE LINKTYPE = 'Asset' AND LINKRECORDID = ? LIMIT 1",
-                (int(ar["ASSETID"]),),
-            )
-            has_any_link = cur.fetchone() is not None
-            if has_any_link:
-                cur.execute(
-                    """
-                    SELECT t.ACCOUNTID, t.TOACCOUNTID, t.TRANSCODE, t.TRANSAMOUNT, t.TOTRANSAMOUNT,
-                           substr(t.TRANSDATE, 1, 10) AS TDATE, a.CURRENCYID AS ACUR
-                    FROM TRANSLINK_V1 tl
-                    JOIN CHECKINGACCOUNT_V1 t ON t.TRANSID = tl.CHECKINGACCOUNTID
-                    LEFT JOIN ACCOUNTLIST_V1 a ON a.ACCOUNTID = t.ACCOUNTID
-                    WHERE tl.LINKTYPE = 'Asset' AND tl.LINKRECORDID = ?
-                      AND IFNULL(t.DELETEDTIME, '') = '' AND substr(t.TRANSDATE, 1, 10) <= ?
-                    ORDER BY substr(t.TRANSDATE, 1, 10) ASC, t.TRANSID ASC
-                    """,
-                    (int(ar["ASSETID"]), cp_iso),
-                )
-                linked_rows = cur.fetchall()
-
-        if has_any_link:
-            market = 0.0
-            last_d: Optional[date] = None
-            for lr in linked_rows:
-                td_str = str(lr["TDATE"] or "")[:10]
-                if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", td_str):
-                    continue
-                td = date.fromisoformat(td_str)
-                if last_d is not None and last_d < td:
-                    market = _apply_change(market, last_d, td)
-                last_d = td
-                tcode = str(lr["TRANSCODE"] or "")
-                amt = float(lr["TRANSAMOUNT"] or 0)
-                if tcode == "Transfer" and lr["ACCOUNTID"] == lr["TOACCOUNTID"]:
-                    market = float(lr["TOTRANSAMOUNT"] or amt)
-                else:
-                    flow = amt if tcode == "Deposit" else (-amt if tcode == "Withdrawal" else -amt)
-                    acur_rate = rate_resolver.get_rate(int(lr["ACUR"] or -1), td_str)
-                    market += -(flow * acur_rate)
-            if last_d is not None:
-                market = _apply_change(market, last_d, cp_d)
-            total += market * rate
-        else:
-            val = float(ar["VALUE"] or 0)
-            if re.fullmatch(r"\d{4}-\d{2}-\d{2}", sdate_str):
-                val = _apply_change(val, date.fromisoformat(sdate_str), cp_d)
-            total += val * rate
-    return total
 
 
 def _summary_of_accounts(
