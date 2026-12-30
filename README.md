@@ -214,6 +214,7 @@ Set `OIDC_ENABLED=true` to enable multi-user mode (when `false`, MMEX Web Viewer
 | `SESSION_TTL_HOURS` | `12` | In-memory database unlock & OIDC auth session lifetime in hours. |
 | `SETTINGS_EDIT_ENABLE` | `true` | Allow writing settings back to `.mmb` (`INFOTABLE_V1`) and `mmexini.db3` (`SETTING_V1`) via the Options modal (`false` or `:ro` mount forces read-only view). |
 | `REPORT_SHOW_LUA_ERRORS` | `false` | When `false`, mirrors MMEX Desktop by swallowing `handle_record`/`complete` Lua runtime errors; set `true` to show a top red alert box for debugging. |
+| `REPORT_TABLE_NOWRAP` | `false` | When `false`, custom GRM table cells wrap like MMEX Desktop `master.css`; set `true` to force `white-space: nowrap` on custom report table cells. |
 
 ### WebDAV Sync
 | Variable | Default | Description |

@@ -16,4 +16,7 @@ __pycache__/
 .idea/
 implementation_plan.md
 docs/desktop_compare/
-OSX/
+OSX/cache/
+OSX/dist/
+OSX/stage/
+OSX/MACOS.md

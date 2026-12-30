@@ -450,7 +450,7 @@ def test_report_engine_infotable_currency_and_htmlscale():
     assert "[USERNAME=Alice]" in out
     # Match MMEX Desktop ReportModel.cpp: custom reports without <TMPL_VAR HTMLSCALE> stay at 100%
     assert "zoom:" not in out
-    assert "white-space: nowrap;" in out
+    assert "table th, table td { white-space: nowrap; }" not in out
     assert "overflow-x: auto;" in out
     assert "-webkit-overflow-scrolling: touch;" in out
 
@@ -3168,34 +3168,36 @@ def test_imported_grm_fixed_vs_variable_trends(auth_client):
     assert "Excluded Fixed" not in html_out  # categid 35 excluded by SQL
 
 
-def test_custom_report_container_wrapping_and_table_nowrap_toggle(auth_client, tmp_path):
-    """Verify .container no longer forces width: max-content (charts wrap like Desktop) and test toggle switches table_nowrap."""
+def test_custom_report_container_wrapping_and_table_nowrap_env(auth_client, tmp_path, monkeypatch):
+    """Verify .container wraps charts like Desktop, test toggle is removed, and REPORT_TABLE_NOWRAP env var controls nowrap."""
     home = auth_client.get("/").text
-    assert 'id="grm-table-wrap-toggle"' in home
-    assert "[TEST ONLY]" in home
+    assert 'id="grm-table-wrap-toggle"' not in home
+    assert "[TEST ONLY]" not in home
 
     reports = auth_client.get("/api/reports").json()["custom"]
     target = next((r for r in reports if r["REPORTNAME"] == "Fixed vs Variable Trends"), None)
     assert target is not None
 
-    # Default (Option 1): no container width: max-content, keeps table white-space: nowrap
+    # Default (Option 2 / REPORT_TABLE_NOWRAP=false): no container width: max-content AND no table white-space: nowrap
+    opt2_html = auth_client.get(f"/api/reports/custom/{target['REPORTID']}").text
+    assert "width: max-content" not in opt2_html
+    assert "html, body { overflow-x: auto; -webkit-overflow-scrolling: touch; }" in opt2_html
+    assert "table th, table td { white-space: nowrap; }" not in opt2_html
+
+    # Env override (REPORT_TABLE_NOWRAP=true): still no container width: max-content, adds table white-space: nowrap
+    monkeypatch.setenv("REPORT_TABLE_NOWRAP", "true")
     opt1_html = auth_client.get(f"/api/reports/custom/{target['REPORTID']}").text
     assert "width: max-content" not in opt1_html
     assert "html, body { overflow-x: auto; -webkit-overflow-scrolling: touch; }" in opt1_html
     assert "table th, table td { white-space: nowrap; }" in opt1_html
-
-    # Option 2 (?table_nowrap=false): no container width: max-content AND no table white-space: nowrap
-    opt2_html = auth_client.get(f"/api/reports/custom/{target['REPORTID']}?table_nowrap=false").text
-    assert "width: max-content" not in opt2_html
-    assert "html, body { overflow-x: auto; -webkit-overflow-scrolling: touch; }" in opt2_html
-    assert "table th, table td { white-space: nowrap; }" not in opt2_html
+    monkeypatch.delenv("REPORT_TABLE_NOWRAP", raising=False)
 
     # Ring-fence check: native reports remain completely untouched
     native_html = auth_client.get("/api/reports/native/categories-summary").text
     assert ".container-fluid { width: 100%; }" in native_html
     assert "table th, table td { white-space: nowrap; }" in native_html
 
-    # Playwright visual/geometry verification: charts wrap into rows & toggle appends table_nowrap=false
+    # Playwright visual/geometry verification: charts wrap into rows cleanly
     import os
     import shutil
     import socket
@@ -3236,10 +3238,8 @@ def test_custom_report_container_wrapping_and_table_nowrap_toggle(auth_client, t
                 browser = pw.chromium.launch(headless=True, executable_path=exec_path)
                 page = browser.new_page(viewport={"width": 1440, "height": 900})
                 page.goto(base_url, wait_until="networkidle")
-                assert page.is_visible("#grm-table-wrap-toggle")
-                assert not page.is_checked("#grm-table-wrap-toggle")
 
-                # Unlock in Option 1 mode (unchecked) and open Fixed vs Variable Trends
+                # Unlock and open Fixed vs Variable Trends
                 page.fill("#db-password", "demo1234")
                 page.click("#unlock-submit-btn")
                 page.wait_for_selector("button.nav-item", state="attached")
@@ -3248,7 +3248,6 @@ def test_custom_report_container_wrapping_and_table_nowrap_toggle(auth_client, t
                 }""")
                 page.locator("button.nav-item", has_text="Fixed vs Variable Trends").click()
                 page.wait_for_function("() => document.getElementById('report-frame').src.includes('/api/reports/custom/')")
-                assert "table_nowrap=false" not in page.locator("#report-frame").get_attribute("src")
 
                 # Wait for Google Charts to style #chart0..#chart2 (or verify container width directly)
                 fl = page.frame_locator("#report-frame")
@@ -3280,18 +3279,6 @@ def test_custom_report_container_wrapping_and_table_nowrap_toggle(auth_client, t
                     assert abs(b0_w["y"] - b1_w["y"]) < 20, f"Expected chart0 & chart1 on row 1 at 1540px: {b0_w} vs {b1_w}"
                     assert b2_w["y"] > b0_w["y"] + 250, f"Expected chart2 to wrap to row 2 at 1540px: {b0_w} vs {b2_w}"
 
-                # Lock, check the [TEST ONLY] toggle (Option 2), unlock, and verify table_nowrap=false is sent
-                page.click("#logout-btn")
-                page.wait_for_selector("#grm-table-wrap-toggle", state="visible")
-                page.check("#grm-table-wrap-toggle")
-                page.fill("#db-password", "demo1234")
-                page.click("#unlock-submit-btn")
-                page.wait_for_selector("button.nav-item", state="attached")
-                page.evaluate("""() => {
-                  document.querySelectorAll('details').forEach(d => d.open = true);
-                }""")
-                page.locator("button.nav-item", has_text="Fixed vs Variable Trends").click()
-                page.wait_for_function("() => document.getElementById('report-frame').src.includes('table_nowrap=false')")
                 browser.close()
         finally:
             proc.terminate()

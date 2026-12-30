@@ -164,10 +164,14 @@ def _show_lua_errors() -> bool:
     return os.getenv("REPORT_SHOW_LUA_ERRORS", "false").strip().lower() in ("1", "true", "yes")
 
 
+def _custom_table_nowrap() -> bool:
+    return os.getenv("REPORT_TABLE_NOWRAP", "false").strip().lower() in ("1", "true", "yes")
+
+
 def _inject_mobile_viewport(
     rendered_html: str,
     banner_errors: Optional[List[Dict[str, str]]] = None,
-    table_nowrap: bool = True,
+    table_nowrap: Optional[bool] = None,
 ) -> str:
     # Rewrite desktop wxWebView virtual memory: assets to locally served /static/ files
     for asset in ("ChartNew.js", "sorttable.js", "master.css", "apexcharts.min.js", "jquery.min.js"):
@@ -178,10 +182,11 @@ def _inject_mobile_viewport(
             flags=re.IGNORECASE,
         )
 
+    use_nowrap = _custom_table_nowrap() if table_nowrap is None else table_nowrap
     # Match MMEX Desktop ReportModel.cpp: custom GRM reports only receive HTMLSCALE via
     # <TMPL_VAR HTMLSCALE>; never force body { zoom: ... } (avoids scaling opt-out reports
     # like Fixed vs Variable Trends and avoids double-scaling opt-in templates).
-    table_nowrap_style = " table th, table td { white-space: nowrap; }" if table_nowrap else ""
+    table_nowrap_style = " table th, table td { white-space: nowrap; }" if use_nowrap else ""
     report_layout_style = (
         "    <style>"
         "html, body { overflow-x: auto; -webkit-overflow-scrolling: touch; }"
@@ -245,7 +250,7 @@ def render_grm_report(
     begin_date: Optional[str] = None,
     end_date: Optional[str] = None,
     report_name: str = "",
-    table_nowrap: bool = True,
+    table_nowrap: Optional[bool] = None,
 ) -> str:
     """Execute a REPORT_V1 SQL query, process rows via sandboxed Lua, and render the HTML template."""
     sql_to_run, disp_begin, disp_end, single_date = _substitute_grm_params(sql_content, begin_date, end_date)
