@@ -344,6 +344,7 @@ def render_report_document(
   <script src="/static/apexcharts.min.js"></script>
   <script src="/static/sorttable.js"></script>
   <script src="/static/jquery.min.js"></script>
+  <script src="/static/report_snapshot.js"></script>
   <style>
     table.sortable thead {{ cursor: default; }}
     body {{ font-size: {html_scale}%; margin: 8px; }}

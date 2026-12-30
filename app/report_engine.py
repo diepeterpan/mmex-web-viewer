@@ -196,6 +196,7 @@ def _inject_mobile_viewport(
     mobile_shim = (
         '\n    <meta name="viewport" content="width=device-width, initial-scale=1">\n'
         '    <link rel="stylesheet" href="/static/master.css">\n'
+        '    <script src="/static/report_snapshot.js"></script>\n'
         f"{report_layout_style}"
     )
     if "<head>" in rendered_html.lower():

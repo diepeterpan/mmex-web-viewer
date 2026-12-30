@@ -157,7 +157,15 @@
     @media (max-width: 768px) {
       .period-submenu { position: static; box-shadow: none; border: none; border-left: 2px solid #cbd5e1; margin: 2px 0 4px 10px; max-height: 220px; }
     }
-    .date-source-badge { font-size: 11px; color: #475569; margin-left: auto; background: #e2e8f0; padding: 3px 8px; border-radius: 12px; }
+    .toolbar-right { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; }
+    .date-source-badge { font-size: 11px; color: #475569; background: #e2e8f0; padding: 3px 8px; border-radius: 12px; }
+    .btn-toolbar-icon {
+      display: inline-flex; align-items: center; justify-content: center;
+      padding: 4px 7px; border: 1px solid #cbd5e1; border-radius: 6px;
+      background: #fff; color: #334155; cursor: pointer;
+    }
+    .btn-toolbar-icon:hover:not(:disabled) { background: #e2e8f0; color: #0f172a; }
+    .btn-toolbar-icon:disabled { opacity: 0.45; cursor: not-allowed; }
     iframe { flex: 1; width: 100%; border: none; background: #fff; }
     /* Read-Only Account Transactions Viewer */
     #account-view { display: none; flex: 1; flex-direction: column; min-height: 0; background: #fff; }
@@ -541,7 +549,19 @@
           </select>
         </label>
         <button type="button" id="reset-report-btn" class="btn-tree-toggle" style="display:none;" title="Reset to database saved defaults" onclick="resetActiveReportPrefs()">Reset</button>
-        <span id="date-source" class="date-source-badge"></span>
+        <div class="toolbar-right">
+          <span id="date-source" class="date-source-badge"></span>
+          <button type="button" id="snapshot-report-btn" class="btn-toolbar-icon" disabled
+                  title="Open static print/image view in new tab"
+                  aria-label="Open static print/image view in new tab"
+                  onclick="openStaticReportSnapshot()">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="6 9 6 2 18 2 18 9"></polyline>
+              <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"></path>
+              <rect x="6" y="14" width="12" height="8"></rect>
+            </svg>
+          </button>
+        </div>
       </div>
       <iframe id="report-frame" sandbox="allow-scripts"></iframe>
       <div id="account-view">
@@ -807,6 +827,14 @@
     }
 
     function updatePeriodBadge() {
+      const badgeEl = document.getElementById('date-source');
+      const p = new Set(activeReportParams || []);
+      if (!p.has('date_range') && !p.has('months_shift')) {
+        badgeEl.style.display = 'none';
+        badgeEl.textContent = '';
+        return;
+      }
+      badgeEl.style.display = 'inline-block';
       const beginDate = document.getElementById('begin-date').value;
       const endDate = document.getElementById('end-date').value;
       const fmt = dbSettings.date_format || '%Y-%m-%d';
@@ -815,13 +843,12 @@
         : 'All dates';
       const fy = dbSettings.financial_year || { month: 7, day: 1 };
       const srcLabel = dateRangeSource === 'mmexini.db3' ? 'mmexini.db3' : (dateRangeSource === 'database' ? 'DB ranges' : 'MMEX defaults');
-      const p = new Set(activeReportParams || []);
       let badgeText = `${periodText} • ${srcLabel} • FY ${fy.month}/${fy.day}`;
       if (p.has('months_shift')) {
         const shiftStr = activeMonthShift === 0 ? 'Current 12 months' : `Shifted ${activeMonthShift > 0 ? '+' : ''}${activeMonthShift}m`;
         badgeText = `${shiftStr} • FY ${fy.month}/${fy.day}`;
       }
-      document.getElementById('date-source').textContent = badgeText;
+      badgeEl.textContent = badgeText;
     }
 
     function updateToolbarVisibility(params) {
@@ -836,7 +863,7 @@
       document.getElementById('ctrl-begin-date').style.display = showDates ? 'flex' : 'none';
       document.getElementById('ctrl-end-date').style.display = showDates ? 'flex' : 'none';
       const tb = document.getElementById('report-toolbar');
-      if (tb) tb.style.display = p.size > 0 ? 'flex' : 'none';
+      if (tb) tb.style.display = activeReportBaseUrl ? 'flex' : 'none';
     }
 
     function shiftMonths(delta, reset = false) {
@@ -934,8 +961,7 @@
 
     function showReportPane() {
       hideAllMainPanes();
-      const hasParams = Array.isArray(activeReportParams) && activeReportParams.length > 0;
-      document.getElementById('report-toolbar').style.display = hasParams ? 'flex' : 'none';
+      document.getElementById('report-toolbar').style.display = activeReportBaseUrl ? 'flex' : 'none';
       document.getElementById('report-frame').style.display = 'block';
     }
 
@@ -970,15 +996,209 @@
     function refreshActiveReport() {
       showReportPane();
       updatePeriodBadge();
+      const snapBtn = document.getElementById('snapshot-report-btn');
+      if (snapBtn) snapBtn.disabled = true;
       if (!activeReportBaseUrl) return;
       const frame = document.getElementById('report-frame');
       const isNative = activeReportBaseUrl.startsWith('/api/reports/native/');
       frame.setAttribute('sandbox', isNative ? 'allow-scripts allow-same-origin' : 'allow-scripts');
       frame.removeAttribute('srcdoc');
-      frame.onload = () => hideContentVeil();
+      frame.onload = () => {
+        hideContentVeil();
+        if (snapBtn && activeReportBaseUrl) snapBtn.disabled = false;
+      };
       frame.onerror = () => hideContentVeil();
       showContentVeil('Loading report...', 150);
       frame.src = buildReportUrl(activeReportBaseUrl);
+    }
+
+    let _cachedMasterCss = null;
+    async function _getMasterCssText() {
+      if (_cachedMasterCss !== null) return _cachedMasterCss;
+      try {
+        const res = await fetch('/static/master.css');
+        if (res.ok) {
+          _cachedMasterCss = (await res.text()).replace(/<\/style/gi, '<\\/style');
+          return _cachedMasterCss;
+        }
+      } catch (_err) {}
+      return '';
+    }
+
+    function _generateNonce() {
+      const arr = new Uint8Array(16);
+      if (window.crypto && window.crypto.getRandomValues) {
+        window.crypto.getRandomValues(arr);
+      } else {
+        for (let i = 0; i < arr.length; i++) arr[i] = Math.floor(Math.random() * 256);
+      }
+      return Array.from(arr, b => b.toString(16).padStart(2, '0')).join('');
+    }
+
+    function _sanitizeSnapshotBody(rawHtml) {
+      const parser = new DOMParser();
+      const doc = parser.parseFromString(String(rawHtml || ''), 'text/html');
+      doc.querySelectorAll('script, iframe, object, embed, applet, base, form, link, meta, noscript').forEach(el => el.remove());
+      doc.querySelectorAll('*').forEach(el => {
+        Array.from(el.attributes).forEach(attr => {
+          const name = attr.name.toLowerCase();
+          const val = (attr.value || '').trim();
+          if (name.startsWith('on')) {
+            el.removeAttribute(attr.name);
+            return;
+          }
+          if (name === 'src') {
+            const isSafeImg = el.tagName === 'IMG' && (
+              /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,/i.test(val) ||
+              val.startsWith('/static/')
+            );
+            if (!isSafeImg) el.removeAttribute(attr.name);
+            return;
+          }
+          if ((name === 'href' || name === 'xlink:href' || name === 'formaction') && /^(?:javascript|vbscript|data):/i.test(val)) {
+            el.removeAttribute(attr.name);
+          }
+        });
+      });
+      return doc.body ? doc.body.innerHTML : '';
+    }
+
+    function _buildStaticTabHtml(snapshot, masterCssText) {
+      const safeTitle = escapeHtml(snapshot.title || 'MMEX Report');
+      const safeBody = _sanitizeSnapshotBody(snapshot.bodyHtml || '');
+      const safeStyles = (Array.isArray(snapshot.styles) ? snapshot.styles : [])
+        .map(s => String(s || '').replace(/<\/style/gi, '<\\/style'))
+        .join('\n');
+      const bodyStyle = String(snapshot.bodyStyle || '').replace(/["<>]/g, '');
+      const nonce = _generateNonce();
+      const todayIso = new Date().toISOString().slice(0, 10);
+      const fileSlug = (snapshot.title || 'report').replace(/[^a-z0-9._-]+/gi, '-').replace(/^-+|-+$/g, '').toLowerCase() || 'report';
+      const downloadName = `${fileSlug}-${todayIso}.html`;
+
+      return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; img-src data: blob: 'self';">
+  <title>${safeTitle}</title>
+  <style>${masterCssText}</style>
+  <style>${safeStyles}</style>
+  <style>
+    .mmex-static-bar {
+      position: sticky; top: 0; z-index: 1000;
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 8px 14px; background: #0f172a; color: #fff;
+      border-bottom: 3px solid #2e7d32; margin: -8px -8px 12px -8px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; font-size: 13px;
+    }
+    .mmex-static-bar-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .mmex-static-bar-actions { display: flex; gap: 8px; flex-shrink: 0; }
+    .mmex-static-btn {
+      padding: 5px 12px; border-radius: 5px; border: 1px solid rgba(255,255,255,0.22);
+      background: rgba(255,255,255,0.12); color: #fff; font-size: 12px; font-weight: 600; cursor: pointer;
+    }
+    .mmex-static-btn:hover { background: rgba(255,255,255,0.22); }
+    .mmex-static-btn.primary { background: #2e7d32; border-color: #2e7d32; }
+    .mmex-static-btn.primary:hover { background: #1b5e20; }
+    @media print {
+      .mmex-static-bar { display: none !important; }
+      body { margin: 0 !important; }
+      .mmex-chart-img { max-width: 100% !important; height: auto !important; page-break-inside: avoid; break-inside: avoid; }
+    }
+  </style>
+</head>
+<body style="${bodyStyle}">
+  <div class="mmex-static-bar">
+    <span class="mmex-static-bar-title">${safeTitle} — Static Print View</span>
+    <div class="mmex-static-bar-actions">
+      <button type="button" id="mmex-print-btn" class="mmex-static-btn primary">Print</button>
+      <button type="button" id="mmex-save-btn" class="mmex-static-btn">Save HTML</button>
+    </div>
+  </div>
+  ${safeBody}
+  <script nonce="${nonce}">
+    (function () {
+      var printBtn = document.getElementById('mmex-print-btn');
+      if (printBtn) printBtn.addEventListener('click', function () { window.print(); });
+      var saveBtn = document.getElementById('mmex-save-btn');
+      if (saveBtn) {
+        saveBtn.addEventListener('click', function () {
+          var clone = document.documentElement.cloneNode(true);
+          clone.querySelectorAll('.mmex-static-bar, script').forEach(function (el) { el.remove(); });
+          var csp = clone.querySelector('meta[http-equiv="Content-Security-Policy"]');
+          if (csp) csp.setAttribute('content', "default-src 'none'; style-src 'unsafe-inline'; img-src data:;");
+          var htmlOut = '<!DOCTYPE html>\\n' + clone.outerHTML;
+          var blob = new Blob([htmlOut], { type: 'text/html;charset=utf-8' });
+          var url = URL.createObjectURL(blob);
+          var a = document.createElement('a');
+          a.href = url;
+          a.download = ${JSON.stringify(downloadName)};
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(function () { URL.revokeObjectURL(url); }, 1500);
+        });
+      }
+    })();
+  <\/script>
+</body>
+</html>`;
+    }
+
+    async function openStaticReportSnapshot() {
+      if (!activeReportBaseUrl) return;
+      const frame = document.getElementById('report-frame');
+      if (!frame || !frame.contentWindow) return;
+
+      const tab = window.open('', '_blank');
+      if (!tab) {
+        alert('Please allow popups for this site to open the static print view in a new tab.');
+        return;
+      }
+      tab.document.open();
+      tab.document.write('<!DOCTYPE html><html><head><meta charset="UTF-8"><title>Generating Static View...</title></head><body style="font-family:sans-serif;padding:24px;color:#334155;">Generating static PNG report view...</body></html>');
+      tab.document.close();
+
+      const requestId = _generateNonce();
+      const masterCssPromise = _getMasterCssText();
+
+      const snapshot = await new Promise((resolve, reject) => {
+        let settled = false;
+        const timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          window.removeEventListener('message', onMsg);
+          reject(new Error('Timed out waiting for report snapshot'));
+        }, 15000);
+
+        function onMsg(ev) {
+          if (!ev.data || ev.data.type !== 'mmex-snapshot-result') return;
+          if (ev.source !== frame.contentWindow || ev.data.requestId !== requestId) return;
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          window.removeEventListener('message', onMsg);
+          if (ev.data.error) reject(new Error(ev.data.error));
+          else resolve(ev.data);
+        }
+        window.addEventListener('message', onMsg);
+        frame.contentWindow.postMessage({ type: 'mmex-snapshot-request', requestId }, '*');
+      }).catch(err => ({ error: err && err.message ? err.message : String(err) }));
+
+      if (snapshot.error) {
+        tab.document.open();
+        tab.document.write(`<!DOCTYPE html><html><head><meta charset="UTF-8"><title>Snapshot Error</title></head><body style="font-family:sans-serif;padding:24px;color:#991b1b;"><h3>Could not generate static view</h3><p>${escapeHtml(snapshot.error)}</p></body></html>`);
+        tab.document.close();
+        return;
+      }
+
+      const masterCssText = await masterCssPromise;
+      const htmlDoc = _buildStaticTabHtml(snapshot, masterCssText);
+      const blob = new Blob([htmlDoc], { type: 'text/html;charset=utf-8' });
+      const blobUrl = URL.createObjectURL(blob);
+      tab.location.replace(blobUrl);
+      setTimeout(() => { try { URL.revokeObjectURL(blobUrl); } catch (_e) {} }, 60000);
     }
 
     function togglePeriodMenu(e) {
@@ -1666,6 +1886,8 @@
       hideContentVeil();
       activeReportBaseUrl = null;
       activeReportParams = [];
+      const snapBtn = document.getElementById('snapshot-report-btn');
+      if (snapBtn) snapBtn.disabled = true;
       showReportPane();
       const frame = document.getElementById('report-frame');
       frame.removeAttribute('src');
@@ -1683,6 +1905,8 @@
       activeReportBaseUrl = null;
       activeReportKey = 'dashboard';
       activeReportParams = [];
+      const snapBtn = document.getElementById('snapshot-report-btn');
+      if (snapBtn) snapBtn.disabled = true;
       updateToolbarVisibility([]);
       showReportPane();
       const frame = document.getElementById('report-frame');

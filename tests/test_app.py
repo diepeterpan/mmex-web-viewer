@@ -3288,6 +3288,227 @@ def test_custom_report_container_wrapping_and_table_nowrap_env(auth_client, tmp_
                 proc.kill()
 
 
+def test_static_snapshot_button_and_helper_injection(auth_client):
+    """Verify snapshot button placement, static JS asset, and script injection across native & custom reports."""
+    home = auth_client.get("/").text
+    assert 'id="snapshot-report-btn"' in home
+    assert home.index('id="date-source"') < home.index('id="snapshot-report-btn"')
+
+    js_res = auth_client.get("/static/report_snapshot.js")
+    assert js_res.status_code == 200
+    assert "mmex-snapshot-request" in js_res.text
+
+    native_html = auth_client.get("/api/reports/native/income-vs-expenses-monthly").text
+    assert '<script src="/static/report_snapshot.js"></script>' in native_html
+
+    custom_html = auth_client.get("/api/reports/custom/1").text
+    assert '<script src="/static/report_snapshot.js"></script>' in custom_html
+
+    frag_html = auth_client.get("/api/reports/custom/4").text
+    assert '<script src="/static/report_snapshot.js"></script>' in frag_html
+
+
+def test_static_snapshot_playwright_end_to_end(tmp_path):
+    """End-to-end Playwright verification of 1x PNG chart snapshots, static freezing, Save HTML, and XSS sanitization."""
+    import base64
+    import os
+    import shutil
+    import socket
+    import struct
+    import subprocess
+    import sys
+    import urllib.request
+    from playwright.sync_api import TimeoutError as PlaywrightTimeoutError, sync_playwright
+    from sqlcipher3 import dbapi2 as sqlcipher
+    from script.create_sample_db import create_sample_db
+
+    exec_path = next(
+        (shutil.which(b) for b in ("google-chrome", "chromium", "chromium-browser") if shutil.which(b)),
+        None,
+    )
+    if not exec_path:
+        pytest.skip("Chromium/Chrome not installed")
+
+    test_mmb = tmp_path / "snap_test.mmb"
+    create_sample_db(str(test_mmb), "demo1234", force=True)
+
+    # Add a custom <canvas> chart + XSS probe report into REPORT_V1
+    sc = sqlcipher.connect(str(test_mmb))
+    sc.execute("PRAGMA key = 'demo1234';")
+    sc.execute(
+        """
+        INSERT INTO REPORT_V1 (REPORTID, REPORTNAME, GROUPNAME, ACTIVE, SQLCONTENT, LUACONTENT, TEMPLATECONTENT, DESCRIPTION)
+        VALUES (
+            99,
+            'Canvas & Sanitization Probe',
+            'Spending Analysis',
+            1,
+            'SELECT 1 AS VAL;',
+            '',
+            '<!DOCTYPE html><html><head><meta charset="utf-8"><title>Canvas Probe</title></head><body>' ||
+            '<h2>Canvas Probe</h2>' ||
+            '<canvas id="probe-canvas" width="320" height="180" style="width:320px;height:180px;"></canvas>' ||
+            '<img id="xss-img" src="x" onerror="window.__mmexXssTriggered=true">' ||
+            '<script>var c=document.getElementById("probe-canvas").getContext("2d");c.fillStyle="#2e7d32";c.fillRect(10,10,120,80);</script>' ||
+            '</body></html>',
+            'Tests canvas->PNG and XSS sanitization'
+        )
+        """
+    )
+    sc.commit()
+    sc.close()
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        port = int(s.getsockname()[1])
+
+    env = os.environ.copy()
+    env["MMB_PATH"] = str(test_mmb)
+    env["WEBDAV_ENABLE"] = "false"
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(port), "--log-level", "warning"],
+        cwd=str(Path(__file__).resolve().parent.parent),
+        env=env,
+    )
+    base_url = f"http://127.0.0.1:{port}"
+
+    def _png_dimensions(data_url: str):
+        assert data_url.startswith("data:image/png;base64,")
+        raw = base64.b64decode(data_url.split(",", 1)[1])
+        assert raw[:8] == b"\x89PNG\r\n\x1a\n"
+        w, h = struct.unpack(">II", raw[16:24])
+        return w, h
+
+    try:
+        for _ in range(50):
+            try:
+                if urllib.request.urlopen(f"{base_url}/api/status", timeout=1).status == 200:
+                    break
+            except Exception:
+                import time as _time
+                _time.sleep(0.15)
+
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(headless=True, executable_path=exec_path)
+            context = browser.new_context(viewport={"width": 1440, "height": 900}, accept_downloads=True)
+            page = context.new_page()
+            page.goto(base_url, wait_until="networkidle")
+
+            # Unlock database
+            page.fill("#db-password", "demo1234")
+            page.click("#unlock-submit-btn")
+            page.wait_for_selector("button.nav-item", state="attached")
+            page.evaluate("() => { document.querySelectorAll('details').forEach(d => d.open = true); }")
+
+            # 1. Native ApexCharts report: Income vs. Expenses -> Monthly
+            page.locator('button.nav-item[data-search="income vs. expenses monthly"]').click()
+            page.wait_for_function("() => document.getElementById('report-frame').src.includes('/api/reports/native/income-vs-expenses-monthly')")
+            fl = page.frame_locator("#report-frame")
+            fl.locator(".apexcharts-canvas svg.apexcharts-svg").first.wait_for(state="visible", timeout=10000)
+            page.wait_for_function("() => !document.getElementById('snapshot-report-btn').disabled")
+
+            orig_box = fl.locator(".apexcharts-canvas").first.bounding_box()
+            assert orig_box is not None and orig_box["width"] > 200 and orig_box["height"] > 150
+
+            with page.expect_popup() as pop_info:
+                page.click("#snapshot-report-btn")
+            popup = pop_info.value
+            popup.wait_for_url("blob:**", timeout=10000)
+            popup.wait_for_selector(".mmex-chart-img", state="visible", timeout=10000)
+
+            assert popup.locator(".mmex-static-bar").is_visible()
+            assert popup.locator("#mmex-print-btn").is_visible()
+            assert popup.locator("#mmex-save-btn").is_visible()
+            assert popup.locator("a.drill-link").count() == 0
+            assert popup.locator(".toggle-bar").count() == 0
+            assert popup.locator("script").count() == 1
+
+            img_src = popup.locator(".mmex-chart-img").first.get_attribute("src")
+            png_w, png_h = _png_dimensions(img_src)
+            assert abs(png_w - round(orig_box["width"])) <= 1
+            assert abs(png_h - round(orig_box["height"])) <= 1
+
+            # Verify Save HTML download produces a script-free, bar-free standalone HTML file
+            with popup.expect_download() as dl_info:
+                popup.click("#mmex-save-btn")
+            dl = dl_info.value
+            dl_path = tmp_path / dl.suggested_filename
+            dl.save_as(str(dl_path))
+            saved_html = dl_path.read_text(encoding="utf-8")
+            assert "<script" not in saved_html.lower()
+            assert 'id="mmex-print-btn"' not in saved_html
+            assert '<div class="mmex-static-bar">' not in saved_html
+            assert "data:image/png;base64," in saved_html
+            popup.close()
+
+            # 2. Native Categories -> Where the Money Goes (Pie + collapsible tree + drill links)
+            page.locator("details.tree-group", has_text="Categories").locator("button.nav-item", has_text="Where the Money Goes").click()
+            page.wait_for_function("() => document.getElementById('report-frame').src.includes('/api/reports/native/categories-goes')")
+            fl.locator(".apexcharts-canvas svg.apexcharts-svg").first.wait_for(state="visible", timeout=10000)
+            page.wait_for_function("() => !document.getElementById('snapshot-report-btn').disabled")
+
+            with page.expect_popup() as pop_pie_info:
+                page.click("#snapshot-report-btn")
+            pop_pie = pop_pie_info.value
+            pop_pie.wait_for_url("blob:**", timeout=10000)
+            pop_pie.wait_for_selector(".mmex-chart-img", state="visible", timeout=10000)
+            assert pop_pie.locator(".toggle-bar").count() == 0
+            assert pop_pie.locator("a.drill-link").count() == 0
+            assert pop_pie.locator("tr.toggle td a").count() == 0
+            assert pop_pie.locator("tr.xtoggle").first.is_hidden()
+            pop_pie.close()
+
+            # 3. Parameterless Custom Report: Fixed vs Variable Trends (toolbar visible, date-source hidden)
+            page.locator("button.nav-item", has_text="Fixed vs Variable Trends").click()
+            page.wait_for_function("() => document.getElementById('report-frame').src.includes('/api/reports/custom/')")
+            page.wait_for_function("() => !document.getElementById('snapshot-report-btn').disabled")
+            assert page.locator("#report-toolbar").is_visible()
+            assert page.locator("#snapshot-report-btn").is_visible()
+            assert not page.locator("#date-source").is_visible()
+
+            charts_drawn = False
+            try:
+                fl.locator("#chart0 svg").first.wait_for(state="visible", timeout=6000)
+                charts_drawn = True
+            except PlaywrightTimeoutError:
+                charts_drawn = False
+
+            if charts_drawn:
+                with page.expect_popup() as pop_fv_info:
+                    page.click("#snapshot-report-btn")
+                pop_fv = pop_fv_info.value
+                pop_fv.wait_for_url("blob:**", timeout=10000)
+                pop_fv.wait_for_selector(".mmex-chart-img", state="visible", timeout=10000)
+                fv_src = pop_fv.locator(".mmex-chart-img").first.get_attribute("src")
+                fw, fh = _png_dimensions(fv_src)
+                assert fw == 550 and fh == 300
+                pop_fv.close()
+
+            # 4. Custom <canvas> + XSS sanitization probe
+            page.locator("button.nav-item", has_text="Canvas & Sanitization Probe").click()
+            page.wait_for_function("() => !document.getElementById('snapshot-report-btn').disabled")
+            fl.locator("#probe-canvas").wait_for(state="visible", timeout=10000)
+            with page.expect_popup() as pop_cv_info:
+                page.click("#snapshot-report-btn")
+            pop_cv = pop_cv_info.value
+            pop_cv.wait_for_url("blob:**", timeout=10000)
+            pop_cv.wait_for_selector(".mmex-chart-img", state="visible", timeout=10000)
+            cv_src = pop_cv.locator(".mmex-chart-img").first.get_attribute("src")
+            cw, ch = _png_dimensions(cv_src)
+            assert cw == 320 and ch == 180
+            assert pop_cv.locator("#xss-img").get_attribute("onerror") is None
+            assert pop_cv.evaluate("() => window.__mmexXssTriggered === true") is False
+            pop_cv.close()
+
+            browser.close()
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+
+
 
 
 
