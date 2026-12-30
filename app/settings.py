@@ -147,12 +147,12 @@ def load_db_settings(conn) -> Dict[str, Any]:
     with open_mmex_ini_readonly() as ini_conn:
         ini_loaded = ini_conn is not None
     if ini_html_scale is not None:
-        html_scale = _safe_int(ini_html_scale, 100, 50, 200)
+        html_scale = _safe_int(ini_html_scale, 100, 25, 300)
     elif _table_exists(cur, "SETTING_V1"):
         cur.execute("SELECT SETTINGVALUE FROM SETTING_V1 WHERE SETTINGNAME = 'HTMLSCALE' LIMIT 1")
         row = cur.fetchone()
         if row and row["SETTINGVALUE"] is not None:
-            html_scale = _safe_int(row["SETTINGVALUE"], 100, 50, 200)
+            html_scale = _safe_int(row["SETTINGVALUE"], 100, 25, 300)
 
     raw_use_dt = ini_use_dt
     if raw_use_dt is None and _table_exists(cur, "SETTING_V1"):

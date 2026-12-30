@@ -166,7 +166,6 @@ def _show_lua_errors() -> bool:
 
 def _inject_mobile_viewport(
     rendered_html: str,
-    html_scale: int = 100,
     banner_errors: Optional[List[Dict[str, str]]] = None,
     table_nowrap: bool = True,
 ) -> str:
@@ -179,10 +178,12 @@ def _inject_mobile_viewport(
             flags=re.IGNORECASE,
         )
 
-    scale_style = f"body {{ zoom: {html_scale}%; }} " if html_scale != 100 else ""
+    # Match MMEX Desktop ReportModel.cpp: custom GRM reports only receive HTMLSCALE via
+    # <TMPL_VAR HTMLSCALE>; never force body { zoom: ... } (avoids scaling opt-out reports
+    # like Fixed vs Variable Trends and avoids double-scaling opt-in templates).
     table_nowrap_style = " table th, table td { white-space: nowrap; }" if table_nowrap else ""
     report_layout_style = (
-        f"    <style>{scale_style}"
+        "    <style>"
         "html, body { overflow-x: auto; -webkit-overflow-scrolling: touch; }"
         f"{table_nowrap_style}"
         "</style>\n"
@@ -360,7 +361,6 @@ def render_grm_report(
     rendered_html = render_htmltmpl(template_content, context)
     return _inject_mobile_viewport(
         rendered_html,
-        html_scale=db_settings["html_scale"],
         banner_errors=banner_errors,
         table_nowrap=table_nowrap,
     )

@@ -448,10 +448,33 @@ def test_report_engine_infotable_currency_and_htmlscale():
     out = render_grm_report(conn, "", "", tpl, begin_date="2026-05-01", end_date="2026-05-31")
     assert "User:Alice|Cur:€|Begin:01.05.2026|" in out
     assert "[USERNAME=Alice]" in out
-    assert "zoom: 115%;" in out
+    # Match MMEX Desktop ReportModel.cpp: custom reports without <TMPL_VAR HTMLSCALE> stay at 100%
+    assert "zoom:" not in out
     assert "white-space: nowrap;" in out
     assert "overflow-x: auto;" in out
     assert "-webkit-overflow-scrolling: touch;" in out
+
+    # Custom report opting in via <TMPL_VAR HTMLSCALE> scales once via its template (no double-scale zoom)
+    conn.execute("UPDATE SETTING_V1 SET SETTINGVALUE = '250' WHERE SETTINGNAME = 'HTMLSCALE'")
+    opt_in_tpl = (
+        "<html><head><style>body { font-size: <TMPL_VAR HTMLSCALE>%; }</style></head>"
+        "<body>Scale:<TMPL_VAR HTMLSCALE></body></html>"
+    )
+    opt_in_out = render_grm_report(conn, "", "", opt_in_tpl)
+    assert "body { font-size: 250%; }" in opt_in_out
+    assert "Scale:250" in opt_in_out
+    assert "zoom:" not in opt_in_out
+
+    # Native reports (html_builder) still apply HTMLSCALE via body font-size
+    from app.html_builder import render_report_document
+
+    native_doc = render_report_document(
+        title="Native Scale Check",
+        subtitle="",
+        body_html="<p>ok</p>",
+        settings={"username": "Alice", "date_format": "%Y-%m-%d", "html_scale": 250},
+    )
+    assert "body { font-size: 250%; margin: 8px; }" in native_doc
 
 
 def test_static_mmex_default_green_icons(auth_client):
