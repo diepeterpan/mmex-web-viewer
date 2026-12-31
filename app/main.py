@@ -66,7 +66,7 @@ from app.native_reports import build_visible_native_tree, render_native_report, 
 from app.preferences import load_preferences_payload, save_navigator_settings, save_preferences
 from app.oidc import OIDCError, OIDCService, is_oidc_enabled
 from app.report_engine import render_grm_report
-from app.settings import extract_saved_report_defaults, load_db_settings
+from app.settings import extract_saved_report_defaults, load_db_settings, parse_grm_icon_mapping
 from app.webdav import (
     FailClosedWebDAVASGI,
     build_webdav_app,
@@ -1276,15 +1276,23 @@ def list_reports(request: Request):
             WHERE COALESCE(ACTIVE, 1) = 1
             ORDER BY GROUPNAME COLLATE NOCASE, REPORTNAME COLLATE NOCASE
         """)
+        grm_icon_map = parse_grm_icon_mapping(infotable)
         custom = []
+        custom_group_icons: Dict[str, str] = {}
         for r in cur.fetchall():
             sql_lower = str(r["SQLCONTENT"] or "").lower()
             has_date = any(tok in sql_lower for tok in ("&begin_date", "&end_date", "&single_date"))
+            rname = str(r["REPORTNAME"] or "")
+            grp = str(r["GROUPNAME"] or "").strip()
+            rel_path = f"{grp}/{rname}" if grp else rname
+            if grp and grp in grm_icon_map and grp not in custom_group_icons:
+                custom_group_icons[grp] = grm_icon_map[grp]
             custom.append(
                 {
                     "REPORTID": r["REPORTID"],
                     "REPORTNAME": r["REPORTNAME"],
                     "GROUPNAME": r["GROUPNAME"],
+                    "icon": grm_icon_map.get(rel_path),
                     "params": ["date_range"] if has_date else [],
                     "saved_defaults": extract_saved_report_defaults(infotable, int(r["REPORTID"])),
                 }
@@ -1294,6 +1302,7 @@ def list_reports(request: Request):
         "mmex_release": manifest.get("tag", ""),
         "native_tree": native_tree,
         "custom": custom,
+        "custom_group_icons": custom_group_icons,
     }
 
 

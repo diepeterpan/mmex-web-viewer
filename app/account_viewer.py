@@ -11,6 +11,7 @@ from app.html_builder import format_currency
 from app.native_reports import _CurrencyRateResolver, _collect_category_subtree, _load_category_fullnames
 from app.settings import (
     format_mmex_date,
+    format_mmex_utc_datetime,
     load_asset_list_prefs,
     load_db_settings,
     load_journal_list_prefs,
@@ -492,13 +493,16 @@ def get_bank_accounts_payload(conn) -> Dict[str, Any]:
         if sec["active"] and has_content:
             visible_sections.append(sec_obj)
 
-    # Resolve NAV_ENTRY_DASHBOARD (id=8) & NAV_ENTRY_SCHEDULED_TRANSACTIONS (id=10) in mmNavigatorList.h
+    # Resolve NAV_ENTRY_DASHBOARD (id=8), NAV_ENTRY_SCHEDULED_TRANSACTIONS (id=10), & NAV_ENTRY_DELETED_TRANSACTIONS (id=16)
     info_upper = {k.upper(): v for k, v in (infotable or {}).items()}
     dash_name = "Dashboard"
     dash_active = True
     dash_seq_no = 0
     sched_name = "Scheduled Transactions"
     sched_active = True
+    deleted_name = "Deleted Transactions"
+    deleted_nav_active = True
+    deleted_seq_no = 16
     raw_nav = info_upper.get("NAVIGATOR_SETTINGS")
     if raw_nav:
         try:
@@ -523,6 +527,14 @@ def get_bank_accounts_payload(conn) -> Dict[str, Any]:
                             sched_name = ov_name
                         if isinstance(entry.get("active"), bool):
                             sched_active = entry["active"]
+                    elif eid == 16:
+                        ov_name = str(entry.get("name") or "").strip()
+                        if ov_name:
+                            deleted_name = ov_name
+                        if isinstance(entry.get("active"), bool):
+                            deleted_nav_active = entry["active"]
+                        if isinstance(entry.get("seq_no"), int):
+                            deleted_seq_no = entry["seq_no"]
         except (json.JSONDecodeError, TypeError):
             pass
 
@@ -530,6 +542,17 @@ def get_bank_accounts_payload(conn) -> Dict[str, Any]:
     if _table_exists(cur, "BILLSDEPOSITS_V1"):
         cur.execute("SELECT COUNT(*) FROM BILLSDEPOSITS_V1")
         sched_count = int(cur.fetchone()[0] or 0)
+
+    deleted_count = 0
+    if _table_exists(cur, "CHECKINGACCOUNT_V1"):
+        cur.execute("PRAGMA table_info(CHECKINGACCOUNT_V1)")
+        trx_cols = {str(col[1]).upper() for col in cur.fetchall()}
+        if "DELETEDTIME" in trx_cols:
+            cur.execute("SELECT COUNT(*) FROM CHECKINGACCOUNT_V1 WHERE IFNULL(DELETEDTIME, '') != ''")
+            deleted_count = int(cur.fetchone()[0] or 0)
+
+    hide_deleted = bool(settings.get("hide_deleted_transactions", False))
+    deleted_active = bool(deleted_nav_active and (not hide_deleted) and deleted_count > 0)
 
     return {
         "dashboard": {
@@ -545,6 +568,22 @@ def get_bank_accounts_payload(conn) -> Dict[str, Any]:
             "icon": "/static/icons/RECURRING.svg",
             "active": sched_active,
             "count": sched_count,
+        },
+        "deleted": {
+            "id": "deleted",
+            "name": deleted_name,
+            "icon": "/static/icons/TRASH.svg",
+            "active": deleted_active,
+            "seq_no": deleted_seq_no,
+            "count": deleted_count,
+            "saved_defaults": _extract_check_filter_defaults(
+                infotable,
+                -2,
+                use_per_account_filter=use_per_acct,
+                checking_ranges=checking_ranges,
+                payee_id_by_name=payee_id_by_name,
+                cat_id_by_fullname=cat_id_by_fullname,
+            ),
         },
         "sections": visible_sections,
         "section": bank_section_fallback or {
@@ -628,12 +667,32 @@ def get_account_transactions(
         return None
 
     target = (account_target or "").strip()
-    group_meta = _SECTION_BY_TARGET.get(target.lower())
+    is_deleted_view = target.lower() == "deleted"
+    group_meta = None if is_deleted_view else _SECTION_BY_TARGET.get(target.lower())
     is_group_view = group_meta is not None
     acct_info: Optional[Dict[str, Any]] = None
     target_ids: List[int] = []
 
-    if is_group_view:
+    if is_deleted_view:
+        setting_name = "DELETED"
+        is_account = False
+        has_credit = False
+        acct_currency = settings["base_currency"]
+        account_title = "Deleted Transactions"
+        raw_nav = (settings.get("infotable") or {}).get("NAVIGATOR_SETTINGS") or ""
+        if raw_nav:
+            try:
+                doc = json.loads(raw_nav)
+                for entry in (doc.get("data") if isinstance(doc, dict) else None) or []:
+                    if isinstance(entry, dict) and entry.get("id") == 16:
+                        ov_name = str(entry.get("name") or "").strip()
+                        if ov_name:
+                            account_title = ov_name
+                        break
+            except (json.JSONDecodeError, TypeError):
+                pass
+        statement_date = ""
+    elif is_group_view:
         cur.execute(
             "SELECT ACCOUNTID, INITIALBAL, CURRENCYID, CREDITLIMIT FROM ACCOUNTLIST_V1 WHERE ACCOUNTTYPE = ?",
             (group_meta["account_type"],),
@@ -682,6 +741,7 @@ def get_account_transactions(
         is_account=is_account,
         has_credit=has_credit,
         use_trans_datetime=use_dt,
+        is_deleted=is_deleted_view,
     )
 
     p_sort_col = sort_col if sort_col is not None else list_prefs["sort_col_ids"][0]
@@ -689,11 +749,14 @@ def get_account_transactions(
     s_sort_col = sort_col2 if sort_col2 is not None else (list_prefs["sort_col_ids"][1] if len(list_prefs["sort_col_ids"]) > 1 else 1)
     s_sort_asc = sort_asc2 if sort_asc2 is not None else (list_prefs["sort_asc"][1] if len(list_prefs["sort_asc"]) > 1 else p_sort_asc)
 
-    balance_valid = (p_sort_col == 22) or (p_sort_col == 2 and treat_date_as_sn)
+    balance_valid = False if is_deleted_view else ((p_sort_col == 22) or (p_sort_col == 2 and treat_date_as_sn))
 
-    if not target_ids:
+    cur.execute("PRAGMA table_info(CHECKINGACCOUNT_V1)")
+    trx_cols = {str(col[1]).upper() for col in cur.fetchall()}
+
+    if (not is_deleted_view and not target_ids) or (is_deleted_view and "DELETEDTIME" not in trx_cols):
         return {
-            "account": {"id": target, "name": account_title, "is_account": is_account, "statement_date": statement_date},
+            "account": {"id": target, "name": account_title, "is_account": is_account, "is_deleted": is_deleted_view, "show_summary": False, "setting_name": setting_name, "statement_date": statement_date},
             "summary": {"balance": format_currency(0.0, acct_currency, True), "reconciled_balance": format_currency(0.0, acct_currency, True), "difference": format_currency(0.0, acct_currency, True)},
             "columns": list_prefs["columns"],
             "sort": {"col1": p_sort_col, "asc1": p_sort_asc, "col2": s_sort_col, "asc2": s_sort_asc, "balance_valid": balance_valid},
@@ -742,30 +805,46 @@ def get_account_transactions(
 
     _, udfc_by_trx = _load_udfc_map(conn)
 
-    cur.execute("PRAGMA table_info(CHECKINGACCOUNT_V1)")
-    trx_cols = {str(col[1]).upper() for col in cur.fetchall()}
     color_sel = "t.COLOR" if "COLOR" in trx_cols else "-1 AS COLOR"
     lastupd_sel = "t.LASTUPDATEDTIME" if "LASTUPDATEDTIME" in trx_cols else "'' AS LASTUPDATEDTIME"
+    deleted_sel = "t.DELETEDTIME" if "DELETEDTIME" in trx_cols else "'' AS DELETEDTIME"
 
-    ph = ",".join("?" for _ in target_ids)
     order_sql = "t.TRANSDATE ASC, t.TRANSID ASC" if use_dt else "substr(t.TRANSDATE, 1, 10) ASC, t.TRANSID ASC"
-    cur.execute(
-        f"""
-        SELECT
-            t.TRANSID, t.ACCOUNTID, t.TOACCOUNTID, t.PAYEEID, t.CATEGID,
-            t.TRANSCODE, t.TRANSAMOUNT, t.TOTRANSAMOUNT, t.STATUS,
-            t.TRANSACTIONNUMBER, t.NOTES, t.TRANSDATE, {color_sel}, {lastupd_sel},
-            COALESCE(p.PAYEENAME, '') AS PAYEENAME
-        FROM CHECKINGACCOUNT_V1 t
-        LEFT JOIN PAYEE_V1 p ON t.PAYEEID = p.PAYEEID
-        WHERE IFNULL(t.DELETEDTIME, '') = '' AND (t.ACCOUNTID IN ({ph}) OR t.TOACCOUNTID IN ({ph}))
-        ORDER BY {order_sql}
-        """,
-        target_ids + target_ids,
-    )
+    if is_deleted_view:
+        cur.execute(
+            f"""
+            SELECT
+                t.TRANSID, t.ACCOUNTID, t.TOACCOUNTID, t.PAYEEID, t.CATEGID,
+                t.TRANSCODE, t.TRANSAMOUNT, t.TOTRANSAMOUNT, t.STATUS,
+                t.TRANSACTIONNUMBER, t.NOTES, t.TRANSDATE, {color_sel}, {lastupd_sel}, {deleted_sel},
+                COALESCE(p.PAYEENAME, '') AS PAYEENAME
+            FROM CHECKINGACCOUNT_V1 t
+            LEFT JOIN PAYEE_V1 p ON t.PAYEEID = p.PAYEEID
+            WHERE IFNULL(t.DELETEDTIME, '') != ''
+            ORDER BY {order_sql}
+            """
+        )
+    else:
+        ph = ",".join("?" for _ in target_ids)
+        cur.execute(
+            f"""
+            SELECT
+                t.TRANSID, t.ACCOUNTID, t.TOACCOUNTID, t.PAYEEID, t.CATEGID,
+                t.TRANSCODE, t.TRANSAMOUNT, t.TOTRANSAMOUNT, t.STATUS,
+                t.TRANSACTIONNUMBER, t.NOTES, t.TRANSDATE, {color_sel}, {lastupd_sel}, {deleted_sel},
+                COALESCE(p.PAYEENAME, '') AS PAYEENAME
+            FROM CHECKINGACCOUNT_V1 t
+            LEFT JOIN PAYEE_V1 p ON t.PAYEEID = p.PAYEEID
+            WHERE IFNULL(t.DELETEDTIME, '') = '' AND (t.ACCOUNTID IN ({ph}) OR t.TOACCOUNTID IN ({ph}))
+            ORDER BY {order_sql}
+            """,
+            target_ids + target_ids,
+        )
 
     target_set = set(target_ids)
-    if acct_info:
+    if is_deleted_view:
+        running_bal = 0.0
+    elif acct_info:
         running_bal = float(acct_info.get("INITIALBAL") or 0.0)
     else:
         rate_resolver = _CurrencyRateResolver(conn, settings)
@@ -796,6 +875,8 @@ def get_account_transactions(
         tnum = str(r["TRANSACTIONNUMBER"] or "")
         tnotes = str(r["NOTES"] or "")
         last_upd = str(r["LASTUPDATEDTIME"] or "")
+        deleted_raw = str(r["DELETEDTIME"] or "")
+        deleted_disp = format_mmex_utc_datetime(deleted_raw, date_fmt) if deleted_raw else ""
 
         try:
             row_color_id = int(r["COLOR"]) if r["COLOR"] is not None else 0
@@ -806,7 +887,9 @@ def get_account_transactions(
 
         # Compute account flow for single account or bank-all view
         is_void = tstatus.upper() == "V"
-        if is_void:
+        if is_deleted_view:
+            flow = 0.0
+        elif is_void:
             flow = 0.0
         elif is_account:
             view_aid = target_ids[0]
@@ -844,14 +927,16 @@ def get_account_transactions(
                 flow = 0.0
 
         running_bal += flow
-        if tstatus.upper() == "R":
+        if tstatus.upper() == "R" and not is_deleted_view:
             reconciled_bal += flow
         sn += 1
 
         # Account & Payee display (for transfers, mirror MMEX > Account / < Account)
         disp_acct_id = aid
         if tcode == "Transfer" and toid > 0:
-            if is_account and toid == target_ids[0]:
+            if is_deleted_view:
+                payee_disp = f"> {acct_names.get(toid, '')}"
+            elif is_account and toid == target_ids[0]:
                 payee_disp = f"< {acct_names.get(aid, '')}"
             elif not is_account and aid not in target_set and toid in target_set:
                 disp_acct_id = toid
@@ -873,7 +958,20 @@ def get_account_transactions(
         tag_names = ", ".join(tn for _, tn in trx_tags)
         tag_ids_set = {tgid for tgid, _ in trx_tags}
 
-        if is_void:
+        if is_deleted_view:
+            if tcode == "Withdrawal":
+                withdrawal_val, deposit_val = amt, None
+                abs_amt_val = amt
+            elif tcode == "Deposit":
+                withdrawal_val, deposit_val = None, amt
+                abs_amt_val = amt
+            elif tcode == "Transfer":
+                withdrawal_val, deposit_val = amt, to_amt
+                abs_amt_val = amt
+            else:
+                withdrawal_val, deposit_val = None, None
+                abs_amt_val = 0.0
+        elif is_void:
             if tcode == "Withdrawal" and (is_account or aid in target_set):
                 withdrawal_val, deposit_val = amt, None
             elif tcode == "Deposit" and (is_account or aid in target_set):
@@ -889,17 +987,21 @@ def get_account_transactions(
                     withdrawal_val, deposit_val = amt, None
             else:
                 withdrawal_val, deposit_val = None, None
+            abs_amt_val = 0.0
         elif not is_account and tcode == "Transfer" and aid in target_set and toid in target_set:
             withdrawal_val = amt
             deposit_val = to_amt
+            abs_amt_val = abs(flow)
         else:
             withdrawal_val = -flow if flow < -1e-9 else None
             deposit_val = flow if flow > 1e-9 else None
+            abs_amt_val = abs(flow)
         row_cur = acct_currency if is_account else acct_currencies.get(disp_acct_id, acct_currency)
+        dep_cur = acct_currencies.get(toid, row_cur) if (is_deleted_view and tcode == "Transfer" and toid > 0) else row_cur
 
         use_sym = not is_account
         w_str = format_currency(withdrawal_val, row_cur, with_symbol=use_sym) if withdrawal_val is not None else ""
-        d_str = format_currency(deposit_val, row_cur, with_symbol=use_sym) if deposit_val is not None else ""
+        d_str = format_currency(deposit_val, dep_cur, with_symbol=use_sym) if deposit_val is not None else ""
         if is_void:
             if w_str:
                 w_str = f"* {w_str}"
@@ -935,6 +1037,8 @@ def get_account_transactions(
                 "credit_val": (credit_limit + running_bal) if has_credit else 0.0,
                 "credit": format_currency(credit_limit + running_bal, row_cur) if has_credit else "",
                 "notes": tnotes,
+                "deleted_time": deleted_disp,
+                "deleted_time_raw": deleted_raw,
                 "updated_time": last_upd,
                 "udfc01": udfc_vals.get(0, ""),
                 "udfc02": udfc_vals.get(1, ""),
@@ -943,7 +1047,7 @@ def get_account_transactions(
                 "udfc05": udfc_vals.get(4, ""),
                 "color_id": row_color_id,
                 "is_future": bool(tdate and tdate > today_iso),
-                "abs_amount": abs(flow) if not is_void else 0.0,
+                "abs_amount": abs_amt_val,
                 "raw_datetime": raw_dt,
             }
         )
@@ -999,6 +1103,12 @@ def get_account_transactions(
                 row["withdrawal"],
                 row["deposit"],
                 row["notes"],
+                row["deleted_time"],
+                row["udfc01"],
+                row["udfc02"],
+                row["udfc03"],
+                row["udfc04"],
+                row["udfc05"],
             ]).lower()
             if search_q not in haystack:
                 continue
@@ -1033,6 +1143,8 @@ def get_account_transactions(
                 return r["balance_val"]
             if col_id == 14:
                 return r["notes"].lower()
+            if col_id == 15:
+                return r["deleted_time_raw"]
             if col_id == 16:
                 return r["udfc01"].lower()
             if col_id == 17:
@@ -1108,6 +1220,7 @@ def get_account_transactions(
                 "balance": row["balance"] if balance_valid else "",
                 "credit": row["credit"],
                 "notes": row["notes"],
+                "deleted_time": row["deleted_time"],
                 "updated_time": row["updated_time"],
                 "udfc01": row["udfc01"],
                 "udfc02": row["udfc02"],
@@ -1143,7 +1256,9 @@ def get_account_transactions(
             "id": target,
             "name": account_title,
             "is_account": is_account,
+            "is_deleted": is_deleted_view,
             "show_summary": is_account,
+            "setting_name": setting_name,
             "statement_date": statement_date,
             "has_credit": has_credit,
             "credit_limit": format_currency(credit_limit, acct_currency, True) if has_credit else None,

@@ -1,6 +1,6 @@
 import json
 import re
-from datetime import date
+from datetime import date, datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from app.db import open_mmex_ini_readonly
@@ -67,6 +67,97 @@ def format_mmex_date(iso_str: str, date_format: str = "%Y-%m-%d") -> str:
         return d.strftime(fmt)
     except Exception:
         return iso_str.strip()
+
+
+def format_mmex_utc_datetime(raw_utc: str, date_format: str = "%Y-%m-%d") -> str:
+    """Convert an MMEX UTC ISO datetime string (e.g. DELETEDTIME) to local DATEFORMAT + ' %H:%M:%S'."""
+    s = (raw_utc or "").strip()
+    if not s:
+        return ""
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
+        return format_mmex_date(s, date_format)
+    fmt = (date_format or "%Y-%m-%d").strip().replace("%Mon", "%b").replace("%w", "%a")
+    try:
+        iso = s[:-1] + "+00:00" if s.endswith("Z") else s
+        dt = datetime.fromisoformat(iso)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        local_dt = dt.astimezone()
+        return local_dt.strftime(f"{fmt} %H:%M:%S")
+    except Exception:
+        return s
+
+
+# MMEX NavTreeIconImages index mapping (mmImage::img 0..18 + mmImage::acc_img 19..32)
+MMEX_NAVTREE_ICON_MAP: Dict[int, str] = {
+    0: "/static/icons/NAV_HOME.svg",
+    1: "/static/icons/ALLTRANSACTIONS.svg",
+    2: "/static/icons/RECURRING.svg",
+    3: "/static/icons/BUDGET.svg",
+    4: "/static/icons/PIE_CHART.svg",
+    5: "/static/icons/NAV_HELP.svg",
+    6: "/static/icons/FAVOURITE.svg",
+    7: "/static/icons/NAV_FILTER.svg",
+    8: "/static/icons/ASSET_NORMAL.svg",
+    9: "/static/icons/NAV_GRM.svg",
+    10: "/static/icons/NAV_GRM.svg",
+    11: "/static/icons/SAVINGS_NORMAL.svg",
+    12: "/static/icons/CC_NORMAL.svg",
+    13: "/static/icons/TERM_NORMAL.svg",
+    14: "/static/icons/STOCKS_NORMAL.svg",
+    15: "/static/icons/CASH_NORMAL.svg",
+    16: "/static/icons/TRASH.svg",
+    17: "/static/icons/LOAN_ACC_NORMAL.svg",
+    18: "/static/icons/ACCOUNT_CLOSED.svg",
+    19: "/static/icons/ACC_MONEY.svg",
+    20: "/static/icons/ACC_EURO.svg",
+    21: "/static/icons/ACC_FLAG.svg",
+    22: "/static/icons/ACC_COINS.svg",
+    23: "/static/icons/ACC_ABOUT.svg",
+    24: "/static/icons/ACC_CLOCK.svg",
+    25: "/static/icons/ACC_CAT.svg",
+    26: "/static/icons/ACC_DOG.svg",
+    27: "/static/icons/ACC_TREES.svg",
+    28: "/static/icons/ACC_HOURGLASS.svg",
+    29: "/static/icons/ACC_WORK.svg",
+    30: "/static/icons/ACC_PAYPAL.svg",
+    31: "/static/icons/ACC_WALLET.svg",
+    32: "/static/icons/ACC_RUBIK.svg",
+}
+
+
+def parse_grm_icon_mapping(infotable: Optional[Dict[str, str]]) -> Dict[str, str]:
+    """Parse INFOTABLE_V1.GRM_REPORT_IMAGE_STATUS into relative path -> icon URL."""
+    if not infotable:
+        return {}
+    info_upper = {k.upper(): v for k, v in infotable.items()}
+    raw_json = info_upper.get("GRM_REPORT_IMAGE_STATUS", "")
+    if not raw_json:
+        return {}
+    try:
+        doc = json.loads(raw_json)
+    except (json.JSONDecodeError, TypeError):
+        return {}
+    if not isinstance(doc, dict):
+        return {}
+
+    resolved: Dict[str, str] = {}
+    for raw_path, raw_val in doc.items():
+        parts = [p for p in str(raw_path or "").split("/") if p]
+        if len(parts) < 2:
+            continue
+        rel_path = "/".join(parts[1:])
+        val_str = str(raw_val or "").strip()
+        if not val_str or val_str.startswith("CI:"):
+            continue
+        try:
+            idx = int(val_str)
+        except (ValueError, TypeError):
+            continue
+        icon_url = MMEX_NAVTREE_ICON_MAP.get(idx)
+        if icon_url:
+            resolved[rel_path] = icon_url
+    return resolved
 
 
 def read_ini_setting(setting_name: str) -> Optional[str]:
@@ -216,6 +307,7 @@ def load_db_settings(conn) -> Dict[str, Any]:
     ignore_future_transactions = _read_bool_setting("IGNORE_FUTURE_TRANSACTIONS", False)
     ignore_future_transactions_homepage = _read_bool_setting("IGNORE_FUTURE_TRANSACTIONS_HOMEPAGE", True)
     show_reconciled_in_home_page = _read_bool_setting("SHOW_RECONCILED_IN_HOME_PAGE", True)
+    hide_deleted_transactions = _read_bool_setting("HIDE_DELETED_TRANSACTIONS", False)
     home_page_status: Dict[str, bool] = {}
     raw_home_status = info_upper.get("HOME_PAGE_STATUS", "")
     if raw_home_status:
@@ -276,6 +368,7 @@ def load_db_settings(conn) -> Dict[str, Any]:
         "ignore_future_transactions": ignore_future_transactions,
         "ignore_future_transactions_homepage": ignore_future_transactions_homepage,
         "show_reconciled_in_home_page": show_reconciled_in_home_page,
+        "hide_deleted_transactions": hide_deleted_transactions,
         "home_page_status": home_page_status,
         "user_colors": user_colors,
         "ini_loaded": ini_loaded,
@@ -465,6 +558,7 @@ def load_journal_list_prefs(
     is_account: bool = True,
     has_credit: bool = False,
     use_trans_datetime: bool = False,
+    is_deleted: bool = False,
 ) -> Dict[str, Any]:
     """Load saved MMEX LIST_<setting_name> columns, widths, and sort order from mmexini.db3 or DB."""
     col_by_id = {c["id"]: dict(c) for c in JOURNAL_LIST_COLUMNS}
@@ -496,6 +590,8 @@ def load_journal_list_prefs(
         if has_credit:
             default_order.append(13)
     default_order.append(14)
+    if is_deleted:
+        default_order.append(15)
     default_order.extend(udfc_ids)
     default_order.append(21)
 

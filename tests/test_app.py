@@ -4014,6 +4014,220 @@ def test_custom_report_state_postmessage_bridge(tmp_path):
             proc.kill()
 
 
+def test_custom_report_icons_and_deleted_transactions_api(tmp_path, monkeypatch):
+    import json
+    import re
+    from pathlib import Path
+    from sqlcipher3 import dbapi2 as sqlcipher
+    from app.settings import MMEX_NAVTREE_ICON_MAP, format_mmex_utc_datetime, parse_grm_icon_mapping
+
+    # 1. Every MMEX NavTreeIconImages SVG asset (0..32) exists locally
+    static_dir = Path(__file__).resolve().parent.parent / "app" / "static"
+    for idx in range(33):
+        rel = MMEX_NAVTREE_ICON_MAP[idx].lstrip("/")
+        assert rel.startswith("static/")
+        assert (static_dir / rel[len("static/"):]).is_file(), f"Missing icon for idx {idx}: {rel}"
+
+    # 2. parse_grm_icon_mapping handles localized roots, CI: fallback, invalid JSON
+    parsed = parse_grm_icon_mapping({
+        "GRM_REPORT_IMAGE_STATUS": json.dumps({
+            "Berichte": "10",
+            "Berichte/My Group": "27",
+            "Berichte/My Group/Rep A": "30",
+            "Berichte/My Group/Rep Custom": "CI:my_logo.png",
+            "Berichte/Ungrouped": "16",
+            "Berichte/Bad": "not-an-int",
+        })
+    })
+    assert parsed == {
+        "My Group": "/static/icons/ACC_TREES.svg",
+        "My Group/Rep A": "/static/icons/ACC_PAYPAL.svg",
+        "Ungrouped": "/static/icons/TRASH.svg",
+    }
+    assert parse_grm_icon_mapping({"GRM_REPORT_IMAGE_STATUS": "{bad"}) == {}
+
+    # 3. format_mmex_utc_datetime includes both formatted date and HH:MM:SS
+    dt_disp = format_mmex_utc_datetime("2026-12-30T09:15:30", "%d/%m/%Y")
+    assert "/12/2026 " in dt_disp or "/12/2026" in dt_disp
+    assert re.search(r"\d{2}:\d{2}:\d{2}$", dt_disp)
+
+    # 4. API tests against fresh sample DB
+    db_file = tmp_path / "sample.mmb"
+    create_sample_db(str(db_file), "demo1234")
+    monkeypatch.setenv("MMB_PATH", str(db_file))
+    monkeypatch.delenv("MMEX_INI_PATH", raising=False)
+    SESSIONS.clear()
+
+    client = TestClient(app)
+    assert client.post("/api/login", json={"password": "demo1234"}).status_code == 200
+
+    rep_res = client.get("/api/reports")
+    assert rep_res.status_code == 200
+    rep_data = rep_res.json()
+    assert rep_data["custom_group_icons"].get("Spending Analysis") == "/static/icons/PIE_CHART.svg"
+    assert rep_data["custom_group_icons"].get("Financial Statements") == "/static/icons/ACC_COINS.svg"
+    by_name = {r["REPORTNAME"]: r for r in rep_data["custom"]}
+    assert by_name["Fixed vs Variable Trends"]["icon"] == "/static/icons/ACC_MONEY.svg"
+    assert by_name["Spending by Category"]["icon"] is None
+
+    bank_res = client.get("/api/bank-accounts")
+    assert bank_res.status_code == 200
+    del_meta = bank_res.json()["deleted"]
+    assert del_meta["active"] is True
+    assert del_meta["count"] == 3
+    assert del_meta["icon"] == "/static/icons/TRASH.svg"
+
+    # Grid API: columns, Deleted On formatting, transfer payee, sorting, search, amount filter
+    grid_res = client.get("/api/accounts/deleted/transactions")
+    assert grid_res.status_code == 200
+    grid = grid_res.json()
+    assert grid["account"]["is_deleted"] is True
+    assert grid["account"]["show_summary"] is False
+    assert grid["account"]["setting_name"] == "DELETED"
+    col_keys = [c["key"] for c in grid["columns"]]
+    assert "account" in col_keys
+    assert "deleted_time" in col_keys
+    assert "balance" not in col_keys
+    assert "credit" not in col_keys
+    assert len(grid["rows"]) == 3
+
+    by_num = {r["number"]: r for r in grid["rows"]}
+    assert re.search(r"\d{2}:\d{2}:\d{2}$", by_num["DEL-101"]["deleted_time"])
+    assert by_num["DEL-101"]["withdrawal"].startswith("$")
+    assert by_num["DEL-102"]["deposit"].startswith("$")
+    assert by_num["DEL-103"]["payee"].startswith("> ")
+    assert by_num["DEL-103"]["withdrawal"].startswith("$")
+    assert by_num["DEL-103"]["deposit"].startswith("$")
+
+    # Sort by Deleted On descending
+    s_res = client.get("/api/accounts/deleted/transactions", params={"sort_col": 15, "sort_asc": "false"})
+    assert s_res.status_code == 200
+    assert s_res.json()["rows"][0]["number"] == "DEL-103"
+
+    # Amount filter + Quick search
+    a_res = client.get("/api/accounts/deleted/transactions", params={"amount_min": 200})
+    assert [r["number"] for r in a_res.json()["rows"]] == ["DEL-103"]
+    q_res = client.get("/api/accounts/deleted/transactions", params={"search": "duplicate coffee"})
+    assert [r["number"] for r in q_res.json()["rows"]] == ["DEL-101"]
+
+    # Read-only detail endpoint works for deleted transactions
+    det_res = client.get("/api/transactions/9601")
+    assert det_res.status_code == 200
+    assert det_res.json()["number"] == "DEL-101"
+
+    # HIDE_DELETED_TRANSACTIONS=TRUE hides Deleted Transactions from sidebar
+    conn = sqlcipher.connect(str(db_file))
+    conn.execute("PRAGMA key = 'demo1234';")
+    conn.execute("INSERT OR REPLACE INTO SETTING_V1 (SETTINGNAME, SETTINGVALUE) VALUES ('HIDE_DELETED_TRANSACTIONS', 'TRUE')")
+    conn.commit()
+    conn.close()
+    assert client.get("/api/bank-accounts").json()["deleted"]["active"] is False
+
+    # Re-enable HIDE_DELETED_TRANSACTIONS=FALSE, but clear DELETEDTIME -> hidden when count == 0
+    conn = sqlcipher.connect(str(db_file))
+    conn.execute("PRAGMA key = 'demo1234';")
+    conn.execute("UPDATE SETTING_V1 SET SETTINGVALUE = 'FALSE' WHERE SETTINGNAME = 'HIDE_DELETED_TRANSACTIONS'")
+    conn.execute("UPDATE CHECKINGACCOUNT_V1 SET DELETEDTIME = '' WHERE TRANSID >= 9601")
+    conn.commit()
+    conn.close()
+    del_zero = client.get("/api/bank-accounts").json()["deleted"]
+    assert del_zero["count"] == 0
+    assert del_zero["active"] is False
+
+
+def test_custom_report_icons_and_deleted_transactions_ui_playwright(tmp_path):
+    import os
+    import shutil
+    import socket
+    import subprocess
+    import sys
+    import urllib.request
+    from playwright.sync_api import sync_playwright
+
+    exec_path = next(
+        (shutil.which(b) for b in ("google-chrome", "chromium", "chromium-browser") if shutil.which(b)),
+        None,
+    )
+    if not exec_path:
+        pytest.skip("Chromium/Chrome not installed")
+
+    db_file = tmp_path / "sample_ui_del.mmb"
+    create_sample_db(str(db_file), "demo1234", force=True)
+
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.close()
+
+    env = os.environ.copy()
+    env["MMB_PATH"] = str(db_file)
+    env.pop("MMEX_INI_PATH", None)
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(port)],
+        env=env,
+    )
+    base_url = f"http://127.0.0.1:{port}"
+
+    try:
+        for _ in range(50):
+            try:
+                if urllib.request.urlopen(f"{base_url}/api/status", timeout=1).status == 200:
+                    break
+            except Exception:
+                import time as _time
+                _time.sleep(0.15)
+
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(headless=True, executable_path=exec_path)
+            page = browser.new_page(viewport={"width": 1440, "height": 900})
+            page.goto(base_url, wait_until="networkidle")
+
+            page.fill("#db-password", "demo1234")
+            page.click("#unlock-submit-btn")
+            page.wait_for_selector("#nav-deleted-btn", state="attached")
+            page.evaluate("() => { document.querySelectorAll('details').forEach(d => d.open = true); }")
+
+            # Custom report group & report icons
+            grp_icon = page.locator('details.tree-group > summary', has_text="Spending Analysis").locator("img.tree-icon").get_attribute("src")
+            assert grp_icon and grp_icon.endswith("/static/icons/PIE_CHART.svg")
+
+            rep_icon = page.locator('button.nav-item', has_text="Fixed vs Variable Trends").locator("img.tree-icon").get_attribute("src")
+            assert rep_icon and rep_icon.endswith("/static/icons/ACC_MONEY.svg")
+
+            default_rep_icon = page.locator('button.nav-item', has_text="Spending by Category").locator("img.tree-icon").get_attribute("src")
+            assert default_rep_icon and default_rep_icon.endswith("/static/icons/NAV_GRM.svg")
+
+            # Deleted Transactions at bottom of sidebar with TRASH.svg + count pill 3
+            del_btn = page.locator("#nav-deleted-btn")
+            assert del_btn.locator("img.tree-icon").get_attribute("src").endswith("/static/icons/TRASH.svg")
+            assert del_btn.locator(".count-pill").inner_text() == "3"
+
+            del_btn.click()
+            page.wait_for_selector("#account-view", state="visible")
+            page.locator("#acct-view-title", has_text="Deleted Transactions").wait_for(state="visible", timeout=5000)
+            assert page.locator("#acct-view-title").inner_text() == "Deleted Transactions"
+            assert page.locator("#acct-view-balances").is_hidden()
+            assert page.locator("#acct-info-btn").is_hidden()
+            assert page.locator("#acct-thead th", has_text="Deleted On").is_visible()
+
+            row = page.locator("#acct-tbody tr.acct-data-row", has_text="DEL-101")
+            row.wait_for(state="visible", timeout=5000)
+            row.dblclick()
+
+            page.wait_for_selector("#trx-view-modal.open", state="visible")
+            assert page.locator("#trx-modal-title").inner_text() == "View Transaction"
+            assert page.locator("#trx-modal-body").inner_text().find("Deleted On") == -1
+
+            browser.close()
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+
+
+
 
 
 

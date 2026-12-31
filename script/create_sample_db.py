@@ -613,6 +613,22 @@ def create_sample_db(output_path: str, password: str, compat: int = 4, force: bo
             ],
         )
 
+        # Sample Deleted Transactions (with UTC DELETEDTIME) for Deleted Transactions viewer
+        cur.executemany(
+            """
+            INSERT INTO CHECKINGACCOUNT_V1 (
+                TRANSID, ACCOUNTID, TOACCOUNTID, PAYEEID, TRANSCODE, TRANSAMOUNT,
+                STATUS, TRANSACTIONNUMBER, NOTES, CATEGID, TRANSDATE, FOLLOWUPID,
+                TOTRANSAMOUNT, COLOR, DELETEDTIME
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, -1, ?, ?, ?)
+            """,
+            [
+                (9601, 1, -1, 2, "Withdrawal", 42.50, "", "DEL-101", "Accidental duplicate coffee entry", 1, (today - timedelta(days=3)).isoformat(), 42.50, 1, (today - timedelta(days=2)).isoformat() + "T09:15:30"),
+                (9602, 2, -1, 1, "Deposit", 180.00, "R", "DEL-102", "Reversed rebate entry", 2, (today - timedelta(days=5)).isoformat(), 180.00, 0, (today - timedelta(days=1)).isoformat() + "T14:40:05"),
+                (9603, 1, 2, 6, "Transfer", 250.00, "", "DEL-103", "Cancelled internal transfer", 9, (today - timedelta(days=4)).isoformat(), 250.00, 0, today.isoformat() + "T08:05:00"),
+            ],
+        )
+
         cur.executemany(
             """
             INSERT INTO STOCK_V1 (
@@ -1199,6 +1215,11 @@ def create_sample_db(output_path: str, password: str, compat: int = 4, force: bo
                 (16, "USER_COLOR5", "rgb(243, 232, 255)"),
                 (17, "USER_COLOR6", "rgb(252, 231, 243)"),
                 (18, "USER_COLOR7", "rgb(209, 250, 229)"),
+                (19, "GRM_REPORT_IMAGE_STATUS", json.dumps({
+                    "Reports/Spending Analysis": "4",
+                    "Reports/Spending Analysis/Fixed vs Variable Trends": "19",
+                    "Reports/Financial Statements": "22",
+                })),
             ],
         )
 

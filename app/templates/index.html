@@ -2147,11 +2147,13 @@
       sidebar.appendChild(controls);
 
       let dashboardActive = false;
+      let deletedMeta = null;
       // 0. Dashboard + Scheduled Transactions + Account Viewer sections above Reports (mirrors MMEX Desktop)
       try {
         const bankRes = await fetch('/api/bank-accounts');
         if (bankRes.ok) {
           const bankData = await bankRes.json();
+          deletedMeta = bankData.deleted || null;
           initAccountLookups(bankData.lookups || {});
           const dashMeta = bankData.dashboard;
           if (dashMeta && dashMeta.active !== false) {
@@ -2379,6 +2381,7 @@
 
       // 2. General Report Manager (DB REPORT_V1, collapsed by default; ungrouped directly under root)
       const customList = data.custom || [];
+      const customGroupIcons = data.custom_group_icons || {};
       const { det: grmRoot, childrenBox: grmBody } = createRootDetails(
         'General Report Manager',
         '/static/icons/NAV_GRM.svg',
@@ -2399,7 +2402,7 @@
         grmBody.appendChild(
           createReportButton(
             r.REPORTNAME,
-            '/static/icons/NAV_GRM.svg',
+            r.icon || '/static/icons/NAV_GRM.svg',
             `/api/reports/custom/${r.REPORTID}`,
             `general report manager ${r.REPORTNAME}`,
             r.params,
@@ -2409,12 +2412,13 @@
         );
       });
       Object.entries(grmGrouped).forEach(([grp, items]) => {
-        const { det: grpDet, itemsBox } = createGroupDetails(grp, '/static/icons/NAV_GRM.svg', items.length);
+        const grpIcon = customGroupIcons[grp] || '/static/icons/NAV_GRM.svg';
+        const { det: grpDet, itemsBox } = createGroupDetails(grp, grpIcon, items.length);
         items.forEach(r => {
           itemsBox.appendChild(
             createReportButton(
               r.REPORTNAME,
-              '/static/icons/NAV_GRM.svg',
+              r.icon || '/static/icons/NAV_GRM.svg',
               `/api/reports/custom/${r.REPORTID}`,
               `${grp} ${r.REPORTNAME}`,
               r.params,
@@ -2426,6 +2430,32 @@
         grmBody.appendChild(grpDet);
       });
       sidebar.appendChild(grmRoot);
+
+      // 3. Deleted Transactions at bottom of tree (mirrors mmFrame.cpp & mmNavigatorList.cpp)
+      if (deletedMeta && deletedMeta.active) {
+        const delBtn = document.createElement('button');
+        delBtn.id = 'nav-deleted-btn';
+        delBtn.className = 'nav-item';
+        delBtn.style.marginTop = '4px';
+        delBtn.dataset.title = deletedMeta.name || 'Deleted Transactions';
+        delBtn.dataset.search = (deletedMeta.name || 'Deleted Transactions').toLowerCase();
+        delBtn.appendChild(createChevronSpacer());
+        delBtn.appendChild(createIconImg(deletedMeta.icon || '/static/icons/TRASH.svg'));
+        const delSpan = document.createElement('span');
+        delSpan.textContent = deletedMeta.name || 'Deleted Transactions';
+        delBtn.appendChild(delSpan);
+        const delPill = document.createElement('span');
+        delPill.className = 'count-pill';
+        delPill.textContent = String(deletedMeta.count || 0);
+        delBtn.appendChild(delPill);
+        delBtn.onclick = () => {
+          clearSidebarActive();
+          delBtn.classList.add('active');
+          selectAccountView('deleted', deletedMeta.saved_defaults || {});
+          document.getElementById('sidebar').classList.remove('open');
+        };
+        sidebar.appendChild(delBtn);
+      }
 
       if (dashboardActive) {
         selectDashboardView();
@@ -2924,7 +2954,7 @@
       acctState.sortAsc = sort.asc1;
       acctState.sortCol2 = sort.col2;
       acctState.sortAsc2 = sort.asc2;
-      acctState.settingName = acct.has_credit ? 'TRANS3' : (acct.is_account ? 'TRANS1' : 'TRANS2');
+      acctState.settingName = acct.setting_name || (acct.has_credit ? 'TRANS3' : (acct.is_account ? 'TRANS1' : 'TRANS2'));
       acctState.columns = cols;
       acctState.allRows = data.rows || [];
 
@@ -2964,6 +2994,7 @@
       const colLabel = (cid) => {
         const found = cols.find(c => c.id === cid);
         if (found) return found.label || 'Icon';
+        if (cid === 15) return 'Deleted On';
         return cid === 1 ? 'ID' : (cid === 2 ? 'Date' : 'SN');
       };
       document.getElementById('acct-sort-badge').textContent =
