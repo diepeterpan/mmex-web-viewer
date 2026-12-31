@@ -2061,7 +2061,7 @@
       const frame = document.getElementById('report-frame');
       if (
         !frame ||
-        !reportFrameReady ||
+        !frame.contentWindow ||
         ev.source !== frame.contentWindow ||
         !activeReportKey ||
         !activeReportBaseUrl ||
@@ -2079,6 +2079,7 @@
         } catch (_err) {}
         frame.contentWindow.postMessage({ type: 'mmex-custom-state-data', state }, '*');
       } else if (ev.data.type === 'mmex-custom-state-set') {
+        if (!reportFrameReady) return;
         if (!ev.data.state || typeof ev.data.state !== 'object' || Array.isArray(ev.data.state)) return;
         try {
           const serialized = JSON.stringify(ev.data.state);
@@ -2087,6 +2088,7 @@
           }
         } catch (_err) {}
       } else if (ev.data.type === 'mmex-custom-state-clear') {
+        if (!reportFrameReady) return;
         try {
           localStorage.removeItem(storageKey);
         } catch (_err) {}

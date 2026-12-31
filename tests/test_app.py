@@ -3918,7 +3918,7 @@ def test_custom_report_state_postmessage_bridge(tmp_path):
             '<button id="btn-big" onclick="window.parent.postMessage({type:''mmex-custom-state-set'',state:{pad:''x''.repeat(9000)}},''*'')">Big</button>' ||
             '<button id="btn-get" onclick="window.parent.postMessage({type:''mmex-custom-state-get''},''*'')">Get</button>' ||
             '<button id="btn-clr" onclick="window.parent.postMessage({type:''mmex-custom-state-clear''},''*'')">Clear</button>' ||
-            '<script>window.addEventListener("message",function(e){if(e.data&&e.data.type==="mmex-custom-state-data"){document.getElementById("state-out").textContent=JSON.stringify(e.data.state);}});window.addEventListener("pagehide",function(){window.parent.postMessage({type:"mmex-custom-state-set",state:{fromUnload:true}},"*");});</script>' ||
+            '<script>window.addEventListener("message",function(e){if(e.data&&e.data.type==="mmex-custom-state-data"){document.getElementById("state-out").textContent=JSON.stringify(e.data.state);}});window.addEventListener("pagehide",function(){window.parent.postMessage({type:"mmex-custom-state-set",state:{fromUnload:true}},"*");});window.parent.postMessage({type:"mmex-custom-state-get"},"*");</script>' ||
             '</body></html>',
             'Tests custom state bridge'
         )
@@ -3973,6 +3973,12 @@ def test_custom_report_state_postmessage_bridge(tmp_path):
             fl.locator("#btn-save").click()
             fl.locator("#btn-get").click()
             assert '"collapsed":true' in fl.locator("#state-out").inner_text()
+
+            # Reloading the report must auto-restore saved state via inline boot-time mmex-custom-state-get (before onload)
+            page.locator("button.nav-item", has_text="State Bridge Probe").click()
+            fl.locator("#state-out").wait_for(state="visible", timeout=10000)
+            page.wait_for_function("() => { const f = document.getElementById('report-frame'); return f && f.src.includes('/api/reports/custom/98'); }")
+            fl.locator("#state-out", has_text='"collapsed":true').wait_for(state="visible", timeout=5000)
 
             # Oversized state (> 8192 bytes) is ignored; previous state stays intact
             fl.locator("#btn-big").click()
