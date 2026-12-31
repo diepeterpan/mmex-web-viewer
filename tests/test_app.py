@@ -3918,7 +3918,7 @@ def test_custom_report_state_postmessage_bridge(tmp_path):
             '<button id="btn-big" onclick="window.parent.postMessage({type:''mmex-custom-state-set'',state:{pad:''x''.repeat(9000)}},''*'')">Big</button>' ||
             '<button id="btn-get" onclick="window.parent.postMessage({type:''mmex-custom-state-get''},''*'')">Get</button>' ||
             '<button id="btn-clr" onclick="window.parent.postMessage({type:''mmex-custom-state-clear''},''*'')">Clear</button>' ||
-            '<script>window.addEventListener("message",function(e){if(e.data&&e.data.type==="mmex-custom-state-data"){document.getElementById("state-out").textContent=JSON.stringify(e.data.state);}});</script>' ||
+            '<script>window.addEventListener("message",function(e){if(e.data&&e.data.type==="mmex-custom-state-data"){document.getElementById("state-out").textContent=JSON.stringify(e.data.state);}});window.addEventListener("pagehide",function(){window.parent.postMessage({type:"mmex-custom-state-set",state:{fromUnload:true}},"*");});</script>' ||
             '</body></html>',
             'Tests custom state bridge'
         )
@@ -3983,6 +3983,13 @@ def test_custom_report_state_postmessage_bridge(tmp_path):
             fl.locator("#btn-clr").click()
             fl.locator("#btn-get").click()
             assert fl.locator("#state-out").inner_text() == "null"
+
+            # Switching to another custom report must NOT allow Report A's pagehide/unload write to overwrite Report B
+            page.locator("button.nav-item", has_text="Spending by Category").click()
+            page.wait_for_function("() => document.getElementById('report-frame').src.includes('/api/reports/custom/1')")
+            fl.locator("h2", has_text="Spending by Category").wait_for(state="visible", timeout=10000)
+            keys_after_switch = page.evaluate("() => Object.keys(localStorage).filter(k => k.startsWith('mmex_custom_state:'))")
+            assert keys_after_switch == []
 
             # Native report cannot write mmex_custom_state
             page.locator('button.nav-item[data-search="payees"]').click()

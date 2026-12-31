@@ -886,6 +886,7 @@
   <script>
     let activeReportBaseUrl = null;
     let activeReportKey = null;
+    let reportFrameReady = false;
     let activeReportParams = ['date_range'];
     let activeReportDefaults = {};
     let activeDbFilename = 'default';
@@ -1091,6 +1092,7 @@
     function refreshActiveReport() {
       showReportPane();
       updatePeriodBadge();
+      reportFrameReady = false;
       const snapBtn = document.getElementById('snapshot-report-btn');
       if (snapBtn) snapBtn.disabled = true;
       if (!activeReportBaseUrl) return;
@@ -1100,6 +1102,7 @@
       frame.removeAttribute('srcdoc');
       frame.onload = () => {
         hideContentVeil();
+        reportFrameReady = Boolean(activeReportBaseUrl);
         if (snapBtn && activeReportBaseUrl) snapBtn.disabled = false;
       };
       frame.onerror = () => hideContentVeil();
@@ -1987,6 +1990,7 @@
       hideContentVeil();
       activeReportBaseUrl = null;
       activeReportParams = [];
+      reportFrameReady = false;
       const snapBtn = document.getElementById('snapshot-report-btn');
       if (snapBtn) snapBtn.disabled = true;
       showReportPane();
@@ -2006,6 +2010,7 @@
       activeReportBaseUrl = null;
       activeReportKey = 'dashboard';
       activeReportParams = [];
+      reportFrameReady = false;
       const snapBtn = document.getElementById('snapshot-report-btn');
       if (snapBtn) snapBtn.disabled = true;
       updateToolbarVisibility([]);
@@ -2056,6 +2061,7 @@
       const frame = document.getElementById('report-frame');
       if (
         !frame ||
+        !reportFrameReady ||
         ev.source !== frame.contentWindow ||
         !activeReportKey ||
         !activeReportBaseUrl ||
