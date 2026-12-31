@@ -2995,6 +2995,7 @@
         const found = cols.find(c => c.id === cid);
         if (found) return found.label || 'Icon';
         if (cid === 15) return 'Deleted On';
+        if (cid === 21) return 'Last Updated';
         return cid === 1 ? 'ID' : (cid === 2 ? 'Date' : 'SN');
       };
       document.getElementById('acct-sort-badge').textContent =

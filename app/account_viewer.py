@@ -874,7 +874,8 @@ def get_account_transactions(
         ttime = raw_dt[11:19] if len(raw_dt) >= 19 else ""
         tnum = str(r["TRANSACTIONNUMBER"] or "")
         tnotes = str(r["NOTES"] or "")
-        last_upd = str(r["LASTUPDATEDTIME"] or "")
+        last_upd_raw = str(r["LASTUPDATEDTIME"] or "")
+        last_upd = format_mmex_utc_datetime(last_upd_raw, date_fmt) if last_upd_raw else ""
         deleted_raw = str(r["DELETEDTIME"] or "")
         deleted_disp = format_mmex_utc_datetime(deleted_raw, date_fmt) if deleted_raw else ""
 
@@ -1040,6 +1041,7 @@ def get_account_transactions(
                 "deleted_time": deleted_disp,
                 "deleted_time_raw": deleted_raw,
                 "updated_time": last_upd,
+                "updated_time_raw": last_upd_raw,
                 "udfc01": udfc_vals.get(0, ""),
                 "udfc02": udfc_vals.get(1, ""),
                 "udfc03": udfc_vals.get(2, ""),
@@ -1104,6 +1106,7 @@ def get_account_transactions(
                 row["deposit"],
                 row["notes"],
                 row["deleted_time"],
+                row["updated_time"],
                 row["udfc01"],
                 row["udfc02"],
                 row["udfc03"],
@@ -1156,7 +1159,7 @@ def get_account_transactions(
             if col_id == 20:
                 return r["udfc05"].lower()
             if col_id == 21:
-                return r["updated_time"]
+                return r["updated_time_raw"]
             return r["sn"]
         return _key
 

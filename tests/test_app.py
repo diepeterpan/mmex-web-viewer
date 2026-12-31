@@ -4087,22 +4087,32 @@ def test_custom_report_icons_and_deleted_transactions_api(tmp_path, monkeypatch)
     col_keys = [c["key"] for c in grid["columns"]]
     assert "account" in col_keys
     assert "deleted_time" in col_keys
+    assert "updated_time" in col_keys
     assert "balance" not in col_keys
     assert "credit" not in col_keys
     assert len(grid["rows"]) == 3
 
+    # Regular account view also shows Last Updated by default when not hidden
+    acct1_cols = [c["key"] for c in client.get("/api/accounts/1/transactions").json()["columns"]]
+    assert "updated_time" in acct1_cols
+
     by_num = {r["number"]: r for r in grid["rows"]}
     assert re.search(r"\d{2}:\d{2}:\d{2}$", by_num["DEL-101"]["deleted_time"])
+    assert re.search(r"\d{2}/\d{2}/\d{4} \d{2}:\d{2}:\d{2}$", by_num["DEL-101"]["updated_time"])
     assert by_num["DEL-101"]["withdrawal"].startswith("$")
     assert by_num["DEL-102"]["deposit"].startswith("$")
     assert by_num["DEL-103"]["payee"].startswith("> ")
     assert by_num["DEL-103"]["withdrawal"].startswith("$")
     assert by_num["DEL-103"]["deposit"].startswith("$")
 
-    # Sort by Deleted On descending
+    # Sort by Deleted On descending & Last Updated descending
     s_res = client.get("/api/accounts/deleted/transactions", params={"sort_col": 15, "sort_asc": "false"})
     assert s_res.status_code == 200
     assert s_res.json()["rows"][0]["number"] == "DEL-103"
+
+    u_res = client.get("/api/accounts/deleted/transactions", params={"sort_col": 21, "sort_asc": "false"})
+    assert u_res.status_code == 200
+    assert u_res.json()["rows"][0]["number"] == "DEL-103"
 
     # Amount filter + Quick search
     a_res = client.get("/api/accounts/deleted/transactions", params={"amount_min": 200})
@@ -4114,6 +4124,22 @@ def test_custom_report_icons_and_deleted_transactions_api(tmp_path, monkeypatch)
     det_res = client.get("/api/transactions/9601")
     assert det_res.status_code == 200
     assert det_res.json()["number"] == "DEL-101"
+
+    # LIST_DELETED omitting col_hidden_id (MMEX Desktop 0 hidden columns) keeps Last Updated visible;
+    # explicit col_hidden_id=[21] hides it.
+    conn = sqlcipher.connect(str(db_file))
+    conn.execute("PRAGMA key = 'demo1234';")
+    conn.execute("INSERT OR REPLACE INTO SETTING_V1 (SETTINGNAME, SETTINGVALUE) VALUES ('LIST_DELETED', ?)", (json.dumps({"sort_col_id": [2, 1], "sort_asc": [True, True]}),))
+    conn.commit()
+    conn.close()
+    assert "updated_time" in [c["key"] for c in client.get("/api/accounts/deleted/transactions").json()["columns"]]
+
+    conn = sqlcipher.connect(str(db_file))
+    conn.execute("PRAGMA key = 'demo1234';")
+    conn.execute("INSERT OR REPLACE INTO SETTING_V1 (SETTINGNAME, SETTINGVALUE) VALUES ('LIST_DELETED', ?)", (json.dumps({"col_hidden_id": [21], "sort_col_id": [2, 1], "sort_asc": [True, True]}),))
+    conn.commit()
+    conn.close()
+    assert "updated_time" not in [c["key"] for c in client.get("/api/accounts/deleted/transactions").json()["columns"]]
 
     # HIDE_DELETED_TRANSACTIONS=TRUE hides Deleted Transactions from sidebar
     conn = sqlcipher.connect(str(db_file))
@@ -4209,6 +4235,7 @@ def test_custom_report_icons_and_deleted_transactions_ui_playwright(tmp_path):
             assert page.locator("#acct-view-balances").is_hidden()
             assert page.locator("#acct-info-btn").is_hidden()
             assert page.locator("#acct-thead th", has_text="Deleted On").is_visible()
+            assert page.locator("#acct-thead th", has_text="Last Updated").is_visible()
 
             row = page.locator("#acct-tbody tr.acct-data-row", has_text="DEL-101")
             row.wait_for(state="visible", timeout=5000)

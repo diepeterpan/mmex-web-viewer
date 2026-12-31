@@ -613,19 +613,19 @@ def create_sample_db(output_path: str, password: str, compat: int = 4, force: bo
             ],
         )
 
-        # Sample Deleted Transactions (with UTC DELETEDTIME) for Deleted Transactions viewer
+        # Sample Deleted Transactions (with UTC DELETEDTIME & LASTUPDATEDTIME) for Deleted Transactions viewer
         cur.executemany(
             """
             INSERT INTO CHECKINGACCOUNT_V1 (
                 TRANSID, ACCOUNTID, TOACCOUNTID, PAYEEID, TRANSCODE, TRANSAMOUNT,
                 STATUS, TRANSACTIONNUMBER, NOTES, CATEGID, TRANSDATE, FOLLOWUPID,
-                TOTRANSAMOUNT, COLOR, DELETEDTIME
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, -1, ?, ?, ?)
+                TOTRANSAMOUNT, COLOR, LASTUPDATEDTIME, DELETEDTIME
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, -1, ?, ?, ?, ?)
             """,
             [
-                (9601, 1, -1, 2, "Withdrawal", 42.50, "", "DEL-101", "Accidental duplicate coffee entry", 1, (today - timedelta(days=3)).isoformat(), 42.50, 1, (today - timedelta(days=2)).isoformat() + "T09:15:30"),
-                (9602, 2, -1, 1, "Deposit", 180.00, "R", "DEL-102", "Reversed rebate entry", 2, (today - timedelta(days=5)).isoformat(), 180.00, 0, (today - timedelta(days=1)).isoformat() + "T14:40:05"),
-                (9603, 1, 2, 6, "Transfer", 250.00, "", "DEL-103", "Cancelled internal transfer", 9, (today - timedelta(days=4)).isoformat(), 250.00, 0, today.isoformat() + "T08:05:00"),
+                (9601, 1, -1, 2, "Withdrawal", 42.50, "", "DEL-101", "Accidental duplicate coffee entry", 1, (today - timedelta(days=3)).isoformat(), 42.50, 1, (today - timedelta(days=3)).isoformat() + "T10:15:30", (today - timedelta(days=2)).isoformat() + "T09:15:30"),
+                (9602, 2, -1, 1, "Deposit", 180.00, "R", "DEL-102", "Reversed rebate entry", 2, (today - timedelta(days=5)).isoformat(), 180.00, 0, (today - timedelta(days=2)).isoformat() + "T11:20:00", (today - timedelta(days=1)).isoformat() + "T14:40:05"),
+                (9603, 1, 2, 6, "Transfer", 250.00, "", "DEL-103", "Cancelled internal transfer", 9, (today - timedelta(days=4)).isoformat(), 250.00, 0, (today - timedelta(days=1)).isoformat() + "T16:45:12", today.isoformat() + "T08:05:00"),
             ],
         )
 

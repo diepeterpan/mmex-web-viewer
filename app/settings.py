@@ -517,6 +517,8 @@ def _resolve_list_prefs(
                             parsed_vo.append(cid)
                     if parsed_vo:
                         col_order = parsed_vo
+                # Match _ListBase.cpp:261: a saved LIST_* object clears hidden_ids even if col_hidden_id is omitted
+                hidden_ids = set()
                 raw_hidden = doc.get("col_hidden_id")
                 if isinstance(raw_hidden, list):
                     hidden_ids = {int(x) for x in raw_hidden if isinstance(x, (int, float))}
@@ -600,7 +602,7 @@ def load_journal_list_prefs(
         setting_name=setting_name,
         col_by_id=col_by_id,
         default_order=default_order,
-        default_hidden={21},
+        default_hidden=set(),
         default_sort_cols=[2, 1],
         default_sort_asc=[True, True],
     )
