@@ -110,7 +110,8 @@ def build_desktop_plan(db_path: Path, password: str, ini_path: Optional[Path], o
                     ch_slug = _slug(ch["name"])
                     ch_aid = int(ch.get("id") or -1)
                     ch_modal = f"{idx:02d}-acct-{ch_slug}-modal.png" if ch_aid in tx_acct_ids else ""
-                    rows.append(("capture_modal", f"{idx:02d}-acct-{ch_slug}.png", ch_modal, acct["name"]))
+                    ch_exp = acct["name"] if ch["name"] == "Cash Ledger" else ch["name"]
+                    rows.append(("capture_modal", f"{idx:02d}-acct-{ch_slug}.png", ch_modal, ch_exp))
                     idx += 1
                 rows.append(("collapse", f"col-{as_slug}", "", ""))
             else:
