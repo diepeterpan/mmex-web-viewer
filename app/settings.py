@@ -377,26 +377,12 @@ def load_db_settings(conn) -> Dict[str, Any]:
     }
 
 
-_DEFAULT_FORWARD_MONTHS_BY_REPORT_ID: Dict[int, int] = {
-    12: 120,  # MonthlyCashFlow
-    13: 12,   # DailyCashFlow
-    14: 24,   # TransactionsCashFlow
-}
-_DEFAULT_CHART_HIDDEN_REPORT_IDS = {6, 11}  # Categories Summary (6), Budget Category Summary (11)
-
-
 def extract_saved_report_defaults(infotable: Dict[str, str], report_id: Optional[int]) -> Dict[str, Any]:
     """Read MMEX per-report saved filter (REPORT_FILTER_DEDICATED_<id>/ALL) & settings (REPORT_<id>)."""
-    info_upper = {k.upper(): v for k, v in (infotable or {}).items()}
+    if not infotable:
+        return {}
+    info_upper = {k.upper(): v for k, v in infotable.items()}
     result: Dict[str, Any] = {}
-
-    if report_id in _DEFAULT_FORWARD_MONTHS_BY_REPORT_ID:
-        result["forward_months"] = _DEFAULT_FORWARD_MONTHS_BY_REPORT_ID[report_id]
-    if report_id in _DEFAULT_CHART_HIDDEN_REPORT_IDS:
-        result["chart"] = "hide"
-
-    if not info_upper:
-        return result
 
     raw_filter = None
     if report_id is not None:

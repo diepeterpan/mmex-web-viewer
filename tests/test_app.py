@@ -4416,13 +4416,13 @@ def test_stocks_report_and_toolbar_defaults_ui_playwright(tmp_path):
             page.locator("#ctrl-stock-name").wait_for(state="visible", timeout=5000)
             assert page.locator("#ctrl-chart").is_hidden()
             fl = page.frame_locator("#report-frame")
-            fl.locator("h1", has_text="Apple Inc.").wait_for(state="visible", timeout=10000)
+            fl.locator("h1", has_text="Acme Industrials").wait_for(state="visible", timeout=10000)
             fl.locator("#chart0 svg").first.wait_for(state="visible", timeout=5000)
             assert fl.locator("table").count() == 0
 
-            # Switch stock to Acme Industrials
-            page.select_option("#stock-name-filter", "Acme Industrials")
-            fl.locator("h1", has_text="Acme Industrials").wait_for(state="visible", timeout=10000)
+            # Switch stock to Apple Inc.
+            page.select_option("#stock-name-filter", "Apple Inc.")
+            fl.locator("h1", has_text="Apple Inc.").wait_for(state="visible", timeout=10000)
 
             # Categories -> Summary defaults Chart: Hide
             page.locator('button.nav-item[data-search="categories summary"]').click()

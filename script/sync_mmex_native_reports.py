@@ -59,11 +59,11 @@ HANDLER_TO_REPORT_ID_ENUM = {
 }
 
 MASK_TO_PARAM = [
+    ("M_BUDGET", "budget"),
     ("M_ACCOUNT", "account"),
     ("M_FORWARD_MONTHS", "forward_months"),
     ("M_MONTHS", "months_shift"),
     ("M_DATE_RANGE", "date_range"),
-    ("M_BUDGET", "budget"),
     ("M_STOCK_NAMES", "stock_name"),
     ("M_GENERIC_SELECTION", "view_mode"),
     ("M_CHART", "chart"),

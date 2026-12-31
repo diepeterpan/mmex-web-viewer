@@ -2423,6 +2423,8 @@ def build_visible_native_tree(
         sd = extract_saved_report_defaults(info, mid) if mid is not None else {}
         if nid in flow_default_months and "forward_months" not in sd:
             sd["forward_months"] = flow_default_months[nid]
+        if nid in ("categories-summary", "budget-category-summary") and "chart" not in sd:
+            sd["chart"] = "hide"
         return sd
 
     visible: List[Dict[str, Any]] = []
