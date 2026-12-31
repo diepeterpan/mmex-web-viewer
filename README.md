@@ -294,6 +294,93 @@ When a new version of Money Manager Ex is released, refresh both the native repo
 
 ---
 
+## Custom Report Authoring: Persisting UI State
+
+Custom `REPORT_V1` reports run inside a strict `<iframe sandbox="allow-scripts">` (opaque origin) so untrusted templates cannot access session cookies or `/api/*` endpoints. Because direct `localStorage` access is blocked inside sandboxed iframes, MMEX Web Viewer provides a lightweight `postMessage` bridge so custom report authors can persist per-report UI preferences (such as collapsed sections, chart toggles, or selected filters) in the user's browser.
+
+### Message Protocol
+State is stored under `mmex_custom_state:<database>:custom:<reportId>` in the parent window's `localStorage` (independent of the report toolbar **Reset** button) and is available **only** to active custom reports (`/api/reports/custom/*`):
+
+| Message (`type`) | Direction | Payload / Behavior |
+|---|---|---|
+| `mmex-custom-state-get` | Report → Parent | Requests saved state for the current custom report. |
+| `mmex-custom-state-data` | Parent → Report | Response containing `{ type: 'mmex-custom-state-data', state }` (`null` if nothing saved yet). |
+| `mmex-custom-state-set` | Report → Parent | Saves `{ type: 'mmex-custom-state-set', state: { ... } }`. Must be a plain JSON object (non-array) whose serialized JSON is **≤ 8,192 bytes**. |
+| `mmex-custom-state-clear` | Report → Parent | Deletes the saved state for the current custom report. |
+
+### Drop-In Example (Works in Both MMEX Web Viewer & MMEX Desktop)
+Add this helper inside a `<script>` block in your custom report's `TEMPLATECONTENT`. In **MMEX Web Viewer** (`window.parent !== window`), it uses the `postMessage` bridge; in **MMEX Desktop** (`wxWebView`), it falls back cleanly to `localStorage` (if permitted) or in-memory defaults without throwing errors:
+
+```html
+<script>
+(function () {
+  var DESKTOP_KEY = 'my_report_state_v1';
+  var inIframe = window.parent && window.parent !== window;
+
+  function applyState(state) {
+    var s = state || { showDetails: true, sortOrder: 'desc' };
+    // Apply restored UI state to your report DOM here
+    var cb = document.getElementById('toggle-details');
+    if (cb) cb.checked = !!s.showDetails;
+  }
+
+  function loadState() {
+    if (inIframe) {
+      window.addEventListener('message', function (ev) {
+        if (ev.data && ev.data.type === 'mmex-custom-state-data') {
+          applyState(ev.data.state);
+        }
+      });
+      window.parent.postMessage({ type: 'mmex-custom-state-get' }, '*');
+      return;
+    }
+    try {
+      var raw = window.localStorage && localStorage.getItem(DESKTOP_KEY);
+      applyState(raw ? JSON.parse(raw) : null);
+    } catch (_err) {
+      applyState(null);
+    }
+  }
+
+  function saveState(state) {
+    if (inIframe) {
+      window.parent.postMessage({ type: 'mmex-custom-state-set', state: state }, '*');
+      return;
+    }
+    try {
+      if (window.localStorage) localStorage.setItem(DESKTOP_KEY, JSON.stringify(state));
+    } catch (_err) {}
+  }
+
+  function clearState() {
+    if (inIframe) {
+      window.parent.postMessage({ type: 'mmex-custom-state-clear' }, '*');
+      return;
+    }
+    try {
+      if (window.localStorage) localStorage.removeItem(DESKTOP_KEY);
+    } catch (_err) {}
+  }
+
+  // Restore on load and persist on user interaction
+  loadState();
+  var cb = document.getElementById('toggle-details');
+  if (cb) {
+    cb.addEventListener('change', function () {
+      saveState({ showDetails: cb.checked, sortOrder: 'desc' });
+    });
+  }
+})();
+</script>
+```
+
+> **Authoring Notes:**
+> - **Save on user interaction** (`click`/`change`) rather than `beforeunload`/`unload` so switching rapidly between reports never writes state to the next report's key.
+> - **Keep payloads small and plain:** only non-array JSON objects up to `8,192` bytes are persisted; oversized writes are silently ignored.
+> - **Static Print / PNG Snapshot compatible:** any DOM state restored via `mmex-custom-state-data` is automatically preserved when users open the static print/image view.
+
+---
+
 ## Development & Testing
 ```bash
 # Run syntax/shell checks + all pytest tests with per-test output
