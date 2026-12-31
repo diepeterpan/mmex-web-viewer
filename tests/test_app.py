@@ -4327,7 +4327,7 @@ def test_stocks_chart_budgets_cashflow_and_report_options_parity(tmp_path, monke
     st_aapl = client.get("/api/reports/native/stocks-report", params={"stock_name": "Apple Inc."}).text
     assert "Stocks Performance Charts" in st_aapl
     assert "AAPL / Apple Inc." in st_aapl
-    assert "chart0" in st_aapl
+    assert "mmex-chart" in st_aapl
     assert "<table" not in st_aapl.lower()
 
     st_acme = client.get("/api/reports/native/stocks-report", params={"stock_name": "Acme Industrials"}).text
@@ -4347,16 +4347,16 @@ def test_stocks_chart_budgets_cashflow_and_report_options_parity(tmp_path, monke
     bp_html = client.get("/api/reports/native/budget-performance", params={"budget_id": 1}).text
     assert "Budget Performance for 2026" in bp_html
     assert "Est.<br>Act." in bp_html
-    assert "chart0" not in bp_html
+    assert "mmex-chart" not in bp_html
 
     # Budget Category Summary renders Estimated/Actual + chart when chart=show, hides chart by default
     bcs_default = client.get("/api/reports/native/budget-category-summary", params={"budget_id": 2}).text
     assert "Budget Category Summary for 2026-07" in bcs_default
     assert "Estimated" in bcs_default and "Actual" in bcs_default
-    assert "chart0" not in bcs_default
+    assert "mmex-chart" not in bcs_default
 
     bcs_chart = client.get("/api/reports/native/budget-category-summary", params={"budget_id": 2, "chart": "show"}).text
-    assert "chart0" in bcs_chart
+    assert "mmex-chart" in bcs_chart
 
 
 def test_stocks_report_and_toolbar_defaults_ui_playwright(tmp_path):
@@ -4417,7 +4417,7 @@ def test_stocks_report_and_toolbar_defaults_ui_playwright(tmp_path):
             assert page.locator("#ctrl-chart").is_hidden()
             fl = page.frame_locator("#report-frame")
             fl.locator("h1", has_text="Acme Industrials").wait_for(state="visible", timeout=10000)
-            fl.locator("#chart0 svg").first.wait_for(state="visible", timeout=5000)
+            fl.locator("#mmex-chart svg").first.wait_for(state="visible", timeout=5000)
             assert fl.locator("table").count() == 0
 
             # Switch stock to Apple Inc.

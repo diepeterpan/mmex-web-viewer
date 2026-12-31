@@ -2133,7 +2133,6 @@ def _stocks_performance_chart(
             show_chart=False,
             date_heading=date_heading,
             start_day=start_day,
-            ignore_future=ignore_future,
         )
 
     cur.execute(
@@ -2155,7 +2154,6 @@ def _stocks_performance_chart(
             show_chart=False,
             date_heading=date_heading,
             start_day=start_day,
-            ignore_future=ignore_future,
         )
 
     selected = stocks[0]
@@ -2214,7 +2212,6 @@ def _stocks_performance_chart(
         show_chart=bool(chart_cfg),
         date_heading=date_heading,
         start_day=start_day,
-        ignore_future=ignore_future,
     )
 
 
