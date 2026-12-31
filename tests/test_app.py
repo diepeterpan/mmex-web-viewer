@@ -3572,8 +3572,14 @@ def test_dashboard_and_asset_valuation_mmex_parity(tmp_path, monkeypatch):
     assets_api = client.get("/api/assets").json()
     assert assets_api["header"]["total_str"] == "$1,355,726.98"
 
+    import math as _m_yr
+    yr_end_offset = (date(today.year, 12, 31) - today).days
+    expected_yr_assets = (
+        149995.0 * _m_yr.exp(-7.5 / 36500.0 * (5719 + yr_end_offset))
+        + 750000.0 * _m_yr.exp(4.5 / 36500.0 * (4520 + yr_end_offset))
+    )
     summary_html = client.get("/api/reports/native/summary-accounts-yearly").text
-    assert "1,355,878.91" in summary_html
+    assert f"{expected_yr_assets:,.2f}" in summary_html
 
     # 2. Check convert_asset_rate() & Asset Details display rate conversion for Week/Month/Year
     daily_rate = 7.5
@@ -3862,6 +3868,129 @@ def test_account_detail_api_and_ui_playwright(tmp_path, monkeypatch):
             page.wait_for_selector("#acct-detail-modal.open", state="visible")
             assert "Global Equity Portfolio" in page.inner_text("#acct-detail-title")
             page.click("#acct-detail-modal button:has-text('Close')")
+
+            browser.close()
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+
+
+def test_custom_report_state_postmessage_bridge(tmp_path):
+    """Verify mmex-custom-state-get/set/clear postMessage bridge for sandboxed custom reports."""
+    import os
+    import shutil
+    import socket
+    import subprocess
+    import sys
+    import urllib.request
+    from playwright.sync_api import sync_playwright
+    from sqlcipher3 import dbapi2 as sqlcipher
+    from script.create_sample_db import create_sample_db
+
+    exec_path = next(
+        (shutil.which(b) for b in ("google-chrome", "chromium", "chromium-browser") if shutil.which(b)),
+        None,
+    )
+    if not exec_path:
+        pytest.skip("Chromium/Chrome not installed")
+
+    db_file = tmp_path / "custom_state.mmb"
+    create_sample_db(str(db_file), "demo1234", force=True)
+
+    sc = sqlcipher.connect(str(db_file))
+    sc.execute("PRAGMA key = 'demo1234';")
+    sc.execute(
+        """
+        INSERT INTO REPORT_V1 (REPORTID, REPORTNAME, GROUPNAME, ACTIVE, SQLCONTENT, LUACONTENT, TEMPLATECONTENT, DESCRIPTION)
+        VALUES (
+            98,
+            'State Bridge Probe',
+            'Spending Analysis',
+            1,
+            'SELECT 1 AS VAL;',
+            '',
+            '<!DOCTYPE html><html><head><meta charset="utf-8"><title>State Probe</title></head><body>' ||
+            '<div id="state-out">init</div>' ||
+            '<button id="btn-save" onclick="window.parent.postMessage({type:''mmex-custom-state-set'',state:{collapsed:true,sort:''desc''}},''*'')">Save</button>' ||
+            '<button id="btn-big" onclick="window.parent.postMessage({type:''mmex-custom-state-set'',state:{pad:''x''.repeat(9000)}},''*'')">Big</button>' ||
+            '<button id="btn-get" onclick="window.parent.postMessage({type:''mmex-custom-state-get''},''*'')">Get</button>' ||
+            '<button id="btn-clr" onclick="window.parent.postMessage({type:''mmex-custom-state-clear''},''*'')">Clear</button>' ||
+            '<script>window.addEventListener("message",function(e){if(e.data&&e.data.type==="mmex-custom-state-data"){document.getElementById("state-out").textContent=JSON.stringify(e.data.state);}});</script>' ||
+            '</body></html>',
+            'Tests custom state bridge'
+        )
+        """
+    )
+    sc.commit()
+    sc.close()
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        port = int(s.getsockname()[1])
+
+    env = os.environ.copy()
+    env["MMB_PATH"] = str(db_file)
+    env["WEBDAV_ENABLE"] = "false"
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(port), "--log-level", "warning"],
+        cwd=str(Path(__file__).resolve().parent.parent),
+        env=env,
+    )
+    base_url = f"http://127.0.0.1:{port}"
+
+    try:
+        for _ in range(50):
+            try:
+                if urllib.request.urlopen(f"{base_url}/api/status", timeout=1).status == 200:
+                    break
+            except Exception:
+                import time as _time
+                _time.sleep(0.15)
+
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(headless=True, executable_path=exec_path)
+            page = browser.new_page(viewport={"width": 1440, "height": 900})
+            page.goto(base_url, wait_until="networkidle")
+
+            page.fill("#db-password", "demo1234")
+            page.click("#unlock-submit-btn")
+            page.wait_for_selector("button.nav-item", state="attached")
+            page.evaluate("() => { document.querySelectorAll('details').forEach(d => d.open = true); }")
+
+            # Open custom report State Bridge Probe
+            page.locator("button.nav-item", has_text="State Bridge Probe").click()
+            fl = page.frame_locator("#report-frame")
+            fl.locator("#btn-get").wait_for(state="visible", timeout=10000)
+
+            # Initially null
+            fl.locator("#btn-get").click()
+            assert fl.locator("#state-out").inner_text() == "null"
+
+            # Save valid state (< 8192 bytes) and read it back
+            fl.locator("#btn-save").click()
+            fl.locator("#btn-get").click()
+            assert '"collapsed":true' in fl.locator("#state-out").inner_text()
+
+            # Oversized state (> 8192 bytes) is ignored; previous state stays intact
+            fl.locator("#btn-big").click()
+            fl.locator("#btn-get").click()
+            assert '"collapsed":true' in fl.locator("#state-out").inner_text()
+
+            # Clear state removes it
+            fl.locator("#btn-clr").click()
+            fl.locator("#btn-get").click()
+            assert fl.locator("#state-out").inner_text() == "null"
+
+            # Native report cannot write mmex_custom_state
+            page.locator('button.nav-item[data-search="payees"]').click()
+            page.wait_for_function("() => document.getElementById('report-frame').src.includes('/api/reports/native/payees')")
+            fl.locator("body").wait_for(state="visible", timeout=10000)
+            fl.locator("body").evaluate("() => window.parent.postMessage({type:'mmex-custom-state-set',state:{hack:1}},'*')")
+            keys = page.evaluate("() => Object.keys(localStorage).filter(k => k.startsWith('mmex_custom_state:'))")
+            assert keys == []
 
             browser.close()
     finally:

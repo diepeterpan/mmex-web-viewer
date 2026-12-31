@@ -2050,6 +2050,43 @@
       }
     });
 
+    window.addEventListener('message', (ev) => {
+      if (!ev.data || typeof ev.data.type !== 'string') return;
+      if (!ev.data.type.startsWith('mmex-custom-state-')) return;
+      const frame = document.getElementById('report-frame');
+      if (
+        !frame ||
+        ev.source !== frame.contentWindow ||
+        !activeReportKey ||
+        !activeReportBaseUrl ||
+        !activeReportBaseUrl.startsWith('/api/reports/custom/')
+      ) {
+        return;
+      }
+      const storageKey = `mmex_custom_state:${activeReportKey}`;
+
+      if (ev.data.type === 'mmex-custom-state-get') {
+        let state = null;
+        try {
+          const raw = localStorage.getItem(storageKey);
+          if (raw) state = JSON.parse(raw);
+        } catch (_err) {}
+        frame.contentWindow.postMessage({ type: 'mmex-custom-state-data', state }, '*');
+      } else if (ev.data.type === 'mmex-custom-state-set') {
+        if (!ev.data.state || typeof ev.data.state !== 'object' || Array.isArray(ev.data.state)) return;
+        try {
+          const serialized = JSON.stringify(ev.data.state);
+          if (serialized.length <= 8192) {
+            localStorage.setItem(storageKey, serialized);
+          }
+        } catch (_err) {}
+      } else if (ev.data.type === 'mmex-custom-state-clear') {
+        try {
+          localStorage.removeItem(storageKey);
+        } catch (_err) {}
+      }
+    });
+
     async function loadApp() {
       const res = await fetch('/api/reports');
       if (!res.ok) {
