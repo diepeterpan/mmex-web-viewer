@@ -1014,16 +1014,77 @@ def list_accounts(request: Request):
             WHERE STATUS = 'Open' AND ACCOUNTTYPE != 'Investment'
             ORDER BY ACCOUNTTYPE COLLATE NOCASE, ACCOUNTNAME COLLATE NOCASE
         """)
+        accounts = [
+            {
+                "id": r["ACCOUNTID"],
+                "name": r["ACCOUNTNAME"],
+                "type": r["ACCOUNTTYPE"],
+                "favorite": str(r["FAVORITEACCT"] or "").upper() == "TRUE",
+            }
+            for r in cur.fetchall()
+        ]
+
+        type_labels = {
+            "Checking": "Bank Accounts",
+            "Credit Card": "Credit Card Accounts",
+            "Cash": "Cash Accounts",
+            "Loan": "Loan Accounts",
+            "Term": "Term Accounts",
+            "Investment": "Stock Portfolios",
+            "Shares": "Share Accounts",
+            "Asset": "Assets",
+        }
+        cur.execute("""
+            SELECT DISTINCT ACCOUNTTYPE
+            FROM ACCOUNTLIST_V1
+            WHERE STATUS = 'Open'
+            ORDER BY ACCOUNTTYPE COLLATE NOCASE
+        """)
+        account_types = [
+            {
+                "type": str(r["ACCOUNTTYPE"]),
+                "label": type_labels.get(str(r["ACCOUNTTYPE"]), str(r["ACCOUNTTYPE"])),
+            }
+            for r in cur.fetchall()
+            if r["ACCOUNTTYPE"]
+        ]
+
+        stock_names = []
+        cur.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='STOCK_V1'")
+        if cur.fetchone():
+            cur.execute("""
+                SELECT s.STOCKNAME, s.SYMBOL
+                FROM STOCK_V1 s
+                JOIN ACCOUNTLIST_V1 a ON a.ACCOUNTID = s.HELDAT
+                WHERE a.ACCOUNTTYPE = 'Investment' AND a.STATUS != 'Closed'
+                ORDER BY s.STOCKNAME COLLATE NOCASE, s.STOCKID ASC
+            """)
+            prev_sym = None
+            for sr in cur.fetchall():
+                sym = str(sr["SYMBOL"] or "")
+                sname = str(sr["STOCKNAME"] or "")
+                if sname and sym != prev_sym:
+                    stock_names.append(sname)
+                    prev_sym = sym
+
+        budgets = []
+        cur.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='BUDGETYEAR_V1'")
+        if cur.fetchone():
+            cur.execute("SELECT BUDGETYEARID, BUDGETYEARNAME FROM BUDGETYEAR_V1 ORDER BY BUDGETYEARNAME ASC")
+            for br in cur.fetchall():
+                bname = str(br["BUDGETYEARNAME"] or "").strip()
+                if bname:
+                    budgets.append({
+                        "id": int(br["BUDGETYEARID"]),
+                        "name": bname,
+                        "is_year": len(bname) == 4,
+                    })
+
         return {
-            "accounts": [
-                {
-                    "id": r["ACCOUNTID"],
-                    "name": r["ACCOUNTNAME"],
-                    "type": r["ACCOUNTTYPE"],
-                    "favorite": str(r["FAVORITEACCT"] or "").upper() == "TRUE",
-                }
-                for r in cur.fetchall()
-            ]
+            "accounts": accounts,
+            "account_types": account_types,
+            "stock_names": stock_names,
+            "budgets": budgets,
         }
 
 
@@ -1379,10 +1440,12 @@ def run_native_report(
     begin_date: Optional[str] = None,
     end_date: Optional[str] = None,
     account: Optional[str] = None,
-    forward_months: int = 12,
+    forward_months: Optional[int] = None,
     chart: Optional[str] = None,
     month_shift: int = 0,
     view_mode: Optional[str] = None,
+    stock_name: Optional[str] = None,
+    budget_id: Optional[int] = None,
 ):
     with _open_user_db(request) as conn:
         try:
@@ -1396,6 +1459,8 @@ def run_native_report(
                 chart=chart,
                 month_shift=month_shift,
                 view_mode=view_mode,
+                stock_name=stock_name,
+                budget_id=budget_id,
             )
             if rendered is None:
                 raise HTTPException(status_code=404, detail="Native report not found")

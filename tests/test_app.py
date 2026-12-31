@@ -4254,6 +4254,196 @@ def test_custom_report_icons_and_deleted_transactions_ui_playwright(tmp_path):
             proc.kill()
 
 
+def test_stocks_chart_budgets_cashflow_and_report_options_parity(tmp_path, monkeypatch):
+    from sqlcipher3 import dbapi2 as sqlcipher
+    from script.sync_mmex_native_reports import parse_report_base_params
+
+    # 1. Sync parser extracts M_BUDGET and M_STOCK_NAMES
+    parsed_params = parse_report_base_params(
+        """
+        case StocksReportPerformance: m_parameters = M_DATE_RANGE | M_STOCK_NAMES; break;
+        case BudgetPerformance: m_parameters = M_BUDGET | M_ACCOUNT; break;
+        case BudgetCategorySummary: m_parameters = M_BUDGET | M_CHART; break;
+        """
+    )
+    assert parsed_params["StocksReportPerformance"] == ["date_range", "stock_name"]
+    assert parsed_params["BudgetPerformance"] == ["budget", "account"]
+    assert parsed_params["BudgetCategorySummary"] == ["budget", "chart"]
+
+    # 2. Sample DB with Budgets + Stocks + History
+    db_file = tmp_path / "parity.mmb"
+    create_sample_db(str(db_file), "demo1234", force=True)
+    conn = sqlcipher.connect(str(db_file))
+    conn.execute("PRAGMA key = 'demo1234';")
+    conn.executescript(
+        """
+        CREATE TABLE BUDGETYEAR_V1 (BUDGETYEARID INTEGER PRIMARY KEY, BUDGETYEARNAME TEXT);
+        CREATE TABLE BUDGETTABLE_V1 (BUDGETENTRYID INTEGER PRIMARY KEY, BUDGETYEARID INT, CATEGID INT, PERIOD TEXT, AMOUNT NUMERIC);
+        INSERT INTO BUDGETYEAR_V1 VALUES (1, '2026'), (2, '2026-07');
+        INSERT INTO BUDGETTABLE_V1 VALUES (1, 1, 1, 'Monthly', 5000.0), (2, 1, 4, 'Monthly', -800.0), (3, 2, 4, 'Monthly', -850.0);
+        DELETE FROM INFOTABLE_V1 WHERE INFONAME = 'REPORT_13';
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setenv("MMB_PATH", str(db_file))
+    monkeypatch.delenv("MMEX_INI_PATH", raising=False)
+    SESSIONS.clear()
+
+    client = TestClient(app)
+    assert client.post("/api/login", json={"password": "demo1234"}).status_code == 200
+
+    # /api/accounts returns account_types, stock_names (deduped by symbol), and budgets
+    acct_res = client.get("/api/accounts")
+    assert acct_res.status_code == 200
+    adata = acct_res.json()
+    type_vals = [t["type"] for t in adata["account_types"]]
+    assert "Checking" in type_vals
+    assert "Credit Card" in type_vals
+    assert "Apple Inc." in adata["stock_names"]
+    assert "Acme Industrials" in adata["stock_names"]
+    assert len(adata["budgets"]) == 2
+
+    # /api/reports tree has MMEX defaults (Cash Flow Daily=12, Monthly=120, Transactions=24; Categories Summary & Budget Cat Summary chart=hide)
+    rep_tree = client.get("/api/reports").json()["native_tree"]
+    by_id = {n["id"]: n for n in rep_tree}
+    cf_children = {c["id"]: c for c in by_id["cash-flow"]["children"]}
+    assert cf_children["cash-flow-daily"]["saved_defaults"]["forward_months"] == 12
+    assert cf_children["cash-flow-monthly"]["saved_defaults"]["forward_months"] == 120
+    assert cf_children["cash-flow-transactions"]["saved_defaults"]["forward_months"] == 24
+
+    cat_children = {c["id"]: c for c in by_id["categories"]["children"]}
+    assert cat_children["categories-summary"]["saved_defaults"]["chart"] == "hide"
+
+    bud_children = {c["id"]: c for c in by_id["budgets"]["children"]}
+    assert bud_children["budget-performance"]["params"] == ["budget", "account"]
+    assert bud_children["budget-category-summary"]["params"] == ["budget", "chart"]
+    assert bud_children["budget-category-summary"]["saved_defaults"]["chart"] == "hide"
+
+    assert by_id["stocks-report"]["params"] == ["date_range", "stock_name"]
+
+    # Stocks Report (parent) renders LINE_DATETIME chart, no <table>, switches stock_name
+    st_aapl = client.get("/api/reports/native/stocks-report", params={"stock_name": "Apple Inc."}).text
+    assert "Stocks Performance Charts" in st_aapl
+    assert "AAPL / Apple Inc." in st_aapl
+    assert "chart0" in st_aapl
+    assert "<table" not in st_aapl.lower()
+
+    st_acme = client.get("/api/reports/native/stocks-report", params={"stock_name": "Acme Industrials"}).text
+    assert "ACME / Acme Industrials" in st_acme
+    assert "<table" not in st_acme.lower()
+
+    # Stocks Report -> Summary still renders the 10-col table
+    st_sum = client.get("/api/reports/native/stocks-summary").text
+    assert "Summary of Stocks" in st_sum
+    assert "<table" in st_sum.lower()
+
+    # Account Type filtering works on native reports
+    inex_chk = client.get("/api/reports/native/income-vs-expenses", params={"account": "type:Checking"}).text
+    assert "Accounts: Bank Accounts" in inex_chk
+
+    # Budget Performance renders 12-month Est./Act. + % table (no chart)
+    bp_html = client.get("/api/reports/native/budget-performance", params={"budget_id": 1}).text
+    assert "Budget Performance for 2026" in bp_html
+    assert "Est.<br>Act." in bp_html
+    assert "chart0" not in bp_html
+
+    # Budget Category Summary renders Estimated/Actual + chart when chart=show, hides chart by default
+    bcs_default = client.get("/api/reports/native/budget-category-summary", params={"budget_id": 2}).text
+    assert "Budget Category Summary for 2026-07" in bcs_default
+    assert "Estimated" in bcs_default and "Actual" in bcs_default
+    assert "chart0" not in bcs_default
+
+    bcs_chart = client.get("/api/reports/native/budget-category-summary", params={"budget_id": 2, "chart": "show"}).text
+    assert "chart0" in bcs_chart
+
+
+def test_stocks_report_and_toolbar_defaults_ui_playwright(tmp_path):
+    import os
+    import shutil
+    import socket
+    import subprocess
+    import sys
+    import urllib.request
+    from playwright.sync_api import sync_playwright
+
+    exec_path = next(
+        (shutil.which(b) for b in ("google-chrome", "chromium", "chromium-browser") if shutil.which(b)),
+        None,
+    )
+    if not exec_path:
+        pytest.skip("Chromium/Chrome not installed")
+
+    db_file = tmp_path / "parity_ui.mmb"
+    create_sample_db(str(db_file), "demo1234", force=True)
+
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.close()
+
+    env = os.environ.copy()
+    env["MMB_PATH"] = str(db_file)
+    env.pop("MMEX_INI_PATH", None)
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(port)],
+        env=env,
+    )
+    base_url = f"http://127.0.0.1:{port}"
+
+    try:
+        for _ in range(50):
+            try:
+                if urllib.request.urlopen(f"{base_url}/api/status", timeout=1).status == 200:
+                    break
+            except Exception:
+                import time as _time
+                _time.sleep(0.15)
+
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(headless=True, executable_path=exec_path)
+            page = browser.new_page(viewport={"width": 1440, "height": 900})
+            page.goto(base_url, wait_until="networkidle")
+
+            page.fill("#db-password", "demo1234")
+            page.click("#unlock-submit-btn")
+            page.wait_for_selector("button.nav-item", state="attached")
+            page.evaluate("() => { document.querySelectorAll('details').forEach(d => d.open = true); }")
+
+            # Click Stocks Report parent node -> shows Stock name dropdown and LINE_DATETIME chart (no table)
+            page.locator("summary .summary-link", has_text="Stocks Report").click()
+            page.locator("#ctrl-stock-name").wait_for(state="visible", timeout=5000)
+            assert page.locator("#ctrl-chart").is_hidden()
+            fl = page.frame_locator("#report-frame")
+            fl.locator("h1", has_text="Apple Inc.").wait_for(state="visible", timeout=10000)
+            fl.locator("#chart0 svg").first.wait_for(state="visible", timeout=5000)
+            assert fl.locator("table").count() == 0
+
+            # Switch stock to Acme Industrials
+            page.select_option("#stock-name-filter", "Acme Industrials")
+            fl.locator("h1", has_text="Acme Industrials").wait_for(state="visible", timeout=10000)
+
+            # Categories -> Summary defaults Chart: Hide
+            page.locator('button.nav-item[data-search="categories summary"]').click()
+            page.locator("#ctrl-chart").wait_for(state="visible", timeout=5000)
+            assert page.locator("#chart-toggle").input_value() == "hide"
+
+            # Cash Flow -> Transactions defaults Future Months: 24
+            page.locator('button.nav-item[data-search="cash flow transactions"]').click()
+            page.locator("#ctrl-forward-months").wait_for(state="visible", timeout=5000)
+            assert page.locator("#forward-months").input_value() == "24"
+
+            browser.close()
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+
+
+
 
 
 

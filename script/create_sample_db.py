@@ -643,12 +643,19 @@ def create_sample_db(output_path: str, password: str, compat: int = 4, force: bo
                 (4, 10, (today - timedelta(days=30)).isoformat(), "Employee Share Plan", "ESP", 0.0, 400.0, "Linked employee share plan account", 400.0, 0.0, 0.0),
             ],
         )
+        stock_hist_rows = []
+        hist_id = 1
+        for sym, prices in (
+            ("AAPL", [148.0, 151.5, 155.0, 153.2, 159.8, 164.0, 168.5, 171.0, 175.4, 179.2, 182.5, 185.0]),
+            ("ACME", [52.0, 51.2, 50.5, 49.0, 48.5, 47.2, 46.8, 46.0, 45.5, 45.1, 44.8, 44.5]),
+        ):
+            for idx_p, p_val in enumerate(prices):
+                d_iso = (today - timedelta(days=(len(prices) - 1 - idx_p) * 14 + 2)).isoformat()
+                stock_hist_rows.append((hist_id, sym, d_iso, p_val))
+                hist_id += 1
         cur.executemany(
             "INSERT INTO STOCKHISTORY_V1 (HISTID, SYMBOL, DATE, VALUE, UPDTYPE) VALUES (?, ?, ?, ?, 1)",
-            [
-                (1, "AAPL", (today - timedelta(days=2)).isoformat(), 185.0),
-                (2, "ACME", (today - timedelta(days=2)).isoformat(), 44.5),
-            ],
+            stock_hist_rows,
         )
         cur.executemany(
             "INSERT INTO SHAREINFO_V1 (SHAREINFOID, CHECKINGACCOUNTID, SHARENUMBER, SHAREPRICE, SHARECOMMISSION, SHARELOT) VALUES (?, ?, ?, ?, ?, ?)",

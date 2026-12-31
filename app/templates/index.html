@@ -588,13 +588,17 @@
           <button type="button" class="btn-tree-toggle" title="Add one year" onclick="shiftMonths(12)">&gt;&gt;</button>
           <button type="button" id="months-today-btn" class="btn-tree-toggle" style="display:none;" title="Reset to current 12 months" onclick="shiftMonths(0, true)">Today</button>
         </label>
+        <label id="ctrl-budget" style="display:none;">
+          Budget:
+          <select id="budget-filter" onchange="saveActiveReportPrefs(); refreshActiveReport();"></select>
+        </label>
         <label id="ctrl-account" style="display:none;">
           Accounts:
           <select id="account-filter" onchange="saveActiveReportPrefs(); refreshActiveReport();"></select>
         </label>
         <label id="ctrl-forward-months" style="display:none;">
           Future Months:
-          <input type="number" id="forward-months" min="1" max="120" value="12" onchange="saveActiveReportPrefs(); refreshActiveReport();">
+          <input type="number" id="forward-months" min="1" max="120" value="24" onchange="saveActiveReportPrefs(); refreshActiveReport();">
         </label>
         <label id="ctrl-chart" style="display:none;">
           Chart:
@@ -602,6 +606,10 @@
             <option value="show" selected>Show</option>
             <option value="hide">Hide</option>
           </select>
+        </label>
+        <label id="ctrl-stock-name" style="display:none;">
+          Stock name:
+          <select id="stock-name-filter" onchange="saveActiveReportPrefs(); refreshActiveReport();"></select>
         </label>
         <label id="ctrl-view-mode" style="display:none;">
           View:
@@ -949,11 +957,16 @@
 
     function updateToolbarVisibility(params) {
       const p = new Set(params && params.length ? params : []);
+      document.getElementById('ctrl-budget').style.display = p.has('budget') ? 'flex' : 'none';
       document.getElementById('ctrl-account').style.display = p.has('account') ? 'flex' : 'none';
       document.getElementById('ctrl-view-mode').style.display = p.has('view_mode') ? 'flex' : 'none';
       document.getElementById('ctrl-forward-months').style.display = p.has('forward_months') ? 'flex' : 'none';
       document.getElementById('ctrl-months-shift').style.display = p.has('months_shift') ? 'flex' : 'none';
       document.getElementById('ctrl-chart').style.display = p.has('chart') ? 'flex' : 'none';
+      document.getElementById('ctrl-stock-name').style.display = p.has('stock_name') ? 'flex' : 'none';
+      if (p.has('budget')) {
+        populateBudgetSelect(activeReportKey && activeReportKey.endsWith(':native:budget-performance'));
+      }
       const showDates = p.has('date_range');
       document.getElementById('ctrl-date-preset').style.display = showDates ? 'flex' : 'none';
       document.getElementById('ctrl-begin-date').style.display = showDates ? 'flex' : 'none';
@@ -981,6 +994,10 @@
         if (beginDate && !isUnbounded) params.set('begin_date', beginDate);
         if (endDate && !isUnbounded) params.set('end_date', endDate);
       }
+      if (p.has('budget')) {
+        const bid = document.getElementById('budget-filter').value;
+        if (bid) params.set('budget_id', bid);
+      }
       if (p.has('account')) {
         const acct = document.getElementById('account-filter').value;
         if (acct) params.set('account', acct);
@@ -999,6 +1016,10 @@
       if (p.has('chart')) {
         const ch = document.getElementById('chart-toggle').value;
         if (ch) params.set('chart', ch);
+      }
+      if (p.has('stock_name')) {
+        const sn = document.getElementById('stock-name-filter').value;
+        if (sn) params.set('stock_name', sn);
       }
       const qs = params.toString();
       return qs ? `${baseUrl}?${qs}` : baseUrl;
@@ -1338,11 +1359,13 @@
         preset_id: activePresetId,
         begin_date: document.getElementById('begin-date').value,
         end_date: document.getElementById('end-date').value,
+        budget_id: document.getElementById('budget-filter').value,
         account: document.getElementById('account-filter').value,
         view_mode: document.getElementById('view-mode').value,
         forward_months: document.getElementById('forward-months').value,
         month_shift: activeMonthShift,
-        chart: document.getElementById('chart-toggle').value
+        chart: document.getElementById('chart-toggle').value,
+        stock_name: document.getElementById('stock-name-filter').value
       };
       try {
         localStorage.setItem(`mmex_report_prefs:${activeReportKey}`, JSON.stringify(state));
@@ -1360,12 +1383,36 @@
       const defaults = prefs || {};
       document.getElementById('account-filter').value = defaults.account || 'all';
       document.getElementById('view-mode').value = defaults.view_mode || 'account_types';
-      document.getElementById('forward-months').value = String(defaults.forward_months || 12);
+      const defaultFm = (activeReportKey && activeReportKey.endsWith(':native:cash-flow-monthly'))
+        ? 120
+        : ((activeReportKey && activeReportKey.endsWith(':native:cash-flow-transactions')) ? 24 : 12);
+      document.getElementById('forward-months').value = String(defaults.forward_months || defaultFm);
       activeMonthShift = Number(defaults.month_shift || 0);
       const todayBtn = document.getElementById('months-today-btn');
       if (todayBtn) todayBtn.style.display = activeMonthShift !== 0 ? 'inline-block' : 'none';
-      const defaultChart = (activeReportKey && activeReportKey.endsWith(':native:categories-summary')) ? 'hide' : 'show';
+      const defaultChart = (activeReportKey && (
+        activeReportKey.endsWith(':native:categories-summary') ||
+        activeReportKey.endsWith(':native:budget-category-summary')
+      )) ? 'hide' : 'show';
       document.getElementById('chart-toggle').value = defaults.chart || defaultChart;
+
+      const budgetSel = document.getElementById('budget-filter');
+      if (budgetSel && budgetSel.options.length > 0) {
+        const bVal = defaults.budget_id != null ? String(defaults.budget_id) : '';
+        const hasB = bVal && Array.from(budgetSel.options).some(o => o.value === bVal);
+        budgetSel.value = hasB ? bVal : budgetSel.options[0].value;
+      }
+
+      const stockSel = document.getElementById('stock-name-filter');
+      if (stockSel && stockSel.options.length > 0) {
+        if (defaults.stock_name && Array.from(stockSel.options).some(o => o.value === defaults.stock_name)) {
+          stockSel.value = defaults.stock_name;
+        } else if (typeof defaults.stock_idx === 'number' && defaults.stock_idx >= 0 && defaults.stock_idx < stockSel.options.length) {
+          stockSel.selectedIndex = defaults.stock_idx;
+        } else {
+          stockSel.selectedIndex = 0;
+        }
+      }
 
       if (defaults.preset_id && defaults.preset_id === '__custom__') {
         activePresetId = '__custom__';
@@ -1446,6 +1493,22 @@
       refreshActiveReport();
     }
 
+    let availableBudgets = [];
+
+    function populateBudgetSelect(yearsOnly) {
+      const bSel = document.getElementById('budget-filter');
+      if (!bSel) return;
+      bSel.innerHTML = '';
+      availableBudgets
+        .filter(b => !yearsOnly || b.is_year)
+        .forEach(b => {
+          const opt = document.createElement('option');
+          opt.value = String(b.id);
+          opt.textContent = b.name;
+          bSel.appendChild(opt);
+        });
+    }
+
     async function loadAccounts() {
       const res = await fetch('/api/accounts');
       if (!res.ok) return;
@@ -1462,12 +1525,32 @@
         opt.textContent = text;
         sel.appendChild(opt);
       });
+      (data.account_types || []).forEach(at => {
+        const opt = document.createElement('option');
+        opt.value = `type:${at.type}`;
+        opt.textContent = at.label;
+        sel.appendChild(opt);
+      });
       (data.accounts || []).forEach(a => {
         const opt = document.createElement('option');
         opt.value = String(a.id);
         opt.textContent = a.name;
         sel.appendChild(opt);
       });
+
+      const stockSel = document.getElementById('stock-name-filter');
+      if (stockSel) {
+        stockSel.innerHTML = '';
+        (data.stock_names || []).forEach(sname => {
+          const opt = document.createElement('option');
+          opt.value = sname;
+          opt.textContent = sname;
+          stockSel.appendChild(opt);
+        });
+      }
+
+      availableBudgets = data.budgets || [];
+      populateBudgetSelect(false);
     }
 
     async function loadSettings() {

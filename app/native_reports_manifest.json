@@ -1,7 +1,7 @@
 {
   "repo": "moneymanagerex/moneymanagerex",
   "tag": "v1.9.5",
-  "synced_at": "2026-12-27T20:13:02Z",
+  "synced_at": "2026-12-31T13:15:02Z",
   "default_date_ranges": [
     [
       "A",
@@ -329,7 +329,8 @@
           "id": "budget-performance",
           "clickable": true,
           "params": [
-            "account"
+            "account",
+            "budget"
           ],
           "children": [],
           "mmex_report_id": 10
@@ -339,6 +340,7 @@
           "id": "budget-category-summary",
           "clickable": true,
           "params": [
+            "budget",
             "chart"
           ],
           "children": [],
@@ -353,7 +355,8 @@
       "id": "stocks-report",
       "clickable": true,
       "params": [
-        "date_range"
+        "date_range",
+        "stock_name"
       ],
       "children": [
         {

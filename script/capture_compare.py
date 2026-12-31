@@ -130,6 +130,9 @@ def build_desktop_plan(db_path: Path, password: str, ini_path: Optional[Path], o
     for node in native_tree:
         children = node.get("children") or []
         if children:
+            if node.get("clickable"):
+                rows.append(("capture", f"{idx:02d}-report-{_slug(node['name'])}.png", "", ""))
+                idx += 1
             rows.append(("expand_skip", f"rep-grp-{_slug(node['name'])}", "", ""))
             for ch in children:
                 rows.append(("capture", f"{idx:02d}-report-{_slug(ch['name'])}.png", "", ""))
@@ -349,27 +352,57 @@ def capture_web_compare(db_path: Path, password: str, ini_path: Path | None, out
                 root_sum.click(position={"x": 10, "y": 12})
                 page.wait_for_timeout(200)
                 root_det = root_sum.locator("..")
-                # Expand nested groups
-                sub_sums = root_det.locator("details > summary")
-                for s_i in range(sub_sums.count()):
-                    sub_sums.nth(s_i).click(position={"x": 10, "y": 12})
-                page.wait_for_timeout(200)
-                rep_items = root_det.locator(".nav-item")
-                for r_i in range(rep_items.count()):
-                    rit = rep_items.nth(r_i)
-                    rname = rit.inner_text().strip()
-                    rit.click()
-                    page.wait_for_timeout(900)
-                    try:
-                        rf = page.frame_locator("#report-frame")
-                        if rf.locator("#chart0").count() > 0:
-                            rf.locator("#chart0 svg").first.wait_for(state="visible", timeout=5000)
-                            page.wait_for_timeout(250)
-                    except Exception:
-                        pass
-                    slug = "".join(c if c.isalnum() else "-" for c in rname.lower()).strip("-")
-                    snap(f"{idx:02d}-report-{slug}.png", f"{root_label}: {rname}")
-                    idx += 1
+                # Expand nested groups and capture clickable parents + leaf items in tree order
+                top_nodes = root_det.locator(":scope > .tree-children > .nav-item, :scope > .tree-children > details.tree-group")
+                for t_i in range(top_nodes.count()):
+                    tnode = top_nodes.nth(t_i)
+                    tag = tnode.evaluate("el => el.tagName.toLowerCase()")
+                    if tag == "details":
+                        tsum = tnode.locator(":scope > summary")
+                        tsum.click(position={"x": 10, "y": 12})
+                        page.wait_for_timeout(150)
+                        slink = tsum.locator(".summary-link")
+                        if slink.count() > 0:
+                            rname = slink.inner_text().strip()
+                            slink.click()
+                            page.wait_for_timeout(900)
+                            try:
+                                rf = page.frame_locator("#report-frame")
+                                if rf.locator("#chart0").count() > 0:
+                                    rf.locator("#chart0 svg").first.wait_for(state="visible", timeout=5000)
+                                    page.wait_for_timeout(250)
+                            except Exception:
+                                pass
+                            snap(f"{idx:02d}-report-{_slug(rname)}.png", f"{root_label}: {rname}")
+                            idx += 1
+                        ch_items = tnode.locator(".nav-item")
+                        for c_i in range(ch_items.count()):
+                            cit = ch_items.nth(c_i)
+                            cname = cit.inner_text().strip()
+                            cit.click()
+                            page.wait_for_timeout(900)
+                            try:
+                                rf = page.frame_locator("#report-frame")
+                                if rf.locator("#chart0").count() > 0:
+                                    rf.locator("#chart0 svg").first.wait_for(state="visible", timeout=5000)
+                                    page.wait_for_timeout(250)
+                            except Exception:
+                                pass
+                            snap(f"{idx:02d}-report-{_slug(cname)}.png", f"{root_label}: {cname}")
+                            idx += 1
+                    else:
+                        rname = tnode.inner_text().strip()
+                        tnode.click()
+                        page.wait_for_timeout(900)
+                        try:
+                            rf = page.frame_locator("#report-frame")
+                            if rf.locator("#chart0").count() > 0:
+                                rf.locator("#chart0 svg").first.wait_for(state="visible", timeout=5000)
+                                page.wait_for_timeout(250)
+                        except Exception:
+                            pass
+                        snap(f"{idx:02d}-report-{_slug(rname)}.png", f"{root_label}: {rname}")
+                        idx += 1
 
             browser.close()
     finally:

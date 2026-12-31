@@ -86,19 +86,40 @@ def _add_months(d: date, months: int) -> date:
     return date(year, month, min(d.day, calendar.monthrange(year, month)[1]))
 
 
+_ACCOUNT_TYPE_LABELS = {
+    "checking": "Bank Accounts",
+    "credit card": "Credit Card Accounts",
+    "cash": "Cash Accounts",
+    "loan": "Loan Accounts",
+    "term": "Term Accounts",
+    "investment": "Stock Portfolios",
+    "shares": "Share Accounts",
+    "asset": "Assets",
+}
+
+
 def _resolve_accounts(
     conn,
     account_filter: Optional[str],
     include_investment: bool = False,
     include_closed: bool = False,
 ) -> Tuple[List[int], str]:
-    """Resolve account filter ('all', 'open', 'favorites', or account_id) -> (account_ids, label)."""
+    """Resolve account filter ('all', 'open', 'favorites', 'type:<ACCOUNTTYPE>', or account_id) -> (account_ids, label)."""
     cur = conn.cursor()
     if not _table_exists(cur, "ACCOUNTLIST_V1"):
         return [], "All Accounts"
 
     inv_clause = "" if include_investment else " AND ACCOUNTTYPE != 'Investment'"
     mode = (account_filter or "all").strip().lower()
+    if mode.startswith("type:"):
+        raw_type = (account_filter or "").strip()[5:].strip()
+        type_key = raw_type.lower()
+        cur.execute(
+            "SELECT ACCOUNTID FROM ACCOUNTLIST_V1 WHERE LOWER(ACCOUNTTYPE) = ? AND STATUS != 'Closed'",
+            (type_key,),
+        )
+        label = _ACCOUNT_TYPE_LABELS.get(type_key, raw_type or "Accounts")
+        return [int(r["ACCOUNTID"]) for r in cur.fetchall()], label
     if mode == "favorites":
         cur.execute(f"SELECT ACCOUNTID FROM ACCOUNTLIST_V1 WHERE STATUS = 'Open'{inv_clause} AND UPPER(FAVORITEACCT) = 'TRUE'")
         return [int(r["ACCOUNTID"]) for r in cur.fetchall()], "Favorite Accounts"
@@ -1696,41 +1717,505 @@ def _summary_of_accounts(
     )
 
 
-def _budget_report(conn, title: str, show_chart: bool, settings: Dict[str, Any]) -> str:
+_BUDGET_MONTHLY_FACTORS: Dict[str, float] = {
+    "none": 0.0,
+    "weekly": 52.0 / 12.0,
+    "bi-weekly": 26.0 / 12.0,
+    "fortnightly": 26.0 / 12.0,
+    "monthly": 1.0,
+    "bi-monthly": 0.5,
+    "quarterly": 1.0 / 3.0,
+    "half-yearly": 1.0 / 6.0,
+    "yearly": 1.0 / 12.0,
+    "annually": 1.0 / 12.0,
+    "daily": 365.0 / 12.0,
+    "four months": 0.25,
+    "four weeks": 13.0 / 12.0,
+}
+
+
+def _resolve_budget_year(
+    cur,
+    budget_id: Optional[int],
+    years_only: bool,
+) -> Optional[Tuple[int, str, date, date, bool]]:
+    """Resolve selected BUDGETYEAR_V1 row -> (id, name, start_date, end_date, is_monthly_budget)."""
+    if not _table_exists(cur, "BUDGETYEAR_V1"):
+        return None
+    cur.execute("SELECT BUDGETYEARID, BUDGETYEARNAME FROM BUDGETYEAR_V1 ORDER BY BUDGETYEARNAME ASC")
+    rows = cur.fetchall()
+    candidates = [
+        (int(r["BUDGETYEARID"]), str(r["BUDGETYEARNAME"] or "").strip())
+        for r in rows
+        if (not years_only or len(str(r["BUDGETYEARNAME"] or "").strip()) == 4)
+    ]
+    if not candidates:
+        return None
+
+    chosen = candidates[0]
+    if budget_id is not None:
+        for bid, bname in candidates:
+            if bid == budget_id:
+                chosen = (bid, bname)
+                break
+
+    bid, bname = chosen
+    is_monthly = "-" in bname and len(bname) >= 7
+    if is_monthly:
+        try:
+            yr, mo = [int(x) for x in bname.split("-", 1)]
+            last_day = calendar.monthrange(yr, mo)[1]
+            return bid, bname, date(yr, mo, 1), date(yr, mo, last_day), True
+        except ValueError:
+            pass
+    try:
+        yr = int(bname[:4])
+    except ValueError:
+        yr = date.today().year
+    return bid, bname, date(yr, 1, 1), date(yr, 12, 31), False
+
+
+def _budget_performance_report(
+    conn,
+    account_filter: Optional[str],
+    budget_id: Optional[int],
+    settings: Dict[str, Any],
+) -> str:
+    """Render MMEX BudgetPerformance (budgetingperf.cpp): 12-month Est./Act. + Total & % grid."""
     cur = conn.cursor()
     base_cur = settings["base_currency"]
-    if not _table_exists(cur, "BUDGETTABLE_V1"):
-        return render_report_document(title, "", "<div class='shadow'><p>No budget entries configured.</p></div>", settings, show_chart=False)
+    date_fmt = settings.get("date_format", "%Y-%m-%d")
+    resolved = _resolve_budget_year(cur, budget_id, years_only=True)
+    if not resolved or not _table_exists(cur, "BUDGETTABLE_V1"):
+        return render_report_document(
+            "Budget Performance",
+            "",
+            "<div class='shadow'><p>No budget entries configured.</p></div>",
+            settings,
+            show_chart=False,
+        )
+
+    bid, bname, year_begin, year_end, _ = resolved
+    fy = settings.get("financial_year") or {"month": 1, "day": 1}
+    start_m = int(fy.get("month") or 1)
+    start_d = int(fy.get("day") or 1)
+    use_fy = bool(settings.get("infotable", {}).get("BUDGET_FINANCIAL_YEARS", "").upper() in ("1", "TRUE"))
+    if use_fy and (start_m != 1 or start_d != 1):
+        try:
+            yr = int(bname[:4])
+            year_begin = date(yr, start_m, min(start_d, calendar.monthrange(yr, start_m)[1]))
+            year_end = _add_months(year_begin, 12) - timedelta(days=1)
+        except ValueError:
+            pass
+
+    month_starts = [_add_months(year_begin, i) for i in range(12)]
+    month_labels = [ms.strftime("%b") for ms in month_starts]
+
+    # Budget entries for this BUDGETYEARID
     cur.execute(
-        """
-        SELECT COALESCE(b.CATEGID, -1) AS CATEGID, COALESCE(c.CATEGNAME, 'Uncategorized') AS CATEGORY, ROUND(SUM(b.AMOUNT), 2) AS BUDGET
-        FROM BUDGETTABLE_V1 b
-        LEFT JOIN CATEGORY_V1 c ON b.CATEGID = c.CATEGID
-        GROUP BY b.CATEGID
-        ORDER BY CATEGORY
-        """
+        "SELECT CATEGID, PERIOD, AMOUNT FROM BUDGETTABLE_V1 WHERE BUDGETYEARID = ?",
+        (bid,),
     )
-    rows = cur.fetchall()
-    trs = []
-    for r in rows:
+    est_by_cat: Dict[int, float] = defaultdict(float)
+    for r in cur.fetchall():
         cid = int(r["CATEGID"]) if r["CATEGID"] is not None else -1
-        cname = str(r["CATEGORY"])
+        period_str = str(r["PERIOD"] or "None").strip().lower()
+        amt = float(r["AMOUNT"] or 0.0)
+        est_by_cat[cid] += amt * _BUDGET_MONTHLY_FACTORS.get(period_str, 0.0)
+
+    # Actual transactions in [year_begin, year_end]
+    account_ids, acct_label = _resolve_accounts(conn, account_filter, include_investment=True)
+    cat_fullnames = _load_category_fullnames(conn)
+    act_by_cat_month: Dict[int, List[float]] = defaultdict(lambda: [0.0] * 12)
+
+    if account_ids and _table_exists(cur, "CHECKINGACCOUNT_V1"):
+        acct_set = set(account_ids)
+        rate_resolver = _CurrencyRateResolver(conn, settings)
+        cur.execute("SELECT ACCOUNTID, CURRENCYID FROM ACCOUNTLIST_V1")
+        acct_cur_map = {int(r["ACCOUNTID"]): int(r["CURRENCYID"] or -1) for r in cur.fetchall()}
+
+        splits_by_trx: Dict[int, List[Tuple[int, float]]] = defaultdict(list)
+        if _table_exists(cur, "SPLITTRANSACTIONS_V1"):
+            cur.execute("SELECT TRANSID, CATEGID, SPLITTRANSAMOUNT FROM SPLITTRANSACTIONS_V1")
+            for sr in cur.fetchall():
+                splits_by_trx[int(sr["TRANSID"])].append(
+                    (int(sr["CATEGID"]) if sr["CATEGID"] is not None else -1, float(sr["SPLITTRANSAMOUNT"] or 0.0))
+                )
+
+        cur.execute("PRAGMA table_info(CHECKINGACCOUNT_V1)")
+        del_clause = "AND IFNULL(DELETEDTIME, '') = ''" if any(str(c[1]).upper() == "DELETEDTIME" for c in cur.fetchall()) else ""
+        cur.execute(
+            f"""
+            SELECT TRANSID, ACCOUNTID, CATEGID, TRANSCODE, TRANSAMOUNT, TRANSDATE
+            FROM CHECKINGACCOUNT_V1
+            WHERE IFNULL(STATUS, '') != 'V' {del_clause}
+              AND substr(TRANSDATE, 1, 10) >= ? AND substr(TRANSDATE, 1, 10) <= ?
+            """,
+            (year_begin.isoformat(), year_end.isoformat()),
+        )
+        for tr in cur.fetchall():
+            aid = int(tr["ACCOUNTID"])
+            if aid not in acct_set:
+                continue
+            tcode = str(tr["TRANSCODE"] or "")
+            if tcode not in ("Withdrawal", "Deposit"):
+                continue
+            tdate_str = str(tr["TRANSDATE"] or "")[:10]
+            try:
+                td = date.fromisoformat(tdate_str)
+            except ValueError:
+                continue
+            m_idx = (td.year - year_begin.year) * 12 + (td.month - year_begin.month)
+            if not (0 <= m_idx < 12):
+                continue
+            rate = rate_resolver.get_rate(acct_cur_map.get(aid, -1), tdate_str)
+            sign = -1.0 if tcode == "Withdrawal" else 1.0
+            tid = int(tr["TRANSID"])
+            sp = splits_by_trx.get(tid)
+            if sp:
+                for scid, samt in sp:
+                    act_by_cat_month[scid][m_idx] += sign * samt * rate
+            else:
+                cid = int(tr["CATEGID"]) if tr["CATEGID"] is not None else -1
+                act_by_cat_month[cid][m_idx] += sign * float(tr["TRANSAMOUNT"] or 0.0) * rate
+
+    all_cat_ids = sorted(set(est_by_cat.keys()) | set(act_by_cat_month.keys()), key=lambda c: cat_fullnames.get(c, "").lower())
+    trs: List[str] = []
+    tot_est_months = [0.0] * 12
+    tot_act_months = [0.0] * 12
+
+    for cid in all_cat_ids:
+        cname = cat_fullnames.get(cid, "Uncategorized")
+        m_est = est_by_cat.get(cid, 0.0)
+        m_acts = act_by_cat_month.get(cid, [0.0] * 12)
+        if abs(m_est) < 1e-9 and all(abs(x) < 1e-9 for x in m_acts):
+            continue
+        cells: List[str] = []
+        row_est_tot = 0.0
+        row_act_tot = 0.0
+        for i in range(12):
+            e_val = m_est
+            a_val = m_acts[i]
+            row_est_tot += e_val
+            row_act_tot += a_val
+            tot_est_months[i] += e_val
+            tot_act_months[i] += a_val
+            cells.append(
+                f"<td class='money'>{html.escape(format_currency(e_val, base_cur))}<br>{html.escape(format_currency(a_val, base_cur))}</td>"
+            )
+        pct = (row_act_tot / row_est_tot * 100.0) if abs(row_est_tot) > 1e-9 else 0.0
+        drill_url = _build_drilldown_url(
+            category_id=cid if cid > 0 else None,
+            include_subcategories=True,
+            begin_date=year_begin.isoformat(),
+            end_date=year_end.isoformat(),
+            account=account_filter,
+        )
+        cat_cell = f"<a class='drill-link' href='{html.escape(drill_url)}'>{html.escape(cname)}</a>" if cid > 0 else html.escape(cname)
+        trs.append(
+            f"<tr><td>{cat_cell}</td>{''.join(cells)}"
+            f"<td class='money'><strong>{html.escape(format_currency(row_est_tot, base_cur))}<br>{html.escape(format_currency(row_act_tot, base_cur))}</strong></td>"
+            f"<td class='money'>{pct:.1f}%</td></tr>"
+        )
+
+    grand_est = sum(tot_est_months)
+    grand_act = sum(tot_act_months)
+    grand_pct = (grand_act / grand_est * 100.0) if abs(grand_est) > 1e-9 else 0.0
+    foot_cells = "".join(
+        f"<td class='money'><strong>{html.escape(format_currency(tot_est_months[i], base_cur))}<br>{html.escape(format_currency(tot_act_months[i], base_cur))}</strong></td>"
+        for i in range(12)
+    )
+    tfoot = (
+        f"<tfoot><tr class='success'><td><strong>Total:</strong></td>{foot_cells}"
+        f"<td class='money'><strong>{html.escape(format_currency(grand_est, base_cur))}<br>{html.escape(format_currency(grand_act, base_cur))}</strong></td>"
+        f"<td class='money'><strong>{grand_pct:.1f}%</strong></td></tr></tfoot>"
+    )
+    thead_row1 = (
+        "<tr><th>Category</th>"
+        + "".join(f"<th style='text-align:center;'>{html.escape(m)}</th>" for m in month_labels)
+        + "<th colspan='2' style='text-align:center;'>Total</th></tr>"
+    )
+    thead_row2 = (
+        "<tr><th></th>"
+        + "".join("<th style='text-align:right;font-size:11px;'>Est.<br>Act.</th>" for _ in range(12))
+        + "<th style='text-align:right;font-size:11px;'>Est.<br>Act.</th><th style='text-align:right;font-size:11px;'>%</th></tr>"
+    )
+    table_html = (
+        f"<div class='shadow'><table class='report-table'>"
+        f"<thead>{thead_row1}{thead_row2}</thead><tbody>{''.join(trs)}</tbody>{tfoot}"
+        f"</table></div>"
+    )
+    return render_report_document(
+        f"Budget Performance for {bname}",
+        f"Accounts: {acct_label}",
+        table_html,
+        settings,
+        show_chart=False,
+        date_heading=format_date_heading(year_begin.isoformat(), year_end.isoformat(), date_fmt),
+    )
+
+
+def _budget_category_summary_report(
+    conn,
+    budget_id: Optional[int],
+    show_chart: bool,
+    settings: Dict[str, Any],
+) -> str:
+    """Render MMEX BudgetCategorySummary (budgetcategorysummary.cpp): Estimated vs Actual + BARLINE/BAR chart."""
+    cur = conn.cursor()
+    base_cur = settings["base_currency"]
+    date_fmt = settings.get("date_format", "%Y-%m-%d")
+    resolved = _resolve_budget_year(cur, budget_id, years_only=False)
+    if not resolved or not _table_exists(cur, "BUDGETTABLE_V1"):
+        return render_report_document(
+            "Budget Category Summary",
+            "",
+            "<div class='shadow'><p>No budget entries configured.</p></div>",
+            settings,
+            show_chart=False,
+        )
+
+    bid, bname, p_begin, p_end, is_monthly = resolved
+    months_count = 1.0 if is_monthly else 12.0
+
+    cur.execute(
+        "SELECT CATEGID, PERIOD, AMOUNT FROM BUDGETTABLE_V1 WHERE BUDGETYEARID = ?",
+        (bid,),
+    )
+    est_by_cat: Dict[int, float] = defaultdict(float)
+    for r in cur.fetchall():
+        cid = int(r["CATEGID"]) if r["CATEGID"] is not None else -1
+        period_str = str(r["PERIOD"] or "None").strip().lower()
+        amt = float(r["AMOUNT"] or 0.0)
+        est_by_cat[cid] += amt * _BUDGET_MONTHLY_FACTORS.get(period_str, 0.0) * months_count
+
+    cat_fullnames = _load_category_fullnames(conn)
+    act_by_cat: Dict[int, float] = defaultdict(float)
+    if _table_exists(cur, "CHECKINGACCOUNT_V1"):
+        rate_resolver = _CurrencyRateResolver(conn, settings)
+        cur.execute("SELECT ACCOUNTID, CURRENCYID FROM ACCOUNTLIST_V1")
+        acct_cur_map = {int(r["ACCOUNTID"]): int(r["CURRENCYID"] or -1) for r in cur.fetchall()}
+
+        splits_by_trx: Dict[int, List[Tuple[int, float]]] = defaultdict(list)
+        if _table_exists(cur, "SPLITTRANSACTIONS_V1"):
+            cur.execute("SELECT TRANSID, CATEGID, SPLITTRANSAMOUNT FROM SPLITTRANSACTIONS_V1")
+            for sr in cur.fetchall():
+                splits_by_trx[int(sr["TRANSID"])].append(
+                    (int(sr["CATEGID"]) if sr["CATEGID"] is not None else -1, float(sr["SPLITTRANSAMOUNT"] or 0.0))
+                )
+
+        cur.execute("PRAGMA table_info(CHECKINGACCOUNT_V1)")
+        del_clause = "AND IFNULL(DELETEDTIME, '') = ''" if any(str(c[1]).upper() == "DELETEDTIME" for c in cur.fetchall()) else ""
+        cur.execute(
+            f"""
+            SELECT TRANSID, ACCOUNTID, CATEGID, TRANSCODE, TRANSAMOUNT, TRANSDATE
+            FROM CHECKINGACCOUNT_V1
+            WHERE IFNULL(STATUS, '') != 'V' {del_clause}
+              AND substr(TRANSDATE, 1, 10) >= ? AND substr(TRANSDATE, 1, 10) <= ?
+            """,
+            (p_begin.isoformat(), p_end.isoformat()),
+        )
+        for tr in cur.fetchall():
+            tcode = str(tr["TRANSCODE"] or "")
+            if tcode not in ("Withdrawal", "Deposit"):
+                continue
+            aid = int(tr["ACCOUNTID"])
+            tdate_str = str(tr["TRANSDATE"] or "")[:10]
+            rate = rate_resolver.get_rate(acct_cur_map.get(aid, -1), tdate_str)
+            sign = -1.0 if tcode == "Withdrawal" else 1.0
+            tid = int(tr["TRANSID"])
+            sp = splits_by_trx.get(tid)
+            if sp:
+                for scid, samt in sp:
+                    act_by_cat[scid] += sign * samt * rate
+            else:
+                cid = int(tr["CATEGID"]) if tr["CATEGID"] is not None else -1
+                act_by_cat[cid] += sign * float(tr["TRANSAMOUNT"] or 0.0) * rate
+
+    all_cat_ids = sorted(set(est_by_cat.keys()) | set(act_by_cat.keys()), key=lambda c: cat_fullnames.get(c, "").lower())
+    trs: List[str] = []
+    labels: List[str] = []
+    est_vals: List[float] = []
+    act_vals: List[float] = []
+    tot_est = 0.0
+    tot_act = 0.0
+
+    for cid in all_cat_ids:
+        est = est_by_cat.get(cid, 0.0)
+        act = act_by_cat.get(cid, 0.0)
+        if abs(est) < 1e-9 and abs(act) < 1e-9:
+            continue
+        cname = cat_fullnames.get(cid, "Uncategorized")
+        tot_est += est
+        tot_act += act
+        labels.append(cname)
+        est_vals.append(round(est, 2))
+        act_vals.append(round(act, 2))
         if cid > 0:
-            b_url = _build_drilldown_url(category_id=cid, include_subcategories=True)
+            b_url = _build_drilldown_url(
+                category_id=cid,
+                include_subcategories=True,
+                begin_date=p_begin.isoformat(),
+                end_date=p_end.isoformat(),
+            )
             c_cell = f"<a class='drill-link' href='{html.escape(b_url)}'>{html.escape(cname)}</a>"
         else:
             c_cell = html.escape(cname)
-        trs.append(
-            f"<tr><td>{c_cell}</td>{money_cell(float(r['BUDGET'] or 0), base_cur)}</tr>"
+        trs.append(f"<tr><td>{c_cell}</td>{money_cell(est, base_cur)}{money_cell(act, base_cur)}</tr>")
+
+    if len(labels) > 1:
+        chart_cfg = build_mmex_chart(
+            "BARLINE",
+            [
+                {"name": "Actual", "type": "line", "data": act_vals},
+                {"name": "Estimated", "type": "column", "data": est_vals},
+            ],
+            labels=labels,
+            currency=base_cur,
         )
-    chart_cfg = build_mmex_chart(
-        "BAR",
-        [{"name": "Budget", "data": [round(float(r["BUDGET"] or 0), 2) for r in rows]}],
-        labels=[str(r["CATEGORY"]) for r in rows],
-        currency=base_cur,
+    else:
+        chart_cfg = build_mmex_chart(
+            "BAR",
+            [
+                {"name": "Actual", "data": act_vals},
+                {"name": "Estimated", "data": est_vals},
+            ],
+            labels=labels,
+            currency=base_cur,
+        )
+
+    tfoot = (
+        f"<tfoot><tr class='success'><td><strong>Total:</strong></td>"
+        f"{money_cell(tot_est, base_cur, bold=True)}{money_cell(tot_act, base_cur, bold=True)}</tr></tfoot>"
     )
-    body = render_table(["Category", "Budget"], "".join(trs))
-    return render_report_document(title, "", body, settings, chart_cfg, show_chart)
+    body = render_table(["Category", "Estimated", "Actual"], "".join(trs), footer_html=tfoot, right_cols={"Estimated", "Actual"})
+    return render_report_document(
+        f"Budget Category Summary for {bname}<br>(Estimated vs. Actual)",
+        "",
+        body,
+        settings,
+        chart_cfg,
+        show_chart=show_chart,
+        date_heading=format_date_heading(p_begin.isoformat(), p_end.isoformat(), date_fmt),
+    )
+
+
+def _stocks_performance_chart(
+    conn,
+    begin_date: Optional[str],
+    end_date: Optional[str],
+    stock_name: Optional[str],
+    settings: Dict[str, Any],
+) -> str:
+    """Render MMEX mmReportChartStocks (StocksReport.cpp:265-351): LINE_DATETIME price chart, no table."""
+    cur = conn.cursor()
+    base_cur = settings["base_currency"]
+    date_fmt = settings.get("date_format", "%Y-%m-%d")
+    start_day = int(settings.get("reporting_first_day", 1) or 1)
+    ignore_future = bool(settings.get("ignore_future_transactions", False))
+
+    date_heading = ""
+    if begin_date and end_date and re.fullmatch(r"\d{4}-\d{2}-\d{2}", begin_date) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", end_date):
+        try:
+            b_dt = date.fromisoformat(begin_date)
+            e_dt = date.fromisoformat(end_date)
+            if (e_dt - b_dt).days <= 366:
+                date_heading = format_date_heading(begin_date, end_date, date_fmt)
+        except ValueError:
+            pass
+
+    if not _table_exists(cur, "STOCK_V1") or not _table_exists(cur, "ACCOUNTLIST_V1"):
+        return render_report_document(
+            "Stocks Performance Charts",
+            "",
+            "<div class='shadow'><p>No stock holdings found.</p></div>",
+            settings,
+            show_chart=False,
+            date_heading=date_heading,
+            start_day=start_day,
+            ignore_future=ignore_future,
+        )
+
+    cur.execute(
+        """
+        SELECT s.STOCKNAME, s.SYMBOL, a.ACCOUNTNAME
+        FROM STOCK_V1 s
+        JOIN ACCOUNTLIST_V1 a ON a.ACCOUNTID = s.HELDAT
+        WHERE a.ACCOUNTTYPE = 'Investment' AND a.STATUS != 'Closed'
+        ORDER BY s.STOCKNAME COLLATE NOCASE, s.STOCKID ASC
+        """
+    )
+    stocks = cur.fetchall()
+    if not stocks:
+        return render_report_document(
+            "Stocks Performance Charts",
+            "",
+            "<div class='shadow'><p>No stock holdings found.</p></div>",
+            settings,
+            show_chart=False,
+            date_heading=date_heading,
+            start_day=start_day,
+            ignore_future=ignore_future,
+        )
+
+    selected = stocks[0]
+    if stock_name:
+        target_q = stock_name.strip().lower()
+        for row in stocks:
+            if str(row["STOCKNAME"] or "").strip().lower() == target_q:
+                selected = row
+                break
+
+    sym = str(selected["SYMBOL"] or "")
+    sname = str(selected["STOCKNAME"] or "")
+    aname = str(selected["ACCOUNTNAME"] or "")
+
+    labels: List[str] = []
+    values: List[float] = []
+    if _table_exists(cur, "STOCKHISTORY_V1") and sym:
+        clauses = ["SYMBOL = ?"]
+        params: List[Any] = [sym]
+        if begin_date and re.fullmatch(r"\d{4}-\d{2}-\d{2}", begin_date):
+            clauses.append("substr(DATE, 1, 10) >= ?")
+            params.append(begin_date)
+        if end_date and re.fullmatch(r"\d{4}-\d{2}-\d{2}", end_date):
+            clauses.append("substr(DATE, 1, 10) <= ?")
+            params.append(end_date)
+        cur.execute(
+            f"SELECT substr(DATE, 1, 10) AS D, VALUE FROM STOCKHISTORY_V1 WHERE {' AND '.join(clauses)} ORDER BY D ASC",
+            params,
+        )
+        hist = cur.fetchall()
+        freq = (len(hist) // 366) if len(hist) > 366 else 1
+        for idx, hr in enumerate(hist):
+            if idx % freq == 0:
+                labels.append(str(hr["D"] or ""))
+                values.append(float(hr["VALUE"] or 0.0))
+
+    chart_cfg = None
+    body_html = ""
+    if values:
+        chart_cfg = build_mmex_chart(
+            "LINE_DATETIME",
+            [{"name": sym, "data": values}],
+            labels=labels,
+            currency=base_cur,
+        )
+        body_html = f"<h1>{html.escape(sym)} / {html.escape(sname)} - ({html.escape(aname)})</h1>"
+    else:
+        body_html = f"<h1>{html.escape(sym)} / {html.escape(sname)} - ({html.escape(aname)})</h1><div class='shadow'><p>No price history available for {html.escape(sym)}.</p></div>"
+
+    return render_report_document(
+        "Stocks Performance Charts",
+        "",
+        body_html,
+        settings,
+        chart_config=chart_cfg,
+        show_chart=bool(chart_cfg),
+        date_heading=date_heading,
+        start_day=start_day,
+        ignore_future=ignore_future,
+    )
 
 
 def _stocks_report(conn, title: str, settings: Dict[str, Any]) -> str:
@@ -1881,24 +2366,24 @@ def _stocks_report(conn, title: str, settings: Dict[str, Any]) -> str:
 
 
 NATIVE_REPORT_HANDLERS = {
-    "cash-flow-daily": lambda conn, b, e, a, fm, ch, s, ms, vm: _flow_report(conn, "daily", a, fm, ch, s),
-    "cash-flow-monthly": lambda conn, b, e, a, fm, ch, s, ms, vm: _flow_report(conn, "monthly", a, fm, ch, s),
-    "cash-flow-transactions": lambda conn, b, e, a, fm, ch, s, ms, vm: _flow_report(conn, "transactions", a, fm, ch, s),
-    "categories-monthly": lambda conn, b, e, a, fm, ch, s, ms, vm: _categories_report(conn, "monthly", a, b, e, ch, s, ms),
-    "categories-summary": lambda conn, b, e, a, fm, ch, s, ms, vm: _categories_report(conn, "summary", a, b, e, ch, s),
-    "categories-goes": lambda conn, b, e, a, fm, ch, s, ms, vm: _categories_report(conn, "goes", a, b, e, ch, s),
-    "categories-comes": lambda conn, b, e, a, fm, ch, s, ms, vm: _categories_report(conn, "comes", a, b, e, ch, s),
-    "forecast": lambda conn, b, e, a, fm, ch, s, ms, vm: _forecast_report(conn, b, e, s),
-    "income-vs-expenses": lambda conn, b, e, a, fm, ch, s, ms, vm: _income_vs_expenses(conn, False, a, b, e, ch, s),
-    "income-vs-expenses-monthly": lambda conn, b, e, a, fm, ch, s, ms, vm: _income_vs_expenses(conn, True, a, b, e, ch, s),
-    "my-usage": lambda conn, b, e, a, fm, ch, s, ms, vm: _my_usage(conn, b, e, ch, s),
-    "payees": lambda conn, b, e, a, fm, ch, s, ms, vm: _payees_report(conn, b, e, ch, s),
-    "summary-accounts-monthly": lambda conn, b, e, a, fm, ch, s, ms, vm: _summary_of_accounts(conn, "Monthly", a, b, e, ch, s, vm),
-    "summary-accounts-yearly": lambda conn, b, e, a, fm, ch, s, ms, vm: _summary_of_accounts(conn, "Yearly", a, b, e, ch, s, vm),
-    "budget-performance": lambda conn, b, e, a, fm, ch, s, ms, vm: _budget_report(conn, "Budget Performance", False, s),
-    "budget-category-summary": lambda conn, b, e, a, fm, ch, s, ms, vm: _budget_report(conn, "Budget Category Summary", ch, s),
-    "stocks-report": lambda conn, b, e, a, fm, ch, s, ms, vm: _stocks_report(conn, "Stocks Report", s),
-    "stocks-summary": lambda conn, b, e, a, fm, ch, s, ms, vm: _stocks_report(conn, "Summary of Stocks", s),
+    "cash-flow-daily": lambda conn, b, e, a, fm, ch, s, ms, vm, sn, bid: _flow_report(conn, "daily", a, fm, ch, s),
+    "cash-flow-monthly": lambda conn, b, e, a, fm, ch, s, ms, vm, sn, bid: _flow_report(conn, "monthly", a, fm, ch, s),
+    "cash-flow-transactions": lambda conn, b, e, a, fm, ch, s, ms, vm, sn, bid: _flow_report(conn, "transactions", a, fm, ch, s),
+    "categories-monthly": lambda conn, b, e, a, fm, ch, s, ms, vm, sn, bid: _categories_report(conn, "monthly", a, b, e, ch, s, ms),
+    "categories-summary": lambda conn, b, e, a, fm, ch, s, ms, vm, sn, bid: _categories_report(conn, "summary", a, b, e, ch, s),
+    "categories-goes": lambda conn, b, e, a, fm, ch, s, ms, vm, sn, bid: _categories_report(conn, "goes", a, b, e, ch, s),
+    "categories-comes": lambda conn, b, e, a, fm, ch, s, ms, vm, sn, bid: _categories_report(conn, "comes", a, b, e, ch, s),
+    "forecast": lambda conn, b, e, a, fm, ch, s, ms, vm, sn, bid: _forecast_report(conn, b, e, s),
+    "income-vs-expenses": lambda conn, b, e, a, fm, ch, s, ms, vm, sn, bid: _income_vs_expenses(conn, False, a, b, e, ch, s),
+    "income-vs-expenses-monthly": lambda conn, b, e, a, fm, ch, s, ms, vm, sn, bid: _income_vs_expenses(conn, True, a, b, e, ch, s),
+    "my-usage": lambda conn, b, e, a, fm, ch, s, ms, vm, sn, bid: _my_usage(conn, b, e, ch, s),
+    "payees": lambda conn, b, e, a, fm, ch, s, ms, vm, sn, bid: _payees_report(conn, b, e, ch, s),
+    "summary-accounts-monthly": lambda conn, b, e, a, fm, ch, s, ms, vm, sn, bid: _summary_of_accounts(conn, "Monthly", a, b, e, ch, s, vm),
+    "summary-accounts-yearly": lambda conn, b, e, a, fm, ch, s, ms, vm, sn, bid: _summary_of_accounts(conn, "Yearly", a, b, e, ch, s, vm),
+    "budget-performance": lambda conn, b, e, a, fm, ch, s, ms, vm, sn, bid: _budget_performance_report(conn, a, bid, s),
+    "budget-category-summary": lambda conn, b, e, a, fm, ch, s, ms, vm, sn, bid: _budget_category_summary_report(conn, bid, ch, s),
+    "stocks-report": lambda conn, b, e, a, fm, ch, s, ms, vm, sn, bid: _stocks_performance_chart(conn, b, e, sn, s),
+    "stocks-summary": lambda conn, b, e, a, fm, ch, s, ms, vm, sn, bid: _stocks_report(conn, "Summary of Stocks", s),
 }
 
 
@@ -1929,7 +2414,7 @@ def build_visible_native_tree(
     info = infotable or {}
 
     flow_default_months = {
-        "cash-flow-daily": 6,
+        "cash-flow-daily": 12,
         "cash-flow-monthly": 120,
         "cash-flow-transactions": 24,
     }
@@ -1973,23 +2458,36 @@ def build_visible_native_tree(
     return visible
 
 
+_FLOW_DEFAULT_MONTHS = {
+    "cash-flow-daily": 12,
+    "cash-flow-monthly": 120,
+    "cash-flow-transactions": 24,
+}
+
+
 def render_native_report(
     conn,
     report_id: str,
     begin_date: Optional[str] = None,
     end_date: Optional[str] = None,
     account: Optional[str] = None,
-    forward_months: int = 12,
+    forward_months: Optional[int] = None,
     chart: Optional[str] = None,
     month_shift: int = 0,
     view_mode: Optional[str] = None,
+    stock_name: Optional[str] = None,
+    budget_id: Optional[int] = None,
 ) -> Optional[str]:
     handler = NATIVE_REPORT_HANDLERS.get(report_id)
     if handler is None:
         return None
     settings = load_db_settings(conn)
-    show_chart = (chart or "show").strip().lower() != "hide"
-    return handler(conn, begin_date, end_date, account, forward_months, show_chart, settings, month_shift, view_mode)
+    fm = forward_months if forward_months is not None else _FLOW_DEFAULT_MONTHS.get(report_id, 24)
+    if chart is None:
+        show_chart = report_id not in ("categories-summary", "budget-category-summary")
+    else:
+        show_chart = chart.strip().lower() != "hide"
+    return handler(conn, begin_date, end_date, account, fm, show_chart, settings, month_shift, view_mode, stock_name, budget_id)
 
 
 def _collect_category_subtree(conn, root_cat_id: int) -> set:

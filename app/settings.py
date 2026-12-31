@@ -377,12 +377,26 @@ def load_db_settings(conn) -> Dict[str, Any]:
     }
 
 
+_DEFAULT_FORWARD_MONTHS_BY_REPORT_ID: Dict[int, int] = {
+    12: 120,  # MonthlyCashFlow
+    13: 12,   # DailyCashFlow
+    14: 24,   # TransactionsCashFlow
+}
+_DEFAULT_CHART_HIDDEN_REPORT_IDS = {6, 11}  # Categories Summary (6), Budget Category Summary (11)
+
+
 def extract_saved_report_defaults(infotable: Dict[str, str], report_id: Optional[int]) -> Dict[str, Any]:
     """Read MMEX per-report saved filter (REPORT_FILTER_DEDICATED_<id>/ALL) & settings (REPORT_<id>)."""
-    if not infotable:
-        return {}
-    info_upper = {k.upper(): v for k, v in infotable.items()}
+    info_upper = {k.upper(): v for k, v in (infotable or {}).items()}
     result: Dict[str, Any] = {}
+
+    if report_id in _DEFAULT_FORWARD_MONTHS_BY_REPORT_ID:
+        result["forward_months"] = _DEFAULT_FORWARD_MONTHS_BY_REPORT_ID[report_id]
+    if report_id in _DEFAULT_CHART_HIDDEN_REPORT_IDS:
+        result["chart"] = "hide"
+
+    if not info_upper:
+        return result
 
     raw_filter = None
     if report_id is not None:
@@ -408,6 +422,9 @@ def extract_saved_report_defaults(infotable: Dict[str, str], report_id: Optional
                     if fdate:
                         result["filter_mode"] = "range"
                         result["filter_date"] = fdate
+                sidx = doc.get("FILTER_STOCK_NAME_IDX")
+                if isinstance(sidx, int) and sidx >= 0:
+                    result["stock_idx"] = sidx
         except (json.JSONDecodeError, TypeError):
             pass
 
@@ -423,6 +440,18 @@ def extract_saved_report_defaults(infotable: Dict[str, str], report_id: Optional
                     ch = rdoc.get("CHART")
                     if ch in (0, 1):
                         result["chart"] = "hide" if ch == 1 else "show"
+                    gs = rdoc.get("GENERIC_SELECTION")
+                    if gs in (0, 1):
+                        result["view_mode"] = "accounts" if gs == 1 else "account_types"
+                    sn = rdoc.get("STOCK_NAMES")
+                    if isinstance(sn, str) and sn.strip():
+                        result["stock_name"] = sn.strip()
+                    ssel = rdoc.get("STOCK_SEL")
+                    if isinstance(ssel, int) and ssel >= 0 and "stock_idx" not in result:
+                        result["stock_idx"] = ssel
+                    rp = rdoc.get("REPORTPERIOD")
+                    if report_id in (10, 11) and isinstance(rp, int) and rp > 0:
+                        result["budget_id"] = rp
             except (json.JSONDecodeError, TypeError):
                 pass
 
