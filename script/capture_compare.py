@@ -132,9 +132,10 @@ def build_desktop_plan(db_path: Path, password: str, ini_path: Optional[Path], o
         children = node.get("children") or []
         if children:
             if node.get("clickable"):
-                rows.append(("capture", f"{idx:02d}-report-{_slug(node['name'])}.png", "", ""))
+                rows.append(("expand_capture", f"{idx:02d}-report-{_slug(node['name'])}.png", "", ""))
                 idx += 1
-            rows.append(("expand_skip", f"rep-grp-{_slug(node['name'])}", "", ""))
+            else:
+                rows.append(("expand_skip", f"rep-grp-{_slug(node['name'])}", "", ""))
             for ch in children:
                 rows.append(("capture", f"{idx:02d}-report-{_slug(ch['name'])}.png", "", ""))
                 idx += 1
