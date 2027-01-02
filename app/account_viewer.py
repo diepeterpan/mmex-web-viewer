@@ -8,7 +8,13 @@ from typing import Any, Dict, List, Optional, Tuple
 from app.assets import compute_asset_value_at_date, convert_asset_rate
 from app.date_ranges import load_checking_date_ranges
 from app.html_builder import format_currency
-from app.native_reports import _CurrencyRateResolver, _collect_category_subtree, _load_category_fullnames
+from app.native_reports import (
+    _CurrencyRateResolver,
+    _collect_category_subtree,
+    _load_category_fullnames,
+    is_foreign_transaction,
+    is_foreign_transfer_display,
+)
 from app.settings import (
     format_mmex_date,
     format_mmex_utc_datetime,
@@ -835,7 +841,7 @@ def get_account_transactions(
                 COALESCE(p.PAYEENAME, '') AS PAYEENAME
             FROM CHECKINGACCOUNT_V1 t
             LEFT JOIN PAYEE_V1 p ON t.PAYEEID = p.PAYEEID
-            WHERE IFNULL(t.DELETEDTIME, '') = '' AND (t.ACCOUNTID IN ({ph}) OR t.TOACCOUNTID IN ({ph}))
+            WHERE IFNULL(t.DELETEDTIME, '') = '' AND (t.ACCOUNTID IN ({ph}) OR (t.TRANSCODE = 'Transfer' AND t.TOACCOUNTID IN ({ph})))
             ORDER BY {order_sql}
             """,
             target_ids + target_ids,
@@ -944,8 +950,12 @@ def get_account_transactions(
                 payee_disp = f"< {acct_names.get(aid, '')}"
             else:
                 payee_disp = f"> {acct_names.get(toid, '')}"
+        elif is_foreign_transfer_display(tcode, toid):
+            prefix = "< " if tcode == "Deposit" else "> "
+            payee_disp = f"{prefix}{r['PAYEENAME'] or ''}"
         else:
             payee_disp = str(r["PAYEENAME"] or "")
+        status_disp = f"< {tstatus}" if is_foreign_transaction(tcode, toid) else tstatus
 
         sp_rows = splits_by_trx.get(tid)
         if sp_rows:
@@ -1022,7 +1032,8 @@ def get_account_transactions(
                 "account": acct_names.get(disp_acct_id, ""),
                 "payee_id": pid,
                 "payee": payee_disp,
-                "status": tstatus,
+                "status": status_disp,
+                "status_raw": tstatus,
                 "status_icon": _STATUS_ICONS.get(tstatus.upper(), _STATUS_ICONS[""]),
                 "category_ids": cat_ids_set,
                 "category": cat_disp,
@@ -1073,7 +1084,7 @@ def get_account_transactions(
             continue
         if end_date and re.fullmatch(r"\d{4}-\d{2}-\d{2}", end_date.strip()) and row["date_iso"] > end_date.strip():
             continue
-        if status_set is not None and row["status"].upper() not in status_set:
+        if status_set is not None and row["status_raw"].upper() not in status_set:
             continue
         if tcode_set is not None and row["trans_code"] not in tcode_set:
             continue
@@ -1195,7 +1206,7 @@ def get_account_transactions(
             fg_color = future_fg
             bg_color = alt_bg if idx % 2 else "#FFFFFF"
         else:
-            not_rec = do_special_reconciled and (not in_future) and (row["status"].upper() != "R")
+            not_rec = do_special_reconciled and (not in_future) and (row["status_raw"].upper() != "R")
             bold = not_rec
             if 1 <= cid <= 7:
                 bg_color = user_colors.get(cid, "")
@@ -1216,6 +1227,7 @@ def get_account_transactions(
                 "account": row["account"],
                 "payee": row["payee"],
                 "status": row["status"],
+                "status_raw": row["status_raw"],
                 "category": row["category"],
                 "tags": row["tags"],
                 "withdrawal": row["withdrawal"],
@@ -2090,7 +2102,7 @@ def _compute_investment_cash_balance(conn, settings: Dict[str, Any], account_id:
                 f"""
                 SELECT ACCOUNTID, TOACCOUNTID, TRANSCODE, TRANSAMOUNT, TOTRANSAMOUNT
                 FROM CHECKINGACCOUNT_V1
-                WHERE (ACCOUNTID = ? OR TOACCOUNTID = ?)
+                WHERE (ACCOUNTID = ? OR (TRANSCODE = 'Transfer' AND TOACCOUNTID = ?))
                   AND IFNULL(STATUS, '') != 'V' {del_clause}
                 """,
                 (aid, aid),

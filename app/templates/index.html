@@ -3186,7 +3186,8 @@
           const td = document.createElement('td');
           td.className = c.align === 'right' ? 'align-right' : (c.align === 'center' ? 'align-center' : '');
           if (c.key === 'icon') {
-            if (!row.status) {
+            const rawStatus = row.status_raw != null ? row.status_raw : row.status;
+            if (!rawStatus) {
               const dot = document.createElement('span');
               dot.className = 'status-bullet-empty';
               dot.title = 'Unreconciled';

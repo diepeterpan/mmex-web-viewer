@@ -4443,6 +4443,165 @@ def test_stocks_report_and_toolbar_defaults_ui_playwright(tmp_path):
             proc.kill()
 
 
+def test_foreign_as_transfer_32701_32702_parity(tmp_path, monkeypatch):
+    """Verify full MMEX v1.9.5 CHECKING_TYPE (32701 / 32702) parity across Dashboard, Native Reports, and Ledger."""
+    from datetime import date
+    from fastapi.testclient import TestClient
+    from sqlcipher3 import dbapi2 as sqlcipher
+    from app.main import SESSIONS, app
+    from script.create_sample_db import create_sample_db
+
+    db_file = tmp_path / "foreign_32702.mmb"
+    create_sample_db(str(db_file), "demo1234", force=True)
+
+    today = date.today()
+    t_iso = today.isoformat()
+    ym = t_iso[:7]
+
+    sc = sqlcipher.connect(str(db_file))
+    sc.execute("PRAGMA key = 'demo1234';")
+    sc.execute("DELETE FROM SPLITTRANSACTIONS_V1")
+    sc.execute("DELETE FROM TRANSLINK_V1")
+    sc.execute("DELETE FROM BILLSDEPOSITS_V1")
+    sc.execute("DELETE FROM CHECKINGACCOUNT_V1")
+    sc.execute("DELETE FROM STOCK_V1")
+    sc.execute("CREATE TABLE IF NOT EXISTS BUDGETYEAR_V1 (BUDGETYEARID INTEGER PRIMARY KEY, BUDGETYEARNAME TEXT)")
+    sc.execute("CREATE TABLE IF NOT EXISTS BUDGETTABLE_V1 (BUDGETENTRYID INTEGER PRIMARY KEY, BUDGETYEARID INT, CATEGID INT, PERIOD TEXT, AMOUNT NUMERIC)")
+    sc.execute("DELETE FROM BUDGETTABLE_V1")
+    sc.execute("DELETE FROM BUDGETYEAR_V1")
+    sc.execute("UPDATE ACCOUNTLIST_V1 SET INITIALBAL = 0.0, INITIALDATE = '2024-01-01'")
+    sc.execute("UPDATE ACCOUNTLIST_V1 SET INITIALBAL = 10000.0 WHERE ACCOUNTID = 1")
+    sc.execute("UPDATE ACCOUNTLIST_V1 SET INITIALBAL = 5000.0 WHERE ACCOUNTID = 10")
+    sc.execute("INSERT OR IGNORE INTO PAYEE_V1 (PAYEEID, PAYEENAME, CATEGID, ACTIVE) VALUES (101, 'Sanlam', 4, 1)")
+    sc.execute("INSERT OR IGNORE INTO PAYEE_V1 (PAYEEID, PAYEENAME, CATEGID, ACTIVE) VALUES (102, 'Glacier', 2, 1)")
+    sc.execute("INSERT INTO BUDGETYEAR_V1 (BUDGETYEARID, BUDGETYEARNAME) VALUES (1, ?)", (str(today.year),))
+    sc.execute("INSERT INTO BUDGETTABLE_V1 (BUDGETENTRYID, BUDGETYEARID, CATEGID, PERIOD, AMOUNT) VALUES (1, 1, 4, 'Monthly', -500.0)")
+
+    # 1) Normal Deposit +1000 (Salary, Acme Corp)
+    # 2) Normal Withdrawal -200 (Groceries, Fresh Market)
+    # 3) 32702 Withdrawal -3000 on Investment acct 10 (Sanlam, STATUS='F', no TRANSLINK_V1)
+    # 4) 32702 Deposit +500 on Checking acct 1 (Glacier, STATUS='', no TRANSLINK_V1)
+    # 5) 32701 Withdrawal -150 on Investment acct 10 (Fresh Market, STATUS='F')
+    # 6) -1 Withdrawal -50 with TRANSLINK_V1 row -> must NOT be excluded
+    # 7) TOACCOUNTID == ACCOUNTID Withdrawal -75 on acct 1 -> excluded by is_foreignAsTransfer
+    # 8) 32702 Withdrawal -400 with SPLITTRANSACTIONS_V1 -> excluded from Categories & Budgets
+    sc.executemany(
+        """
+        INSERT INTO CHECKINGACCOUNT_V1 (
+            TRANSID, ACCOUNTID, TOACCOUNTID, PAYEEID, TRANSCODE, TRANSAMOUNT,
+            STATUS, TRANSACTIONNUMBER, NOTES, CATEGID, TRANSDATE, FOLLOWUPID,
+            TOTRANSAMOUNT, COLOR, DELETEDTIME
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, -1, ?, 0, '')
+        """,
+        [
+            (1, 1, -1, 1, "Deposit", 1000.0, "R", "N1", "Salary", 2, t_iso, 1000.0),
+            (2, 1, -1, 3, "Withdrawal", 200.0, "R", "N2", "Food", 4, t_iso, 200.0),
+            (3, 10, 32702, 101, "Withdrawal", 3000.0, "F", "N3", "Stock transfer out", 4, t_iso, 3000.0),
+            (4, 1, 32702, 102, "Deposit", 500.0, "", "N4", "Foreign transfer in", 2, t_iso, 500.0),
+            (5, 10, 32701, 3, "Withdrawal", 150.0, "F", "N5", "Fee as expense", 4, t_iso, 150.0),
+            (6, 1, -1, 3, "Withdrawal", 50.0, "R", "N6", "Linked -1 expense", 4, t_iso, 50.0),
+            (7, 1, 1, 3, "Withdrawal", 75.0, "R", "N7", "Self toid expense", 4, t_iso, 75.0),
+            (8, 1, 32702, 101, "Withdrawal", 400.0, "R", "N8", "Split 32702", 4, t_iso, 400.0),
+        ],
+    )
+    sc.execute("INSERT INTO TRANSLINK_V1 (TRANSLINKID, CHECKINGACCOUNTID, LINKTYPE, LINKRECORDID) VALUES (1, 6, 'Asset', 1)")
+    sc.execute("INSERT INTO SPLITTRANSACTIONS_V1 (SPLITTRANSID, TRANSID, CATEGID, SPLITTRANSAMOUNT, NOTES) VALUES (1, 8, 4, 400.0, 'Split part')")
+    sc.commit()
+    sc.close()
+
+    # Expected Income = 1000.00; Expected Expenses = 200 + 150 + 50 = 400.00; Diff = 600.00
+    # Expected Checking (acct 1) balance = 10000 + 1000 - 200 + 500 - 50 - 75 - 400 = 10,775.00
+    # Expected Investment (acct 10) cash balance = 5000 - 3000 - 150 = 1,850.00
+    monkeypatch.setenv("MMB_PATH", str(db_file))
+    monkeypatch.delenv("MMEX_INI_PATH", raising=False)
+    SESSIONS.clear()
+    client = TestClient(app)
+    res = client.post("/api/login", json={"password": "demo1234"})
+    assert res.status_code == 200
+
+    # 1. Dashboard checks
+    dash_html = client.get("/api/dashboard").text
+    assert '"4": "$1,000.00"' in dash_html
+    assert '"6": "$400.00"' in dash_html
+    assert '"8": "$600.00"' in dash_html
+    assert '"Follow Up On Transactions: ": 1' in dash_html
+    assert '"Total Transactions: ": 8' in dash_html
+    assert "$10,775.00" in dash_html
+    assert "$1,850.00" in dash_html
+    assert "Sanlam" not in dash_html
+    assert "$-400.00" in dash_html or "-$400.00" in dash_html
+
+    # 2. Native Reports checks
+    inex_sum = client.get("/api/reports/native/income-vs-expenses").text
+    assert "1,000.00" in inex_sum and "400.00" in inex_sum and "600.00" in inex_sum
+
+    inex_mo = client.get("/api/reports/native/income-vs-expenses-monthly").text
+    assert ym in inex_mo and "1,000.00" in inex_mo and "600.00" in inex_mo
+
+    cat_sum = client.get("/api/reports/native/categories-summary").text
+    assert "1,000.00" in cat_sum and "-400.00" in cat_sum and "600.00" in cat_sum
+
+    cat_mo = client.get("/api/reports/native/categories-monthly").text
+    assert "1,000.00" in cat_mo and "-400.00" in cat_mo
+
+    payees_html = client.get("/api/reports/native/payees").text
+    assert "Sanlam" not in payees_html
+    assert "Glacier" not in payees_html
+    assert "1,000.00" in payees_html and "-400.00" in payees_html
+
+    forecast_html = client.get("/api/reports/native/forecast").text
+    assert "[1000.0]" in forecast_html and "[400.0]" in forecast_html
+
+    budget_cat = client.get("/api/reports/native/budget-category-summary").text
+    assert "-400.00" in budget_cat
+
+    budget_perf = client.get("/api/reports/native/budget-performance").text
+    assert "-400.00" in budget_perf
+
+    # Cash Flow starting balance excludes 32702 (+500 and -400 on acct 1 excluded, acct 10 is Investment)
+    flow_html = client.get("/api/reports/native/cash-flow-monthly").text
+    assert "10,750.00" in flow_html
+
+    # Summary of Accounts Monthly still includes 32702 in Checking (10,775.00) and Investment cash (1,850.00)
+    sa_mo = client.get("/api/reports/native/summary-accounts-monthly?view_mode=accounts").text
+    assert "10,775.00" in sa_mo
+    assert "1,850.00" in sa_mo
+
+    # Transaction Details list & single card
+    det_list = client.get("/api/reports/native/transaction-details?account=1").text
+    assert "&lt; Glacier" in det_list
+    assert "&lt; Deposit" in det_list
+    assert "&gt; Sanlam" in det_list
+    assert "&lt; Withdrawal" in det_list
+
+    det_single = client.get("/api/reports/native/transaction-details?trans_id=3").text
+    assert "&gt; Sanlam" in det_single
+    assert "&lt; Withdrawal" in det_single
+
+    # 3. Account Ledger UI cues & status filtering
+    acct1_rows = client.get("/api/accounts/1/transactions").json()["rows"]
+    row4 = next(r for r in acct1_rows if r["id"] == 4)
+    assert row4["payee"] == "< Glacier"
+    assert row4["status"] == "< "
+    assert row4["status_raw"] == ""
+    assert acct1_rows[-1]["balance"] == "10,775.00"
+
+    acct1_unrec = client.get("/api/accounts/1/transactions?status=NONE").json()["rows"]
+    assert [r["id"] for r in acct1_unrec] == [4]
+
+    acct10_rows = client.get("/api/accounts/10/transactions").json()["rows"]
+    row3 = next(r for r in acct10_rows if r["id"] == 3)
+    row5 = next(r for r in acct10_rows if r["id"] == 5)
+    assert row3["payee"] == "> Sanlam"
+    assert row3["status"] == "< F"
+    assert row3["status_raw"] == "F"
+    assert row5["payee"] == "Fresh Market"
+    assert row5["status"] == "< F"
+    assert row5["status_raw"] == "F"
+    assert acct10_rows[-1]["balance"] == "1,850.00"
+
+
+
 
 
 

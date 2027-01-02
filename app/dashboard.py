@@ -20,6 +20,7 @@ from app.native_reports import (
     _load_category_fullnames,
     _load_split_map,
     _table_exists,
+    is_foreign_as_transfer,
 )
 from app.settings import load_db_settings
 
@@ -166,29 +167,6 @@ def _load_currencies(conn) -> Dict[int, Dict[str, Any]]:
         for row in cur.fetchall():
             currencies[int(row["CURRENCYID"])] = {k: row[k] for k in row.keys()}
     return currencies
-
-
-def _load_foreign_transfer_links(conn) -> set:
-    """Return CHECKINGACCOUNTIDs linked as foreign-as-transfer in TRANSLINK_V1."""
-    cur = conn.cursor()
-    if not _table_exists(cur, "TRANSLINK_V1"):
-        return set()
-    cur.execute("SELECT CHECKINGACCOUNTID, LINKTYPE, LINKRECORDID FROM TRANSLINK_V1")
-    linked = set()
-    for r in cur.fetchall():
-        cid = r["CHECKINGACCOUNTID"]
-        if cid is not None:
-            linked.add(int(cid))
-    return linked
-
-
-def _is_foreign_as_transfer(row, foreign_links: set) -> bool:
-    tid = int(row["TRANSID"])
-    if tid not in foreign_links:
-        return False
-    to_id = row["TOACCOUNTID"]
-    acct_id = row["ACCOUNTID"]
-    return to_id == -1 or (to_id is not None and to_id == acct_id)
 
 
 def _compute_account_flows(
@@ -777,7 +755,6 @@ def _render_top7_categories_widget(
     acct_currency: Dict[int, int],
     base_currency: Dict[str, Any],
     rate_resolver: _CurrencyRateResolver,
-    foreign_links: set,
     today: date,
 ) -> str:
     """Render htmlWidgetTop7Categories (mmLast30Days: 1 Month Ago to Date) matching DashboardWidget.cpp."""
@@ -816,7 +793,7 @@ def _render_top7_categories_widget(
 
     stat: Dict[int, float] = {}
     for r in rows:
-        if _is_foreign_as_transfer(r, foreign_links):
+        if is_foreign_as_transfer(r["TRANSCODE"], r["ACCOUNTID"], r["TOACCOUNTID"]):
             continue
         tid = int(r["TRANSID"])
         aid = int(r["ACCOUNTID"])
@@ -879,7 +856,6 @@ def render_dashboard_html(conn) -> str:
     base_currency = settings.get("base_currency") or {}
     currencies = _load_currencies(conn)
     rate_resolver = _CurrencyRateResolver(conn, settings)
-    foreign_links = _load_foreign_transfer_links(conn)
 
     html_scale = int(settings.get("html_scale") or 100)
     view_mode = (settings.get("view_accounts") or "All").strip().lower()
@@ -1063,7 +1039,7 @@ def render_dashboard_html(conn) -> str:
             params_ive,
         )
         for r in cur.fetchall():
-            if _is_foreign_as_transfer(r, foreign_links):
+            if is_foreign_as_transfer(r["TRANSCODE"], r["ACCOUNTID"], r["TOACCOUNTID"]):
                 continue
             aid = int(r["ACCOUNTID"])
             if aid not in acct_currency:
@@ -1096,7 +1072,7 @@ def render_dashboard_html(conn) -> str:
     total_tx_count = 0
     for r in valid_trx_rows:
         total_tx_count += 1
-        if _is_foreign_as_transfer(r, foreign_links):
+        if is_foreign_as_transfer(r["TRANSCODE"], r["ACCOUNTID"], r["TOACCOUNTID"]):
             continue
         if str(r["STATUS"] or "").strip().upper() == "F":
             follow_up_count += 1
@@ -1108,7 +1084,7 @@ def render_dashboard_html(conn) -> str:
 
     bills_html = _render_bills_and_deposits_widget(conn, currencies, base_currency, today)
     top7_html = _render_top7_categories_widget(
-        conn, acct_currency, base_currency, rate_resolver, foreign_links, today
+        conn, acct_currency, base_currency, rate_resolver, today
     )
 
     cur_scale = _currency_precision(base_currency)

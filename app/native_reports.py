@@ -28,6 +28,32 @@ from app.html_builder import (
 from app.settings import extract_saved_report_defaults, format_mmex_date, load_db_settings
 
 
+CHECKING_AS_INCOME_EXPENSE = 32701
+CHECKING_AS_TRANSFER = 32702
+
+
+def is_foreign_transaction(trans_code: Optional[str], to_account_id: Optional[int]) -> bool:
+    """Mirror MMEX TrxModel::is_foreign(): !is_transfer() && TOACCOUNTID > 0."""
+    return (trans_code or "").strip() != "Transfer" and to_account_id is not None and int(to_account_id) > 0
+
+
+def is_foreign_as_transfer(
+    trans_code: Optional[str],
+    account_id: Optional[int],
+    to_account_id: Optional[int],
+) -> bool:
+    """Mirror MMEX TrxModel::is_foreignAsTransfer(): is_foreign() && (TOACCOUNTID == 32702 || TOACCOUNTID == ACCOUNTID)."""
+    if not is_foreign_transaction(trans_code, to_account_id):
+        return False
+    toid = int(to_account_id)  # type: ignore[arg-type]
+    return toid == CHECKING_AS_TRANSFER or (account_id is not None and toid == int(account_id))
+
+
+def is_foreign_transfer_display(trans_code: Optional[str], to_account_id: Optional[int]) -> bool:
+    """Mirror MMEX TrxModel::DataExt::is_foreign_transfer(): is_foreign() && TOACCOUNTID == 32702."""
+    return is_foreign_transaction(trans_code, to_account_id) and int(to_account_id) == CHECKING_AS_TRANSFER  # type: ignore[arg-type]
+
+
 def _table_exists(cur, table_name: str) -> bool:
     cur.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name = ?",
@@ -447,13 +473,13 @@ def _compute_flow_projection(
         tdate = str(r["TRANSDATE"] or "")[:10]
 
         in_a = aid in acct_set
-        in_b = toid in acct_set
+        in_b = (tcode == "Transfer" and toid in acct_set)
         if not in_a and not in_b:
             continue
 
         if tdate <= today_iso:
-            # For today/past balance, exclude foreign-as-transfer (toid < 0 or toid == aid)
-            if tcode == "Transfer" and (toid < 0 or toid == aid):
+            # For today/past balance, exclude foreign-as-transfer (32702 / toid == aid) and invalid/self transfers
+            if is_foreign_as_transfer(tcode, aid, toid) or (tcode == "Transfer" and (toid < 0 or toid == aid)):
                 continue
             start_balance += _true_amount(aid, toid, tcode, amt, to_amt, tdate)
             continue
@@ -509,7 +535,7 @@ def _compute_flow_projection(
             num_occ = int(r["NUMOCCURRENCES"] if r["NUMOCCURRENCES"] is not None else -1)
 
             in_a = aid in acct_set
-            in_b = toid in acct_set
+            in_b = (tcode == "Transfer" and toid in acct_set)
             if not in_a and not in_b:
                 continue
             if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", next_str):
@@ -714,7 +740,7 @@ def _categories_monthly_over_time(
 
     cur.execute(
         f"""
-        SELECT t.TRANSID, t.TRANSCODE, t.TRANSAMOUNT, t.TRANSDATE, t.CATEGID, a.CURRENCYID
+        SELECT t.TRANSID, t.ACCOUNTID, t.TOACCOUNTID, t.TRANSCODE, t.TRANSAMOUNT, t.TRANSDATE, t.CATEGID, a.CURRENCYID
         FROM CHECKINGACCOUNT_V1 t
         LEFT JOIN ACCOUNTLIST_V1 a ON t.ACCOUNTID = a.ACCOUNTID
         WHERE t.STATUS != 'V' AND IFNULL(t.DELETEDTIME, '') = '' AND t.TRANSCODE != 'Transfer'
@@ -727,6 +753,8 @@ def _categories_monthly_over_time(
     cat_id_by_name: Dict[str, int] = {}
     for r in cur.fetchall():
         tcode = str(r["TRANSCODE"] or "")
+        if is_foreign_as_transfer(tcode, r["ACCOUNTID"], r["TOACCOUNTID"]):
+            continue
         sign = 1.0 if tcode == "Deposit" else (-1.0 if tcode == "Withdrawal" else 0.0)
         if sign == 0.0:
             continue
@@ -883,7 +911,7 @@ def _categories_report(
     cur.execute(
         f"""
         SELECT
-            t.TRANSID, t.TRANSCODE, t.TRANSAMOUNT, t.TRANSDATE, t.CATEGID, a.CURRENCYID
+            t.TRANSID, t.ACCOUNTID, t.TOACCOUNTID, t.TRANSCODE, t.TRANSAMOUNT, t.TRANSDATE, t.CATEGID, a.CURRENCYID
         FROM CHECKINGACCOUNT_V1 t
         LEFT JOIN ACCOUNTLIST_V1 a ON t.ACCOUNTID = a.ACCOUNTID
         WHERE t.STATUS != 'V' AND IFNULL(t.DELETEDTIME, '') = '' AND t.TRANSCODE != 'Transfer'
@@ -895,6 +923,8 @@ def _categories_report(
     direct_by_id: Dict[int, float] = defaultdict(float)
     for r in cur.fetchall():
         tcode = str(r["TRANSCODE"] or "")
+        if is_foreign_as_transfer(tcode, r["ACCOUNTID"], r["TOACCOUNTID"]):
+            continue
         sign = 1.0 if tcode == "Deposit" else (-1.0 if tcode == "Withdrawal" else 0.0)
         if sign == 0.0:
             continue
@@ -1088,7 +1118,7 @@ def _forecast_report(conn, begin_date: Optional[str], end_date: Optional[str], s
 
     cur.execute(
         f"""
-        SELECT t.TRANSDATE, t.TRANSCODE, t.TRANSAMOUNT, a.CURRENCYID
+        SELECT t.ACCOUNTID, t.TOACCOUNTID, t.TRANSDATE, t.TRANSCODE, t.TRANSAMOUNT, a.CURRENCYID
         FROM CHECKINGACCOUNT_V1 t
         LEFT JOIN ACCOUNTLIST_V1 a ON t.ACCOUNTID = a.ACCOUNTID
         WHERE t.STATUS != 'V' AND IFNULL(t.DELETEDTIME, '') = '' AND t.TRANSCODE != 'Transfer' {d_sql}
@@ -1103,6 +1133,8 @@ def _forecast_report(conn, begin_date: Optional[str], end_date: Optional[str], s
         if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", tdate):
             continue
         tcode = str(r["TRANSCODE"] or "")
+        if is_foreign_as_transfer(tcode, r["ACCOUNTID"], r["TOACCOUNTID"]):
+            continue
         rate = rate_resolver.get_rate(int(r["CURRENCYID"] or -1), tdate)
         amt = float(r["TRANSAMOUNT"] or 0) * rate
         if tcode == "Deposit":
@@ -1154,7 +1186,7 @@ def _income_vs_expenses(
 
     cur.execute(
         f"""
-        SELECT t.TRANSDATE, t.TRANSCODE, t.TRANSAMOUNT, a.CURRENCYID
+        SELECT t.ACCOUNTID, t.TOACCOUNTID, t.TRANSDATE, t.TRANSCODE, t.TRANSAMOUNT, a.CURRENCYID
         FROM CHECKINGACCOUNT_V1 t
         LEFT JOIN ACCOUNTLIST_V1 a ON t.ACCOUNTID = a.ACCOUNTID
         WHERE t.STATUS != 'V' AND IFNULL(t.DELETEDTIME, '') = '' AND t.TRANSCODE != 'Transfer'
@@ -1163,7 +1195,10 @@ def _income_vs_expenses(
         """,
         params,
     )
-    rows = cur.fetchall()
+    rows = [
+        r for r in cur.fetchall()
+        if not is_foreign_as_transfer(str(r["TRANSCODE"] or ""), r["ACCOUNTID"], r["TOACCOUNTID"])
+    ]
     date_heading = format_date_heading(begin_date, end_date, date_fmt)
 
     if monthly:
@@ -1349,6 +1384,8 @@ def _payees_report(conn, begin_date: Optional[str], end_date: Optional[str], sho
         f"""
         SELECT
             t.TRANSID,
+            t.ACCOUNTID,
+            t.TOACCOUNTID,
             COALESCE(t.PAYEEID, -1) AS PAYEEID,
             COALESCE(p.PAYEENAME, 'Unknown') AS PAYEE,
             t.TRANSCODE,
@@ -1365,11 +1402,13 @@ def _payees_report(conn, begin_date: Optional[str], end_date: Optional[str], sho
     by_payee: Dict[str, List[float]] = {}
     payee_id_map: Dict[str, int] = {}
     for r in cur.fetchall():
+        tcode = str(r["TRANSCODE"] or "")
+        if is_foreign_as_transfer(tcode, r["ACCOUNTID"], r["TOACCOUNTID"]):
+            continue
         pname = str(r["PAYEE"])
         pid = int(r["PAYEEID"]) if r["PAYEEID"] is not None else -1
         payee_id_map.setdefault(pname, pid)
         tdate = str(r["TRANSDATE"] or "")[:10]
-        tcode = str(r["TRANSCODE"] or "")
         rate = rate_resolver.get_rate(int(r["CURRENCYID"] or -1), tdate)
         tid = int(r["TRANSID"])
         sp_rows = trx_splits.get(tid)
@@ -1846,7 +1885,7 @@ def _budget_performance_report(
         del_clause = "AND IFNULL(DELETEDTIME, '') = ''" if any(str(c[1]).upper() == "DELETEDTIME" for c in cur.fetchall()) else ""
         cur.execute(
             f"""
-            SELECT TRANSID, ACCOUNTID, CATEGID, TRANSCODE, TRANSAMOUNT, TRANSDATE
+            SELECT TRANSID, ACCOUNTID, TOACCOUNTID, CATEGID, TRANSCODE, TRANSAMOUNT, TRANSDATE
             FROM CHECKINGACCOUNT_V1
             WHERE IFNULL(STATUS, '') != 'V' {del_clause}
               AND substr(TRANSDATE, 1, 10) >= ? AND substr(TRANSDATE, 1, 10) <= ?
@@ -1859,6 +1898,8 @@ def _budget_performance_report(
                 continue
             tcode = str(tr["TRANSCODE"] or "")
             if tcode not in ("Withdrawal", "Deposit"):
+                continue
+            if is_foreign_as_transfer(tcode, aid, tr["TOACCOUNTID"]):
                 continue
             tdate_str = str(tr["TRANSDATE"] or "")[:10]
             try:
@@ -2008,7 +2049,7 @@ def _budget_category_summary_report(
         del_clause = "AND IFNULL(DELETEDTIME, '') = ''" if any(str(c[1]).upper() == "DELETEDTIME" for c in cur.fetchall()) else ""
         cur.execute(
             f"""
-            SELECT TRANSID, ACCOUNTID, CATEGID, TRANSCODE, TRANSAMOUNT, TRANSDATE
+            SELECT TRANSID, ACCOUNTID, TOACCOUNTID, CATEGID, TRANSCODE, TRANSAMOUNT, TRANSDATE
             FROM CHECKINGACCOUNT_V1
             WHERE IFNULL(STATUS, '') != 'V' {del_clause}
               AND substr(TRANSDATE, 1, 10) >= ? AND substr(TRANSDATE, 1, 10) <= ?
@@ -2020,6 +2061,8 @@ def _budget_category_summary_report(
             if tcode not in ("Withdrawal", "Deposit"):
                 continue
             aid = int(tr["ACCOUNTID"])
+            if is_foreign_as_transfer(tcode, aid, tr["TOACCOUNTID"]):
+                continue
             tdate_str = str(tr["TRANSDATE"] or "")[:10]
             rate = rate_resolver.get_rate(acct_cur_map.get(aid, -1), tdate_str)
             sign = -1.0 if tcode == "Withdrawal" else 1.0
@@ -2568,13 +2611,14 @@ def render_transaction_details(
 
         acct_url = _build_drilldown_url(account=str(aid), begin_date=begin_date, end_date=end_date)
         acct_html = f"<a class='drill-link' href='{html.escape(acct_url)}'>{html.escape(str(r['ACCOUNTNAME'] or ''))}</a>"
+        foreign_prefix = ("< " if tcode == "Deposit" else "> ") if is_foreign_transfer_display(tcode, toid) else ""
         if tcode == "Transfer" and toid > 0:
             payee_html = html.escape(f"> {r['TOACCOUNTNAME'] or ''}")
         elif pid > 0:
             p_url = _build_drilldown_url(payee_id=pid, begin_date=begin_date, end_date=end_date)
-            payee_html = f"<a class='drill-link' href='{html.escape(p_url)}'>{html.escape(str(r['PAYEENAME'] or ''))}</a>"
+            payee_html = f"<a class='drill-link' href='{html.escape(p_url)}'>{html.escape(foreign_prefix + str(r['PAYEENAME'] or ''))}</a>"
         else:
-            payee_html = html.escape(str(r["PAYEENAME"] or ""))
+            payee_html = html.escape(foreign_prefix + str(r["PAYEENAME"] or ""))
 
         sp_rows = trx_splits.get(trans_id)
         if sp_rows:
@@ -2585,6 +2629,7 @@ def render_transaction_details(
         else:
             cat_html = "Uncategorized"
 
+        type_disp = f"< {tcode}" if is_foreign_as_transfer(tcode, aid, toid) else tcode
         signed_amt = -amt if tcode == "Withdrawal" else amt
         card_html = (
             "<div class='shadow detail-card'><div class='detail-grid'>"
@@ -2592,7 +2637,7 @@ def render_transaction_details(
             f"<div class='detail-item'><label>Account</label><span>{acct_html}</span></div>"
             f"<div class='detail-item'><label>Payee</label><span>{payee_html}</span></div>"
             f"<div class='detail-item'><label>Category</label><span>{cat_html}</span></div>"
-            f"<div class='detail-item'><label>Type</label><span>{html.escape(tcode)}</span></div>"
+            f"<div class='detail-item'><label>Type</label><span>{html.escape(type_disp)}</span></div>"
             f"<div class='detail-item'><label>Status</label><span>{html.escape(str(r['STATUS'] or ''))}</span></div>"
             f"<div class='detail-item'><label>Number</label><span>{html.escape(str(r['TRANSACTIONNUMBER'] or '—'))}</span></div>"
             f"<div class='detail-item'><label>Amount</label><span class='money'>{html.escape(format_currency(signed_amt, row_cur, with_symbol=True))}</span></div>"
@@ -2640,7 +2685,7 @@ def render_transaction_details(
     params: List[Any] = []
     if account and account != "all" and account_ids:
         ph = ",".join("?" for _ in account_ids)
-        clauses.append(f"(t.ACCOUNTID IN ({ph}) OR t.TOACCOUNTID IN ({ph}))")
+        clauses.append(f"(t.ACCOUNTID IN ({ph}) OR (t.TRANSCODE = 'Transfer' AND t.TOACCOUNTID IN ({ph})))")
         params.extend(account_ids + account_ids)
     if payee_id is not None and payee_id > 0:
         clauses.append("t.PAYEEID = ?")
@@ -2720,6 +2765,7 @@ def render_transaction_details(
             end_date=end_date,
             trans_code=trans_code,
         )
+        foreign_prefix = ("< " if tcode == "Deposit" else "> ") if is_foreign_transfer_display(tcode, toid) else ""
         if tcode == "Transfer" and toid > 0:
             payee_cell = html.escape(f"> {r['TOACCOUNTNAME'] or ''}")
         elif pid > 0:
@@ -2732,9 +2778,9 @@ def render_transaction_details(
                 end_date=end_date,
                 trans_code=trans_code,
             )
-            payee_cell = f"<a class='drill-link' href='{html.escape(p_url)}'>{html.escape(str(r['PAYEENAME'] or ''))}</a>"
+            payee_cell = f"<a class='drill-link' href='{html.escape(p_url)}'>{html.escape(foreign_prefix + str(r['PAYEENAME'] or ''))}</a>"
         else:
-            payee_cell = html.escape(str(r["PAYEENAME"] or ""))
+            payee_cell = html.escape(foreign_prefix + str(r["PAYEENAME"] or ""))
 
         tstatus = str(r["STATUS"] or "")
         is_void = tstatus.upper() == "V"
@@ -2773,6 +2819,7 @@ def render_transaction_details(
             else:
                 cat_cell = html.escape(cname)
 
+            type_disp = f"< {tcode}" if is_foreign_as_transfer(tcode, aid, toid) else tcode
             trs.append(
                 f"<tr>"
                 f"<td class='text-right' sorttable_customkey='{tid}'><a class='drill-link' href='{html.escape(id_url)}'>{tid}</a></td>"
@@ -2783,7 +2830,7 @@ def render_transaction_details(
                 f"<td>{payee_cell}</td>"
                 f"<td class='text-center'>{html.escape(tstatus)}</td>"
                 f"<td>{cat_cell}</td>"
-                f"<td>{html.escape(tcode)}</td>"
+                f"<td>{html.escape(type_disp)}</td>"
                 f"{money_cell(signed_amt, row_cur, with_symbol=True)}"
                 f"<td>{html.escape(str(r['NOTES'] or ''))}</td>"
                 f"</tr>"

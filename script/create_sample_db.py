@@ -606,10 +606,10 @@ def create_sample_db(output_path: str, password: str, compat: int = 4, force: bo
             [
                 (9001, 1, 9, 6, "Transfer", 1250.00, "R", "MTG-01", "Monthly mortgage principal", 9, (today - timedelta(days=10)).isoformat(), 1250.00),
                 (9002, 10, -1, 1, "Deposit", 240.00, "R", "DIV-01", "Quarterly stock dividend", 1, (today - timedelta(days=8)).isoformat(), 240.00),
-                (9003, 10, -1, 6, "Withdrawal", 3010.00, "R", "BUY-AAPL", "Buy 20 AAPL @ 150", 9, (today - timedelta(days=60)).isoformat(), 3010.00),
+                (9003, 10, 32701, 6, "Withdrawal", 3010.00, "R", "BUY-AAPL", "Buy 20 AAPL @ 150", 9, (today - timedelta(days=60)).isoformat(), 3010.00),
                 (9004, 10, -1, 6, "Deposit", 895.00, "R", "SELL-AAPL", "Sell 5 AAPL @ 180", 9, (today - timedelta(days=15)).isoformat(), 895.00),
                 (9005, 11, -1, 1, "Deposit", 500.00, "R", "ESP-01", "Employee share purchase", 1, (today - timedelta(days=12)).isoformat(), 500.00),
-                (9006, 1, -1, 6, "Withdrawal", 5000.00, "R", "AST-UPG", "Home solar upgrade", 6, (today - timedelta(days=45)).isoformat(), 5000.00),
+                (9006, 1, 32702, 6, "Withdrawal", 5000.00, "R", "AST-UPG", "Home solar upgrade", 6, (today - timedelta(days=45)).isoformat(), 5000.00),
             ],
         )
 
