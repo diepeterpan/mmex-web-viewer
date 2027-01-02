@@ -797,23 +797,7 @@ def _categories_monthly_over_time(
         else:
             cat_cell = html.escape(cname)
 
-        cell_parts = []
-        for idx, v in enumerate(vals):
-            formatted = html.escape(format_currency(v, base_cur))
-            if cid > 0 and abs(v) >= 1e-9:
-                ms, me, _, _ = months_info[idx]
-                m_url = _build_drilldown_url(
-                    category_id=cid,
-                    account=account_filter,
-                    begin_date=ms,
-                    end_date=me,
-                )
-                cell_parts.append(
-                    f"<td class='money' sorttable_customkey='{v:.6f}'><a class='drill-link' href='{html.escape(m_url)}'>{formatted}</a></td>"
-                )
-            else:
-                cell_parts.append(money_cell(v, base_cur))
-        cells = "".join(cell_parts)
+        cells = "".join(money_cell(v, base_cur) for v in vals)
         trs.append(
             f"<tr><td>{cat_cell}</td>{cells}"
             f"{money_cell(overall, base_cur, bold=True)}</tr>"

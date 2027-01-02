@@ -1082,10 +1082,12 @@ def test_collapsible_categories_and_nested_drilldown_reports(auth_client, tmp_pa
     assert "Total Expenses:" in cs and "Total Income:" in cs and "Grand Total:" in cs
     assert "/api/reports/native/transaction-details?category_id=" in cs
 
-    # 2. Categories Monthly: both category name and non-zero month cell are clickable links
+    # 2. Categories Monthly: only category name cell is hyperlinked; monthly money cells are plain
+    import re as _re
     cm = auth_client.get("/api/reports/native/categories-monthly?chart=hide").text
-    assert "/api/reports/native/transaction-details?category_id=" in cm
+    assert "<tr><td><a class='drill-link' href='/api/reports/native/transaction-details?category_id=" in cm
     assert "begin_date=" in cm and "end_date=" in cm
+    assert not _re.search(r"<td class='money'[^>]*><a class='drill-link'", cm)
 
     # 3. Payees: payee links to transaction-details?payee_id=
     pay = auth_client.get("/api/reports/native/payees?chart=hide").text
